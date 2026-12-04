@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -44,83 +47,130 @@ func (a *Agent) compactSettings() compactSettings {
 		CacheLifetime: defaultCompactCacheLifetime,
 	}
 	if a == nil || a.cfg == nil {
-		a.logCompactSettings(settings, "no config manager", compactDefaultKeys(settings), nil)
+		a.logCompactSettings(settings, "no config manager", compactDefaultKeys(), nil)
 		return settings
 	}
 	cfg := a.cfg.Get()
 	if cfg == nil {
-		a.logCompactSettings(settings, "empty config", compactDefaultKeys(settings), nil)
+		a.logCompactSettings(settings, "empty config", compactDefaultKeys(), nil)
 		return settings
 	}
 
-	// #531: these six keys are formal config.ContextConfig fields now, so read
-	// them from there. Reading Extra first meant `lh config set` wrote a key
-	// the compaction path could not see.
+	// #531: these six keys are formal config.ContextConfig fields now. A loaded
+	// config fills missing ints with the built-in default, so "value equals the
+	// default" is not "the user left the field unset". Source is whether the
+	// field was present in the saved file before that fill.
+	explicit := compactFieldsPresent(a.cfg.HomeDir())
 	resolved := cfg.Context.CompactSettings()
-	settings.Background = resolved.Background
-	settings.LeadTokens = resolved.PrecomputeLeadTokens
-	settings.MaxFailures = resolved.PrecomputeMaxFailures
-	settings.CacheMargin = time.Duration(resolved.CacheMarginSeconds) * time.Second
-	settings.KeepTokens = resolved.KeepTokens
-	settings.ChunkFallback = resolved.ChunkFallback
-
-	// Compatibility: config files written before the formal fields existed carry
-	// the same keys in Extra. Apply them only while the formal field still holds
-	// its default, so an explicit setting always wins.
+	var fromDefault []string
 	var legacy []string
 	extra := cfg.Extra
-	if _, ok := extra["context.compact_background"]; ok && settings.Background == defaultCompactBackground {
+
+	if explicit.Background {
+		settings.Background = resolved.Background
+	} else if _, ok := extra["context.compact_background"]; ok {
 		settings.Background = compactExtraBool(extra, "context.compact_background", settings.Background)
 		legacy = append(legacy, "compact_background")
+	} else {
+		fromDefault = append(fromDefault, "compact_background")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_precompute_lead_tokens"); ok && n > 0 && settings.LeadTokens == defaultCompactPrecomputeLeadTokens {
+	if explicit.PrecomputeLeadTokens {
+		settings.LeadTokens = resolved.PrecomputeLeadTokens
+	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_lead_tokens"); ok && n > 0 {
 		settings.LeadTokens = n
 		legacy = append(legacy, "compact_precompute_lead_tokens")
+	} else {
+		fromDefault = append(fromDefault, "compact_precompute_lead_tokens")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_precompute_max_failures"); ok && n > 0 && settings.MaxFailures == defaultCompactPrecomputeMaxFailures {
+	if explicit.PrecomputeMaxFailures {
+		settings.MaxFailures = resolved.PrecomputeMaxFailures
+	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_max_failures"); ok && n > 0 {
 		settings.MaxFailures = n
 		legacy = append(legacy, "compact_precompute_max_failures")
+	} else {
+		fromDefault = append(fromDefault, "compact_precompute_max_failures")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 && int(settings.CacheMargin/time.Second) == defaultCompactCacheMarginSeconds {
+	if explicit.CacheMarginSeconds {
+		settings.CacheMargin = time.Duration(resolved.CacheMarginSeconds) * time.Second
+	} else if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 {
 		settings.CacheMargin = time.Duration(n) * time.Second
 		legacy = append(legacy, "compact_cache_margin_seconds")
+	} else {
+		fromDefault = append(fromDefault, "compact_cache_margin_seconds")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_keep_tokens"); ok && n > 0 && settings.KeepTokens == defaultCompactKeepTokens {
+	if explicit.KeepTokens {
+		settings.KeepTokens = resolved.KeepTokens
+	} else if n, ok := compactExtraInt(extra, "context.compact_keep_tokens"); ok && n > 0 {
 		settings.KeepTokens = n
 		legacy = append(legacy, "compact_keep_tokens")
+	} else {
+		fromDefault = append(fromDefault, "compact_keep_tokens")
 	}
-	if _, ok := extra["context.compact_chunk_fallback"]; ok && settings.ChunkFallback == defaultCompactChunkFallback {
+	if explicit.ChunkFallback {
+		settings.ChunkFallback = resolved.ChunkFallback
+	} else if _, ok := extra["context.compact_chunk_fallback"]; ok {
 		settings.ChunkFallback = compactExtraBool(extra, "context.compact_chunk_fallback", settings.ChunkFallback)
 		legacy = append(legacy, "compact_chunk_fallback")
+	} else {
+		fromDefault = append(fromDefault, "compact_chunk_fallback")
 	}
 
-	a.logCompactSettings(settings, "", compactDefaultKeys(settings), legacy)
+	a.logCompactSettings(settings, "", fromDefault, legacy)
 	return settings
 }
 
-// compactDefaultKeys names the knobs still sitting on the built-in defaults, so
-// the one-shot log can say which values came from the config and which did not.
-func compactDefaultKeys(settings compactSettings) []string {
-	var keys []string
-	if settings.Background == defaultCompactBackground {
-		keys = append(keys, "compact_background")
+// compactFieldPresence records which formal compaction knobs appeared in
+// config.json. normalizeConfig has already filled missing ints, so this is the
+// only record that an explicit default is not an unset field.
+type compactFieldPresence struct {
+	Background            bool
+	PrecomputeLeadTokens  bool
+	PrecomputeMaxFailures bool
+	CacheMarginSeconds    bool
+	KeepTokens            bool
+	ChunkFallback         bool
+}
+
+// compactFieldsPresent reads the saved config.json. DefaultConfig already fills
+// every knob, and Save writes that fill back out, so an in-memory value cannot
+// say whether the user set it. The file can: a key that is absent was not set,
+// including when the stored value equals the built-in default.
+func compactFieldsPresent(home string) compactFieldPresence {
+	var present compactFieldPresence
+	if strings.TrimSpace(home) == "" {
+		return present
 	}
-	if settings.LeadTokens == defaultCompactPrecomputeLeadTokens {
-		keys = append(keys, "compact_precompute_lead_tokens")
+	data, err := os.ReadFile(filepath.Join(home, "config.json"))
+	if err != nil || len(data) == 0 {
+		return present
 	}
-	if settings.MaxFailures == defaultCompactPrecomputeMaxFailures {
-		keys = append(keys, "compact_precompute_max_failures")
+	var raw struct {
+		Context map[string]json.RawMessage `json:"context"`
 	}
-	if int(settings.CacheMargin/time.Second) == defaultCompactCacheMarginSeconds {
-		keys = append(keys, "compact_cache_margin_seconds")
+	if json.Unmarshal(data, &raw) != nil || raw.Context == nil {
+		return present
 	}
-	if settings.KeepTokens == defaultCompactKeepTokens {
-		keys = append(keys, "compact_keep_tokens")
+	_, present.Background = raw.Context["compact_background"]
+	_, present.PrecomputeLeadTokens = raw.Context["compact_precompute_lead_tokens"]
+	_, present.PrecomputeMaxFailures = raw.Context["compact_precompute_max_failures"]
+	_, present.CacheMarginSeconds = raw.Context["compact_cache_margin_seconds"]
+	_, present.KeepTokens = raw.Context["compact_keep_tokens"]
+	_, present.ChunkFallback = raw.Context["compact_chunk_fallback"]
+	return present
+}
+
+// compactDefaultKeys names every knob when there is no config to read. A loaded
+// config uses compactFieldsPresent instead, because a value equal to the
+// built-in default can still be an explicit setting.
+func compactDefaultKeys() []string {
+	return []string{
+		"compact_background",
+		"compact_precompute_lead_tokens",
+		"compact_precompute_max_failures",
+		"compact_cache_margin_seconds",
+		"compact_keep_tokens",
+		"compact_chunk_fallback",
 	}
-	if settings.ChunkFallback == defaultCompactChunkFallback {
-		keys = append(keys, "compact_chunk_fallback")
-	}
-	return keys
 }
 
 // compactSettingsLogOnce keeps this out of the turn loop but still leaves one
