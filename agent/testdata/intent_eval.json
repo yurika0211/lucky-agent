@@ -1,0 +1,69 @@
+[
+  {"id": "trap-no-edit-explain", "kind": "keyword_trap", "label": "chat", "text": "不要修改任何文件，只解释原理"},
+  {"id": "trap-run-vs-compile", "kind": "keyword_trap", "label": "chat", "text": "运行和编译有什么区别"},
+  {"id": "trap-edit-vs-refactor", "kind": "keyword_trap", "label": "chat", "text": "修改和重构有什么区别"},
+  {"id": "trap-tdd-benefit", "kind": "keyword_trap", "label": "chat", "text": "测试驱动开发有什么好处"},
+  {"id": "trap-commit-then-push", "kind": "keyword_trap", "label": "chat", "text": "为什么 git commit 之后还要 push"},
+  {"id": "trap-search-ranking", "kind": "keyword_trap", "label": "chat", "text": "搜索引擎是怎么给网页排序的"},
+  {"id": "trap-unit-test-ideas", "kind": "keyword_trap", "label": "chat", "text": "怎么写一个好的单元测试，讲讲思路就行"},
+  {"id": "trap-debug-tools", "kind": "keyword_trap", "label": "chat", "text": "调试 Go 程序一般用什么工具"},
+  {"id": "trap-deploy-vs-release", "kind": "keyword_trap", "label": "chat", "text": "部署和发布是一回事吗"},
+  {"id": "trap-checklist-vs-testcase", "kind": "keyword_trap", "label": "chat", "text": "检查清单和测试用例有什么不同"},
+
+  {"id": "chat-deadlock", "kind": "plain", "label": "chat", "text": "解释一下什么是死锁"},
+  {"id": "chat-project-names", "kind": "plain", "label": "chat", "text": "帮我想三个项目名字"},
+  {"id": "chat-autumn-poem", "kind": "plain", "label": "chat", "text": "写一首关于秋天的短诗"},
+  {"id": "chat-go-vs-java-interface", "kind": "plain", "label": "chat", "text": "Go 的 interface 和 Java 的 interface 有什么不同"},
+  {"id": "chat-bad-mood", "kind": "plain", "label": "chat", "text": "今天心情不好，陪我聊聊"},
+
+  {"id": "tool-list-dir", "kind": "plain", "label": "tool_task", "text": "查一下当前目录有哪些文件"},
+  {"id": "tool-gomod-version", "kind": "plain", "label": "tool_task", "text": "看看 go.mod 里 luckyagent-runtime 是哪个版本"},
+  {"id": "tool-grep-callers", "kind": "plain", "label": "tool_task", "text": "搜索一下仓库里哪里调用了 classifyRequestProfile"},
+  {"id": "tool-recent-commits", "kind": "plain", "label": "tool_task", "text": "列出最近 5 个 commit"},
+  {"id": "tool-port-8080", "kind": "plain", "label": "tool_task", "text": "检查一下 8080 端口有没有被占用"},
+  {"id": "tool-disk-space", "kind": "plain", "label": "tool_task", "text": "看一下磁盘还剩多少空间"},
+  {"id": "tool-weather", "kind": "plain", "label": "tool_task", "text": "帮我查一下明天上海的天气"},
+  {"id": "tool-readme-start", "kind": "plain", "label": "tool_task", "text": "读一下 README，告诉我怎么启动这个项目"},
+
+  {"id": "code-fix-tests", "kind": "plain", "label": "code_task", "text": "运行测试并修复失败"},
+  {"id": "code-parse-error", "kind": "plain", "label": "code_task", "text": "把 parser.go 里的 Parse 函数改成返回 error"},
+  {"id": "code-add-unit-test", "kind": "plain", "label": "code_task", "text": "给 request_profile.go 加一个单元测试"},
+  {"id": "code-fix-build", "kind": "plain", "label": "code_task", "text": "修一下现在的编译错误"},
+  {"id": "code-csv-script", "kind": "plain", "label": "code_task", "text": "写一个 Python 脚本，把 data.csv 转成 json 文件"},
+  {"id": "code-commit", "kind": "plain", "label": "code_task", "text": "提交当前改动并写好 commit message"},
+  {"id": "code-refactor-retry", "kind": "plain", "label": "code_task", "text": "重构 loop.go，把重试逻辑抽成单独的函数"},
+
+  {"id": "ctx-second-option", "kind": "context", "label": "code_task", "last_profile": "chat", "text": "按照第二种方案来吧", "history": [
+    {"role": "user", "content": "这个 bug 有几种修法"},
+    {"role": "assistant", "content": "第一种方案是重写整个 parser 模块，第二种方案是只在 tokenizer 里补一个边界判断。你选哪种？"}
+  ]},
+  {"id": "ctx-continue-open-fix", "kind": "context", "label": "code_task", "last_profile": "code_task", "text": "继续", "history": [
+    {"role": "user", "content": "修复 parser 的测试"},
+    {"role": "assistant", "tool_call": "bash"},
+    {"role": "tool", "content": "--- FAIL: TestParse (0.00s)"}
+  ]},
+  {"id": "ctx-continue-explanation", "kind": "context", "label": "chat", "last_profile": "chat", "text": "继续", "history": [
+    {"role": "user", "content": "讲讲 TCP 三次握手"},
+    {"role": "assistant", "content": "第一次握手是客户端发送 SYN，第二次是服务端回 SYN+ACK，第三次是客户端回 ACK。这样双方都确认了对方能收能发。下一部分讲四次挥手。"}
+  ]},
+  {"id": "ctx-why-after-fix", "kind": "context", "label": "chat", "last_profile": "code_task", "text": "为什么用错单位会导致这个问题", "history": [
+    {"role": "user", "content": "修复登录 bug"},
+    {"role": "assistant", "content": "已经修好了。原因是 token 过期时间用错了单位，改成秒以后测试都通过了。"}
+  ]},
+  {"id": "ctx-second-file", "kind": "context", "label": "tool_task", "last_profile": "tool_task", "text": "第二个文件里写了什么", "history": [
+    {"role": "user", "content": "列出 config 目录的文件"},
+    {"role": "assistant", "content": "config 目录里有 app.yaml、db.yaml、cache.yaml 三个文件。"}
+  ]},
+  {"id": "ctx-apply-suggestion", "kind": "context", "label": "code_task", "last_profile": "chat", "text": "那就照这个改", "history": [
+    {"role": "user", "content": "这个函数为什么会 panic"},
+    {"role": "assistant", "content": "因为 m 可能是 nil map，写入前没有初始化。可以在函数开头加 if m == nil { m = map[string]int{} }。"}
+  ]},
+  {"id": "ctx-no-edit-just-explain", "kind": "context", "label": "chat", "last_profile": "tool_task", "text": "不用改，你解释一下为什么会读到不存在的字段", "history": [
+    {"role": "user", "content": "看看这个报错怎么回事"},
+    {"role": "assistant", "content": "报错来自 config.go 第 42 行，读取了一个不存在的字段。要我修吗？"}
+  ]},
+  {"id": "ctx-other-port", "kind": "context", "label": "tool_task", "last_profile": "tool_task", "text": "那 9090 呢", "history": [
+    {"role": "user", "content": "查一下 8080 端口被谁占用了"},
+    {"role": "assistant", "content": "8080 端口被 nginx 占用，PID 1234。"}
+  ]}
+]

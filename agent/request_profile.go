@@ -52,7 +52,9 @@ func classifyRequestProfile(input string, cfg LoopConfig) RequestProfileDecision
 	if classified.HasRule(intentclassify.RuleExplicitChat) {
 		return RequestProfileDecision{Profile: RequestProfileChat, Source: "explicit_chat", Confidence: 0.9}
 	}
-	if inherited, ok := inheritedUnknownProfile(cfg); ok {
+	// A 「继续」 after a final answer does not reuse the old profile through
+	// the unknown-text path either.
+	if inherited, ok := inheritedUnknownProfile(cfg); ok && !finishedContinuation(text, cfg) {
 		return RequestProfileDecision{Profile: inherited, Source: "session_unknown", Confidence: 0.7}
 	}
 	return RequestProfileDecision{Profile: RequestProfileToolTask, Source: "fallback_needs_tools", Confidence: 0.6}
@@ -127,8 +129,12 @@ func (a *Agent) requestProfileCount() int {
 	return n
 }
 
+// continuationProfile reuses the last non-chat profile for a short 「继续」.
+// The phrase alone is not enough: when the session tail shows the previous
+// turn already gave a final answer, nothing is inherited. Without session
+// messages (intentTaskUnknown) the result is the same as before.
 func continuationProfile(text string, cfg LoopConfig) (RequestProfile, bool) {
-	if !isContinuationPhrase(text) {
+	if !isContinuationPhrase(text) || cfg.inheritTaskState == intentTaskDone {
 		return "", false
 	}
 	last, ok := cfg.inheritProfile, cfg.inheritProfile != ""
@@ -139,6 +145,10 @@ func continuationProfile(text string, cfg LoopConfig) (RequestProfile, bool) {
 		return RequestProfileCodeTask, true
 	}
 	return last, true
+}
+
+func finishedContinuation(text string, cfg LoopConfig) bool {
+	return cfg.inheritTaskState == intentTaskDone && isContinuationPhrase(text)
 }
 
 // applyRequestProfile chooses conservative defaults only when the caller did

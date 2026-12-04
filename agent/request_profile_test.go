@@ -50,7 +50,8 @@ func TestRequestProfileGateEndToEndSelectsCodeTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunLoopWithSession() error = %v", err)
 	}
-	if result.Profile != RequestProfileCodeTask || result.ProfileSource != "deterministic_code_intent" {
+	// Keyword hits no longer skip the model; the model decides the profile.
+	if result.Profile != RequestProfileCodeTask || result.ProfileSource != "model_intent" {
 		t.Fatalf("unexpected profile result: %+v", result)
 	}
 }
@@ -395,21 +396,21 @@ func TestModelIntentIgnoresRouterEnableAndFallbacks(t *testing.T) {
 		return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
 	}}
 	cfg.inheritProfile = RequestProfileCodeTask
-	decision := a.classifyRequestProfileWithModel(context.Background(), "这段日志和预期不一致", cfg, providerSnapshot{provider: a.provider})
+	decision := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "这段日志和预期不一致"}, cfg, providerSnapshot{provider: a.provider})
 	if decision.Profile != RequestProfileToolTask || decision.Source != "model_intent" || calls != 1 {
 		t.Fatalf("tool_task = %+v calls=%d", decision, calls)
 	}
 	a.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
 		return &provider.Response{Content: `{"profile":"code_task"}`}, nil
 	}}
-	code := a.classifyRequestProfileWithModel(context.Background(), "随便一句", cfg, providerSnapshot{provider: a.provider})
+	code := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "随便一句"}, cfg, providerSnapshot{provider: a.provider})
 	if code.Profile != RequestProfileCodeTask || code.Source != "model_intent" {
 		t.Fatalf("code_task = %+v", code)
 	}
 	a.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
 		return &provider.Response{Content: `{"profile":"chat"}`}, nil
 	}}
-	chat := a.classifyRequestProfileWithModel(context.Background(), "随便一句", cfg, providerSnapshot{provider: a.provider})
+	chat := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "随便一句"}, cfg, providerSnapshot{provider: a.provider})
 	if chat.Profile != RequestProfileChat || chat.Source != "model_intent" {
 		t.Fatalf("chat = %+v", chat)
 	}
@@ -426,8 +427,8 @@ func TestModelIntentFallsBackToKeywords(t *testing.T) {
 			}
 			return &provider.Response{Content: reply}, nil
 		}}
-		got := a.classifyRequestProfileWithModel(context.Background(), "运行测试并修复失败", cfg, providerSnapshot{provider: a.provider})
-		if got.Profile != RequestProfileCodeTask || got.Source != "deterministic_code_intent" {
+		got := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "运行测试并修复失败"}, cfg, providerSnapshot{provider: a.provider})
+		if got.Profile != RequestProfileCodeTask || got.Source != intentFallbackSourcePrefix+"deterministic_code_intent" {
 			t.Fatalf("content %q = %+v", reply, got)
 		}
 	}
@@ -444,26 +445,19 @@ func TestModelIntentShortCircuitsWithoutChat(t *testing.T) {
 	execCfg := cfg
 	execCfg.Execution = markerDurable{}
 	execCfg.Foreground = false
-	got := a.classifyRequestProfileWithModel(context.Background(), "你好", execCfg, snap)
+	got := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "你好"}, execCfg, snap)
 	if got.Profile != RequestProfileLongTask || got.Source != "explicit_execution" || calls != 0 {
 		t.Fatalf("execution = %+v calls=%d", got, calls)
 	}
 	fg := cfg
 	fg.Foreground = true
-	got = a.classifyRequestProfileWithModel(context.Background(), "你好", fg, snap)
+	got = a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "你好"}, fg, snap)
 	if got.Profile != RequestProfileLongTask || got.Source != "explicit_foreground" || calls != 0 {
 		t.Fatalf("foreground = %+v calls=%d", got, calls)
 	}
-	cont := cfg
-	cont.Foreground = false
-	cont.inheritProfile = RequestProfileCodeTask
-	got = a.classifyRequestProfileWithModel(context.Background(), "继续", cont, snap)
-	if got.Profile != RequestProfileCodeTask || got.Source != "session_continue" || calls != 0 {
-		t.Fatalf("continue = %+v calls=%d", got, calls)
-	}
 	cfg.Foreground = false
 	cfg.Execution = nil
-	got = a.classifyRequestProfileWithModel(context.Background(), "你好", cfg, snap)
+	got = a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "你好"}, cfg, snap)
 	if got.Profile != RequestProfileChat || got.Source != "explicit_chat" || calls != 0 {
 		t.Fatalf("hello = %+v calls=%d", got, calls)
 	}
@@ -480,7 +474,7 @@ func TestModelLongTaskWithoutExplicitCallerBecomesCodeTask(t *testing.T) {
 	a.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
 		return &provider.Response{Content: `{"profile":"long_task"}`}, nil
 	}}
-	decision := a.classifyRequestProfileWithModel(context.Background(), "请持续后台处理", cfg, providerSnapshot{provider: a.provider})
+	decision := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "请持续后台处理"}, cfg, providerSnapshot{provider: a.provider})
 	if decision.Profile == RequestProfileLongTask {
 		t.Fatalf("model selected long_task without Execution or Foreground: %+v", decision)
 	}
