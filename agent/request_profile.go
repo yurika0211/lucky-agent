@@ -49,6 +49,14 @@ func classifyRequestProfile(input string, cfg LoopConfig) RequestProfileDecision
 	if inherited, ok := continuationProfile(text, cfg); ok {
 		return RequestProfileDecision{Profile: inherited, Source: "session_continue", Confidence: 0.9}
 	}
+	// The keywords dropped a negated code, tool, or edit term (「不要运行」),
+	// and the same turn asks for an explanation. That is a chat turn: the user
+	// said what not to do. Without this the dropped signal fell through to
+	// fallback_needs_tools and bought code_task's budget for an answer.
+	// LabelNegation alone is too broad: the explain vocabulary sets it too.
+	if classified.HasRule(intentclassify.RuleNegatedProfileTerm) && classified.Has(intentclassify.LabelChat) {
+		return RequestProfileDecision{Profile: RequestProfileChat, Source: "negated_execution_chat", Confidence: 0.8}
+	}
 	if classified.HasRule(intentclassify.RuleExplicitChat) {
 		return RequestProfileDecision{Profile: RequestProfileChat, Source: "explicit_chat", Confidence: 0.9}
 	}

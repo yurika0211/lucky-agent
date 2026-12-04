@@ -117,6 +117,10 @@ const (
 	RuleAutonomyListOnly = "autonomy_list_only"
 )
 
+// RuleNegatedProfileTerm marks a profile code, tool, or edit term that only
+// appears under a clause that forbids it (「不要运行」).
+const RuleNegatedProfileTerm = "negated_profile_term"
+
 // Hit is one fired rule. Term is the vocabulary entry that matched, if any.
 type Hit struct {
 	Label Label
@@ -146,11 +150,15 @@ func Classify(input string) Result {
 	if term, ok := matchContinuation(text); ok {
 		r.add(LabelContinuation, RuleContinuation, term)
 	}
-	if term, ok := matchAny(text, profileCodeTerms); ok {
+	if term, ok := matchAnyUnnegated(intentText, profileCodeTerms); ok {
 		r.add(LabelCode, RuleProfileCode, term)
+	} else if term := negatedAny(intentText, profileCodeTerms); term != "" {
+		r.add(LabelNegation, RuleNegatedProfileTerm, term)
 	}
-	if term, ok := matchAny(text, profileToolTerms); ok {
+	if term, ok := matchAnyUnnegated(intentText, profileToolTerms); ok {
 		r.add(LabelTool, RuleProfileTool, term)
+	} else if term := negatedAny(intentText, profileToolTerms); term != "" {
+		r.add(LabelNegation, RuleNegatedProfileTerm, term)
 	}
 
 	if term, ok := matchAny(text, noToolTerms); ok {
@@ -173,9 +181,11 @@ func Classify(input string) Result {
 		r.add(LabelLocal, RuleLocal, term)
 		r.add(LabelTool, RuleLocal, term)
 	}
-	if term, ok := matchAny(intentText, editTerms); ok {
+	if term, ok := matchAnyUnnegated(intentText, editTerms); ok {
 		r.add(LabelEdit, RuleEdit, term)
 		r.add(LabelCode, RuleEdit, term)
+	} else if term := negatedAny(intentText, editTerms); term != "" {
+		r.add(LabelNegation, RuleNegatedProfileTerm, term)
 	}
 	if term, ok := matchAny(intentText, webTerms); ok {
 		r.add(LabelWeb, RuleWeb, term)
@@ -394,6 +404,63 @@ func matchAny(text string, needles []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// matchAnyUnnegated matches terms clause by clause and skips a clause that
+// states the action must not happen. 「不要运行任何命令，只解释一下」 negates
+// only its first clause: 运行 must not count there, while a later clause is
+// still free to ask for work.
+func matchAnyUnnegated(text string, terms []string) (string, bool) {
+	for _, clause := range splitClauses(text) {
+		if negates(clause) {
+			continue
+		}
+		if term, ok := matchAny(clause, terms); ok {
+			return term, true
+		}
+	}
+	return "", false
+}
+
+// negatedAny reports the first term that only appears under a clause that
+// forbids it. The decision layer reads RuleNegatedProfileTerm so that a
+// suppressed code or tool signal is not silently confused with no signal.
+func negatedAny(text string, terms []string) string {
+	for _, clause := range splitClauses(text) {
+		if !negates(clause) {
+			continue
+		}
+		if term, ok := matchAny(clause, terms); ok {
+			return term
+		}
+	}
+	return ""
+}
+
+// negates reports whether the clause forbids the action it names.
+func negates(clause string) bool {
+	for _, phrase := range noNegationPhrases {
+		clause = strings.ReplaceAll(clause, phrase, " ")
+	}
+	_, ok := matchAny(clause, negationMarkers)
+	return ok
+}
+
+// splitClauses cuts on sentence and clause marks but never on '.', because a
+// period is part of file names such as report.md. It mirrors the artifact
+// guard's clause split so both layers read negation the same way.
+func splitClauses(text string) []string {
+	clauses := strings.FieldsFunc(text, func(r rune) bool {
+		switch r {
+		case '。', '！', '？', '；', '，', '、', '\n', '\r', '\t', ';', '!', '?', '|':
+			return true
+		}
+		return false
+	})
+	if len(clauses) == 0 {
+		return []string{text}
+	}
+	return clauses
 }
 
 func matchExactPhrase(text string, phrases []string) (string, bool) {

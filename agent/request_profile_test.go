@@ -493,3 +493,62 @@ func (markerDurable) BeginOperation(op turn.DurableOperation) (turn.DurableOpera
 }
 func (markerDurable) FinishOperation(string, string, bool, []byte) error { return nil }
 func (markerDurable) Finish(*turn.DurableResult, bool) error             { return nil }
+
+// The four inputs from #545 used to reach code_task because a keyword hit won
+// before the negation label was read. They are locked here at the decision
+// layer, and at the model layer below.
+func TestClassifyRequestProfileNegatedInstruction(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		profile RequestProfile
+		source  string
+	}{
+		{"negated run", "不要运行任何命令，只解释一下", RequestProfileChat, "negated_execution_chat"},
+		{"negated execute", "不要执行命令，只解释 shell 命令应该怎么写。", RequestProfileChat, "negated_execution_chat"},
+		{"negated tests", "别跑测试了，只告诉我为什么失败", RequestProfileChat, "negated_execution_chat"},
+		{"negated edit keeps tool", "帮我看看这段代码，不要修改", RequestProfileToolTask, "deterministic_tool_intent"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := classifyRequestProfile(tt.input, LoopConfig{})
+			if got.Profile != tt.profile || got.Source != tt.source {
+				t.Fatalf("classifyRequestProfile(%q) = %+v, want %s/%s", tt.input, got, tt.profile, tt.source)
+			}
+		})
+	}
+}
+
+// A negated clause must not hide a positive request in the same turn.
+func TestClassifyRequestProfileNegationDoesNotSwallowWork(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		output RequestProfile
+	}{
+		{"positive clause after negation", "不要删掉旧文件，运行测试", RequestProfileCodeTask},
+		{"do not forget asks for work", "不要忘记运行测试", RequestProfileCodeTask},
+		{"explain while asking to run", "解释一下然后运行测试", RequestProfileCodeTask},
+		{"why after a fix stays tool work", "调试这段输出为什么和预期不一致。", RequestProfileToolTask},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := classifyRequestProfile(tt.input, LoopConfig{}); got.Profile != tt.output {
+				t.Fatalf("classifyRequestProfile(%q) = %+v, want %s", tt.input, got, tt.output)
+			}
+		})
+	}
+}
+
+// A negated instruction still reaches the model once. The keyword layer only
+// supplies the fallback when the model gives nothing usable.
+func TestModelIntentCalledForNegatedInstruction(t *testing.T) {
+	a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"chat"}`))
+	decision := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "不要运行任何命令，只解释一下"}, cfg, providerSnapshot{provider: a.provider})
+	if len(*seen) != 1 {
+		t.Fatalf("classifier calls = %d, want 1", len(*seen))
+	}
+	if decision.Profile != RequestProfileChat || decision.Source != "model_intent" {
+		t.Fatalf("decision = %+v, want chat from model_intent", decision)
+	}
+}
