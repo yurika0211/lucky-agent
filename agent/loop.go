@@ -158,6 +158,10 @@ type LoopConfig struct {
 	// inheritProfile is the session's last non-chat profile, copied for this
 	// turn so a short 「继续」 can reuse it. Not persisted.
 	inheritProfile RequestProfile
+	// inheritTaskState is whether the previous turn reached a final answer,
+	// read from the session tail by the classifier. A short 「继续」 inherits
+	// inheritProfile only while it is not intentTaskDone. Not persisted.
+	inheritTaskState intentTaskState
 }
 
 // loopRuntime is the narrow set of services used by one ordinary turn. The
@@ -170,7 +174,7 @@ type loopRuntime interface {
 	applySandboxToolPolicy(*LoopConfig, *sandbox.Snapshot)
 	applyIntentToolGating(*LoopConfig, string)
 	applyStoryModePolicy(*session.Session, *LoopConfig, string)
-	classifyRequestProfile(context.Context, string, LoopConfig, providerSnapshot) RequestProfileDecision
+	classifyRequestProfile(context.Context, intentRoutingInput, LoopConfig, providerSnapshot) RequestProfileDecision
 	providerSnapshotForProfile(providerSnapshot, RequestProfile) providerSnapshot
 	applyVisionToolPolicy(*LoopConfig, providerSnapshot)
 	getStreamMode() StreamMode
@@ -505,7 +509,17 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	}); ok {
 		loopCfg.inheritProfile = remember.lastRequestProfile(loopCfg.SessionID)
 	}
-	profile := l.runtime.classifyRequestProfile(ctx, routingText, loopCfg, turnProvider)
+	// Run the profile-independent context lookups while the classifier waits
+	// on the model, and settle them before any other memory read. Turns that
+	// return before the context build abandon the result.
+	prefetcher, _ := l.runtime.(contextPrefetchRuntime)
+	var prefetch *contextPrefetch
+	if prefetcher != nil && prefetcher.intentRoutingCallsModel(routingText, loopCfg, turnProvider) {
+		prefetch = prefetcher.startContextPrefetch(ctx, sess, turnInput)
+		defer prefetch.stop()
+	}
+	profile := l.runtime.classifyRequestProfile(ctx, intentRoutingInput{Text: routingText, Session: sess, Attachments: turnInput.Attachments}, loopCfg, turnProvider)
+	prefetch.settle(ctx)
 	applyRequestProfileDecision(&loopCfg, profile)
 	if remember, ok := l.runtime.(interface {
 		rememberRequestProfile(string, RequestProfile)
@@ -644,7 +658,12 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	l.runtime.maybeAutoCompactSessionWithProvider(ctx, sess, routingText, loopCfg.Ephemeral, turnProvider, compactProgressEmitter(loopCfg))
 	buildOpts := contextBuildOptionsForProfileSource(loopCfg.Profile, loopCfg.ProfileSource)
 	buildOpts.DisabledTools = append([]string(nil), loopCfg.DisabledTools...)
-	messages := l.runtime.buildContextMessagesForInputWithProvider(ctx, sess, turnInput, buildOpts, turnProvider)
+	var messages []provider.Message
+	if prefetch != nil {
+		messages = prefetcher.buildContextMessagesWithPrefetch(ctx, sess, turnInput, buildOpts, turnProvider, prefetch)
+	} else {
+		messages = l.runtime.buildContextMessagesForInputWithProvider(ctx, sess, turnInput, buildOpts, turnProvider)
+	}
 	messages = appendRequestProfileClosingMessage(messages, loopCfg)
 	if sess != nil {
 		if err := sess.AddProviderMessageWithError(turnInput.Message); err != nil {

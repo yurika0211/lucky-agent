@@ -24,6 +24,7 @@ type agentLoopRuntime struct {
 }
 
 var _ loopRuntime = (*agentLoopRuntime)(nil)
+var _ contextPrefetchRuntime = (*agentLoopRuntime)(nil)
 
 func newAgentLoopRuntime(a *Agent) loopRuntime {
 	return &agentLoopRuntime{agent: a}
@@ -85,9 +86,9 @@ func (r *agentLoopRuntime) rememberRequestProfile(sessionID string, profile Requ
 	r.agent.rememberRequestProfile(sessionID, profile)
 }
 
-func (r *agentLoopRuntime) classifyRequestProfile(ctx context.Context, input string, cfg LoopConfig, snapshot providerSnapshot) RequestProfileDecision {
+func (r *agentLoopRuntime) classifyRequestProfile(ctx context.Context, input intentRoutingInput, cfg LoopConfig, snapshot providerSnapshot) RequestProfileDecision {
 	if r == nil || r.agent == nil {
-		return classifyRequestProfile(input, cfg)
+		return classifyRequestProfile(input.Text, cfg)
 	}
 	return r.agent.classifyRequestProfileWithModel(ctx, input, cfg, snapshot)
 }
@@ -202,6 +203,27 @@ func (r *agentLoopRuntime) buildContextMessagesForInputWithProvider(ctx context.
 		return nil
 	}
 	return r.agent.buildContextMessagesForInputWithProvider(ctx, sess, input, opts, snapshot)
+}
+
+func (r *agentLoopRuntime) intentRoutingCallsModel(text string, cfg LoopConfig, snapshot providerSnapshot) bool {
+	if r == nil || r.agent == nil {
+		return false
+	}
+	return r.agent.intentRoutingCallsModel(text, cfg, snapshot)
+}
+
+func (r *agentLoopRuntime) startContextPrefetch(ctx context.Context, sess *session.Session, input UserTurnInput) *contextPrefetch {
+	if r == nil || r.agent == nil {
+		return nil
+	}
+	return r.agent.startContextPrefetch(ctx, sess, input)
+}
+
+func (r *agentLoopRuntime) buildContextMessagesWithPrefetch(ctx context.Context, sess *session.Session, input UserTurnInput, opts contextBuildOptions, snapshot providerSnapshot, prefetch *contextPrefetch) []provider.Message {
+	if r == nil || r.agent == nil {
+		return nil
+	}
+	return r.agent.buildContextMessagesWithPrefetch(ctx, sess, input, opts, snapshot, prefetch)
 }
 
 func (r *agentLoopRuntime) buildLoopCallOptions(input string, cfg LoopConfig) provider.CallOptions {
