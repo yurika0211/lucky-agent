@@ -95,11 +95,27 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 		return classifyRequestProfile(text, cfg)
 	}
 
+	// A repeated routing context is a repeated question: the answer cannot have
+	// changed within the TTL, and the classifier sits before the first token.
+	// The lookup happens before any provider work, which costs ~250us by itself.
+	user := routing.render()
+	cacheable := snapshot.valid() && a.cfg != nil
+	cacheKey := ""
+	if cacheable {
+		cacheKey = intentCacheKey(snapshot.model, classifierEffort, user)
+		if entry, ok := a.intentCache().get(cacheKey, time.Now()); ok {
+			a.recordIntentRoute("cache_hit", 0, 0)
+			return RequestProfileDecision{Profile: entry.profile, Source: intentCacheSource, Confidence: entry.confidence}
+		}
+	}
+
 	// Classify at the cheapest reasoning effort. The turn keeps the configured
 	// effort until its profile is known; the classifier must not pay it first.
 	classifier := a.providerSnapshotForClassifier(snapshot)
+	// Remember only decisions from the configured provider. An injected
+	// provider belongs to the caller and may answer differently every call.
+	cacheable = intentCacheable(snapshot, classifier)
 
-	user := routing.render()
 	started := time.Now()
 	callCtx, cancel := context.WithTimeout(ctx, intentRouterTimeout)
 	defer cancel()
@@ -153,9 +169,22 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 	// decision may read it. When the model does not rate itself, Confidence
 	// stays zero instead of borrowing a constant.
 	if parsed.Confidence == nil {
-		return RequestProfileDecision{Profile: profile, Source: intentModelNoConfidenceSource, Confidence: 0}
+		decision := RequestProfileDecision{Profile: profile, Source: intentModelNoConfidenceSource, Confidence: 0}
+		a.rememberIntent(cacheable, cacheKey, decision)
+		return decision
 	}
-	return RequestProfileDecision{Profile: profile, Source: intentModelSource, Confidence: float32(*parsed.Confidence)}
+	decision := RequestProfileDecision{Profile: profile, Source: intentModelSource, Confidence: float32(*parsed.Confidence)}
+	a.rememberIntent(cacheable, cacheKey, decision)
+	return decision
+}
+
+// rememberIntent stores a fresh model decision for later identical contexts.
+// A short TTL keeps the cache from outliving the conversation it describes.
+func (a *Agent) rememberIntent(cacheable bool, key string, decision RequestProfileDecision) {
+	if !cacheable || key == "" || decision.Profile == "" {
+		return
+	}
+	a.intentCache().put(key, intentCacheEntry{profile: decision.Profile, confidence: decision.Confidence}, time.Now())
 }
 
 // parseIntentConfidence reads the rating without trusting its spelling. Some
