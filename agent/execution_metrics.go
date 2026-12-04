@@ -157,11 +157,11 @@ func recordRuntimeLoopStop(runtime any, reason string) {
 	}
 }
 
-func recordRuntimeUsage(runtime any, usage *provider.TokenUsage, ttftMS int64) {
+func recordRuntimeUsage(runtime any, sessionID string, usage *provider.TokenUsage, ttftMS int64) {
 	if owner, ok := runtime.(interface {
-		recordUsageAndTTFT(*provider.TokenUsage, int64)
+		recordUsageAndTTFT(string, *provider.TokenUsage, int64)
 	}); ok {
-		owner.recordUsageAndTTFT(usage, ttftMS)
+		owner.recordUsageAndTTFT(sessionID, usage, ttftMS)
 	}
 }
 
@@ -214,13 +214,16 @@ func (a *Agent) startProviderSpan(ctx context.Context, name string) (context.Con
 	return telemetry.StartSpan(ctx, "provider.chat")
 }
 
-func (a *Agent) recordUsageAndTTFT(usage *provider.TokenUsage, ttftMS int64) {
+func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage, ttftMS int64) {
 	if a == nil {
 		return
 	}
-	if usage != nil && (usage.InputTokens > 0 || usage.TotalTokens > 0) {
-		a.recordMeasuredPromptUsage(a.activeCompactSessionID(), usage)
-	}
+	// A finished provider round is a measurement even when the provider reports
+	// no token counts. Cache warmth depends on when the last response completed,
+	// not on whether usage was reported, and grok's native stream omits usage.
+	// The session id is passed in rather than read from a shared field, so two
+	// sessions cannot overwrite each other's measurement.
+	a.recordMeasuredPromptUsage(sessionID, usage)
 	m := a.executionMetrics()
 	if usage != nil {
 		if usage.InputTokens > 0 {

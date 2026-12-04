@@ -253,3 +253,42 @@ func closedChan() chan struct{} {
 	close(ch)
 	return ch
 }
+
+// A provider that streams without usage used to leave the measurement empty, so
+// the precompute gate answered "no measurement" forever. A finished round is a
+// measurement even when usage is nil.
+func TestPrecomputeMeasurementWithoutUsage(t *testing.T) {
+	agent := &Agent{}
+	agent.recordUsageAndTTFT("s", nil, 0)
+
+	agent.precompute.mu.Lock()
+	measured, ok := agent.precompute.measuredAt["s"]
+	agent.precompute.mu.Unlock()
+	if !ok || measured.IsZero() {
+		t.Fatal("a provider round without usage must still record a measurement")
+	}
+}
+
+// Measurement is keyed by session, so one session cannot erase another's. The
+// old code read a single shared field and the last writer won.
+func TestPrecomputeMeasurementIsPerSession(t *testing.T) {
+	agent := &Agent{}
+	agent.recordUsageAndTTFT("a", &provider.TokenUsage{InputTokens: 5}, 0)
+	agent.recordUsageAndTTFT("b", nil, 0)
+
+	agent.precompute.mu.Lock()
+	_, hasA := agent.precompute.measuredAt["a"]
+	_, hasB := agent.precompute.measuredAt["b"]
+	agent.precompute.mu.Unlock()
+	if !hasA || !hasB {
+		t.Fatalf("both sessions must keep their own measurement: a=%v b=%v", hasA, hasB)
+	}
+
+	agent.recordUsageAndTTFT("c", nil, 0)
+	agent.precompute.mu.Lock()
+	_, stillA := agent.precompute.measuredAt["a"]
+	agent.precompute.mu.Unlock()
+	if !stillA {
+		t.Fatal("recording session c dropped session a's measurement")
+	}
+}
