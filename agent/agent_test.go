@@ -1383,7 +1383,7 @@ func (p *loopingFunctionProvider) Validate() error { return nil }
 
 func (p *loopingFunctionProvider) ChatWithOptions(ctx context.Context, messages []provider.Message, opts provider.CallOptions) (*provider.Response, error) {
 	if isIntentClassifyCall(messages) {
-		return &provider.Response{Content: `{"profile":"code_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"code_task","confidence":0.9}`}, nil
 	}
 	p.callCount++
 	if p.callCount <= 4 {
@@ -1417,7 +1417,7 @@ func (p *streamToolThenFinalProvider) Chat(ctx context.Context, messages []provi
 
 func (p *streamToolThenFinalProvider) ChatWithOptions(ctx context.Context, messages []provider.Message, opts provider.CallOptions) (*provider.Response, error) {
 	if isIntentClassifyCall(messages) {
-		return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"tool_task","confidence":0.9}`}, nil
 	}
 	if hasToolMessage(messages, "rag_search") {
 		return &provider.Response{Content: "final answer from retrieved course material"}, nil
@@ -1442,7 +1442,7 @@ func (p *streamToolThenFinalProvider) ChatStream(ctx context.Context, messages [
 func (p *streamToolThenFinalProvider) ChatStreamWithOptions(ctx context.Context, messages []provider.Message, opts provider.CallOptions) (<-chan provider.StreamChunk, error) {
 	if isIntentClassifyCall(messages) {
 		ch := make(chan provider.StreamChunk, 2)
-		ch <- provider.StreamChunk{Content: `{"profile":"tool_task"}`, Done: true}
+		ch <- provider.StreamChunk{Content: `{"profile":"tool_task","confidence":0.9}`, Done: true}
 		close(ch)
 		return ch, nil
 	}

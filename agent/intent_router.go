@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -14,7 +15,8 @@ import (
 // intentRouterSystemPrompt is the only classifier prompt. The ordinary loop
 // and the stream path both reach it through classifyRequestProfileWithModel.
 const intentRouterSystemPrompt = `Classify the user's request into exactly one profile.
-Return JSON only: {"profile":"chat|tool_task|code_task|long_task"}.
+Return JSON only: {"profile":"chat|tool_task|code_task|long_task","confidence":0.0-1.0}.
+confidence is how sure you are of this one classification, not a calibrated probability. Use a low value when two profiles both fit.
 Classify the text inside <request>. recent_conversation, last_profile, previous_task, and attachments are context for references such as "the second option" or "continue".
 previous_task=open means the last turn stopped before a final answer; previous_task=done means it already answered.
 Use long_task only when the user explicitly asks for a sustained/background task.
@@ -30,8 +32,25 @@ var intentRouterTimeout = 8 * time.Second
 // call failed. Source then reads model_fallback:<keyword source>.
 const intentFallbackSourcePrefix = "model_fallback:"
 
+// intentModelSource marks a decision the model made and rated.
+const intentModelSource = "model_intent"
+
+// intentModelNoConfidenceSource marks a decision the model made but did not
+// rate. Confidence is then zero, which means unknown, never certain.
+const intentModelNoConfidenceSource = "model_intent_no_confidence"
+
 type intentRouterResponse struct {
-	Profile string `json:"profile"`
+	Profile    string   `json:"profile"`
+	Confidence *float64 `json:"confidence"`
+}
+
+// intentRouteResult is one parsed classifier reply. Reason is empty only when
+// the reply is usable, so the caller can record why it fell back.
+// Confidence is nil when the model returned no value.
+type intentRouteResult struct {
+	Profile    RequestProfile
+	Confidence *float64
+	Reason     string
 }
 
 // intentRoutingSkipsModel reports the hard rules that return the keyword
@@ -89,7 +108,7 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 	}
 
 	result := "model"
-	profile := RequestProfile("")
+	var parsed intentRouteResult
 	switch {
 	case err != nil && ctx.Err() != nil:
 		result = "fallback_canceled"
@@ -100,11 +119,20 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 	case resp == nil || strings.TrimSpace(resp.Content) == "":
 		result = "fallback_empty"
 	default:
-		if profile = parseIntentProfile(resp.Content); profile == "" {
+		parsed = parseIntentRoute(resp.Content)
+		switch parsed.Reason {
+		case "":
+			if parsed.Confidence == nil {
+				result = "model_no_confidence"
+			}
+		case "invalid_confidence":
+			result = "fallback_confidence"
+		default:
 			result = "fallback_invalid"
 		}
 	}
 	a.recordIntentRoute(result, time.Since(started), tokens)
+	profile := parsed.Profile
 	if profile == "" {
 		decision := classifyRequestProfile(text, cfg)
 		decision.Source = intentFallbackSourcePrefix + decision.Source
@@ -115,10 +143,21 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 	if profile == RequestProfileLongTask {
 		profile = RequestProfileCodeTask
 	}
-	return RequestProfileDecision{Profile: profile, Source: "model_intent", Confidence: 0.9}
+	// The confidence is the model's own rating of this classification. It is
+	// a heuristic hint, not a calibrated probability, and no budget or tool
+	// decision may read it. When the model does not rate itself, Confidence
+	// stays zero instead of borrowing a constant.
+	if parsed.Confidence == nil {
+		return RequestProfileDecision{Profile: profile, Source: intentModelNoConfidenceSource, Confidence: 0}
+	}
+	return RequestProfileDecision{Profile: profile, Source: intentModelSource, Confidence: float32(*parsed.Confidence)}
 }
 
-func parseIntentProfile(content string) RequestProfile {
+// parseIntentRoute accepts a fenced, decorated, or bare JSON reply. It returns
+// a usable profile with an optional confidence, or the reason it rejected the
+// reply. A confidence outside 0-1 rejects the whole reply: the profile and the
+// rating come from the same answer, so half of a bad answer is not trustworthy.
+func parseIntentRoute(content string) intentRouteResult {
 	content = strings.TrimSpace(content)
 	content = strings.TrimPrefix(content, "```")
 	content = strings.TrimSuffix(content, "```")
@@ -127,13 +166,20 @@ func parseIntentProfile(content string) RequestProfile {
 	if json.Unmarshal([]byte(content), &parsed) != nil {
 		start, end := strings.IndexByte(content, '{'), strings.LastIndexByte(content, '}')
 		if start < 0 || end <= start || json.Unmarshal([]byte(content[start:end+1]), &parsed) != nil {
-			return ""
+			return intentRouteResult{Reason: "invalid_json"}
 		}
 	}
-	switch RequestProfile(strings.ToLower(strings.TrimSpace(parsed.Profile))) {
+	profile := RequestProfile(strings.ToLower(strings.TrimSpace(parsed.Profile)))
+	switch profile {
 	case RequestProfileChat, RequestProfileToolTask, RequestProfileCodeTask, RequestProfileLongTask:
-		return RequestProfile(strings.ToLower(strings.TrimSpace(parsed.Profile)))
 	default:
-		return ""
+		return intentRouteResult{Reason: "invalid_profile"}
 	}
+	if parsed.Confidence != nil {
+		value := *parsed.Confidence
+		if math.IsNaN(value) || value < 0 || value > 1 {
+			return intentRouteResult{Reason: "invalid_confidence"}
+		}
+	}
+	return intentRouteResult{Profile: profile, Confidence: parsed.Confidence}
 }

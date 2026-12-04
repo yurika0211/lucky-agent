@@ -383,7 +383,7 @@ func TestStreamSendsThinkingBeforeModelClassifier(t *testing.T) {
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
-					return &provider.Response{Content: `{"profile":"chat"}`}, nil
+					return &provider.Response{Content: `{"profile":"chat","confidence":0.9}`}, nil
 				}
 				return &provider.Response{Content: "编译生成文件，运行执行它。"}, nil
 			}}
@@ -450,7 +450,7 @@ func TestLoopPrefetchesContextDuringClassifier(t *testing.T) {
 	}
 	a.provider = &foregroundProvider{chat: func(_ context.Context, messages []provider.Message) (*provider.Response, error) {
 		if len(messages) > 0 && strings.HasPrefix(messages[0].Content, "Classify the user's request") {
-			return &provider.Response{Content: `{"profile":"chat"}`}, nil
+			return &provider.Response{Content: `{"profile":"chat","confidence":0.9}`}, nil
 		}
 		return &provider.Response{Content: "编译生成文件，运行执行它。"}, nil
 	}}

@@ -10,6 +10,11 @@
   {"id": "trap-deploy-vs-release", "kind": "keyword_trap", "label": "chat", "text": "部署和发布是一回事吗"},
   {"id": "trap-checklist-vs-testcase", "kind": "keyword_trap", "label": "chat", "text": "检查清单和测试用例有什么不同"},
 
+  {"id": "trap-negated-run-explain", "kind": "keyword_trap", "label": "chat", "text": "不要运行任何命令，只解释一下"},
+  {"id": "trap-negated-execute-shell", "kind": "keyword_trap", "label": "chat", "text": "不要执行命令，只解释 shell 命令应该怎么写。"},
+  {"id": "trap-negated-tests-why", "kind": "keyword_trap", "label": "chat", "text": "别跑测试了，只告诉我为什么失败"},
+  {"id": "trap-no-edit-just-look", "kind": "plain", "label": "tool_task", "text": "帮我看看这段代码，不要修改"},
+
   {"id": "chat-deadlock", "kind": "plain", "label": "chat", "text": "解释一下什么是死锁"},
   {"id": "chat-project-names", "kind": "plain", "label": "chat", "text": "帮我想三个项目名字"},
   {"id": "chat-autumn-poem", "kind": "plain", "label": "chat", "text": "写一首关于秋天的短诗"},

@@ -122,7 +122,7 @@ func TestCancelSessionStopsCallsWithoutFallback(t *testing.T) {
 			var calls atomic.Int32
 			a.provider = &foregroundProvider{chat: func(ctx context.Context, messages []provider.Message) (*provider.Response, error) {
 				if isIntentClassifyCall(messages) {
-					return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+					return &provider.Response{Content: `{"profile":"tool_task","confidence":0.9}`}, nil
 				}
 				calls.Add(1)
 				started <- struct{}{}
@@ -198,7 +198,7 @@ func TestToolHistoryWriteFailureStopsFurtherModelCalls(t *testing.T) {
 			var calls atomic.Int32
 			a.provider = &foregroundProvider{chat: func(_ context.Context, messages []provider.Message) (*provider.Response, error) {
 				if isIntentClassifyCall(messages) {
-					return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+					return &provider.Response{Content: `{"profile":"tool_task","confidence":0.9}`}, nil
 				}
 				if calls.Add(1) > 1 {
 					return &provider.Response{Content: "must not continue"}, nil

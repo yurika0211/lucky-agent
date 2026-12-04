@@ -207,7 +207,7 @@ func (p *directThenFinalProvider) Validate() error { return nil }
 
 func (p *directThenFinalProvider) ChatWithOptions(ctx context.Context, messages []provider.Message, opts provider.CallOptions) (*provider.Response, error) {
 	if len(messages) > 0 && strings.Contains(messages[0].Content, "Classify the user's request") {
-		return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"tool_task","confidence":0.9}`}, nil
 	}
 	p.callCount++
 	if p.callCount == 1 {

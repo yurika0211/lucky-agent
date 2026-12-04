@@ -52,7 +52,7 @@ func modelReply(content string) func(context.Context) (*provider.Response, error
 }
 
 func TestIntentHardRulesSkipModel(t *testing.T) {
-	a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"code_task"}`))
+	a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"code_task","confidence":0.9}`))
 	snap := providerSnapshot{provider: a.provider}
 	sess := intentTestSession(t, provider.Message{Role: "assistant", Content: "上一轮结论"})
 	cases := []struct {
@@ -82,7 +82,7 @@ func TestIntentHardRulesSkipModel(t *testing.T) {
 func TestIntentIssueSentencesReachModel(t *testing.T) {
 	for _, text := range []string{"不要修改任何文件，只解释原理", "运行和编译有什么区别"} {
 		t.Run(text, func(t *testing.T) {
-			a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"chat"}`))
+			a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"chat","confidence":0.9}`))
 			got := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: text}, cfg, providerSnapshot{provider: a.provider})
 			if got.Profile != RequestProfileChat || got.Source != "model_intent" || len(*seen) != 1 {
 				t.Fatalf("got %+v calls=%d", got, len(*seen))
@@ -92,7 +92,7 @@ func TestIntentIssueSentencesReachModel(t *testing.T) {
 }
 
 func TestIntentRoutingContextCarriesPreviousOptions(t *testing.T) {
-	a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"code_task"}`))
+	a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"code_task","confidence":0.9}`))
 	sess := intentTestSession(t,
 		provider.Message{Role: "user", Content: "这个模块有什么改法"},
 		provider.Message{Role: "assistant", Content: "第一种方案是重写模块，第二种方案是只改测试。"},
@@ -354,7 +354,8 @@ func TestIntentRoutingTokensIsStable(t *testing.T) {
 	if again := intentRoutingTokens(intentRouterSystemPrompt, rc.render()); again != got {
 		t.Fatalf("estimate changed: %d then %d", got, again)
 	}
-	const want = 261
+	// The prompt gained the confidence field and its one-line framing.
+	const want = 300
 	if got != want {
 		t.Fatalf("tokens = %d, want %d", got, want)
 	}
@@ -362,7 +363,7 @@ func TestIntentRoutingTokensIsStable(t *testing.T) {
 
 func TestIntentMetricsExport(t *testing.T) {
 	a, cfg, _ := intentModelHarness(t, func(context.Context) (*provider.Response, error) {
-		return &provider.Response{Content: `{"profile":"chat"}`, TokensUsed: 128}, nil
+		return &provider.Response{Content: `{"profile":"chat","confidence":0.9}`, TokensUsed: 128}, nil
 	})
 	a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "运行和编译有什么区别"}, cfg, providerSnapshot{provider: a.provider})
 	out := a.MetricsPrometheus()
@@ -415,7 +416,7 @@ func TestIntentRouterPromptHasOneCopy(t *testing.T) {
 }
 
 func TestIntentClassificationLeavesDisabledToolsAlone(t *testing.T) {
-	a, cfg, _ := intentModelHarness(t, modelReply(`{"profile":"chat"}`))
+	a, cfg, _ := intentModelHarness(t, modelReply(`{"profile":"chat","confidence":0.9}`))
 	cfg.DisabledTools = []string{"bash", "write_file"}
 	decision := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "不要修改任何文件，只解释原理"}, cfg, providerSnapshot{provider: a.provider})
 	applyRequestProfileDecision(&cfg, decision)
@@ -447,7 +448,7 @@ func TestIntentRoutingWiredIntoLoopAndStream(t *testing.T) {
 			a.provider = &foregroundProvider{chat: func(_ context.Context, messages []provider.Message) (*provider.Response, error) {
 				if len(messages) > 0 && strings.HasPrefix(messages[0].Content, "Classify the user's request") {
 					classifier = append(classifier, messages[len(messages)-1].Content)
-					return &provider.Response{Content: `{"profile":"chat"}`}, nil
+					return &provider.Response{Content: `{"profile":"chat","confidence":0.9}`}, nil
 				}
 				return &provider.Response{Content: "好的，按第二种来。"}, nil
 			}}
