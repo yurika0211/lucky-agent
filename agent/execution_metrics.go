@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/telemetry"
@@ -234,8 +235,14 @@ func (a *Agent) recordUsageAndTTFT(usage *provider.TokenUsage, ttftMS int64) {
 	}
 }
 
+// intentFallbackWarnStreak is how many consecutive keyword fallbacks a turn
+// stream tolerates before warning. Two in a row is noise; three means the
+// classifier is not answering, and every one of those turns silently lost the
+// model's judgment.
+const intentFallbackWarnStreak = 3
+
 // recordIntentRoute counts one request-profile model call. result is
-// "model" or a fallback_* reason.
+// "model", "model_no_confidence", "cache_hit", or a fallback_* reason.
 func (a *Agent) recordIntentRoute(result string, elapsed time.Duration, tokens int) {
 	if a == nil {
 		return
@@ -246,6 +253,24 @@ func (a *Agent) recordIntentRoute(result string, elapsed time.Duration, tokens i
 		m.intentTokens.Add(int64(tokens))
 	}
 	m.intentLatency.observe(elapsed)
+	a.trackIntentFallback(result)
+}
+
+// trackIntentFallback turns a run of fallbacks into one warning instead of a
+// log line per turn, and keeps the rate visible through lh_intent_route_total:
+// rate(lh_intent_route_total{result=~"fallback_.*"}) over rate of all results.
+func (a *Agent) trackIntentFallback(result string) {
+	if !strings.HasPrefix(result, intentFallbackResultPrefix) {
+		a.intentFallbackStreak.Store(0)
+		return
+	}
+	streak := a.intentFallbackStreak.Add(1)
+	if streak == intentFallbackWarnStreak || streak%intentFallbackWarnStreak == 0 {
+		logger.Warn("request-profile classifier keeps falling back to keywords",
+			"result", result,
+			"consecutive", streak,
+			"timeout_ms", intentRouterTimeout.Milliseconds())
+	}
 }
 
 // recordContextLookup times one memory route or RAG search made for a

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -25,13 +26,36 @@ Use code_task for writing, changing, testing, building, debugging, or committing
 Use tool_task for lookup, search, inspection, listing, reading, or reviewing code, even when the request also says not to modify anything.
 Use chat for explanation, conversation, or anything that does not need tools, including requests that only ask to explain and say not to change files or run commands.`
 
-// intentRouterTimeout bounds the classifier call. A timeout falls back to the
-// keyword classifier. It is a var only so tests can shorten it.
-var intentRouterTimeout = 8 * time.Second
+// defaultIntentRouterTimeout bounds the classifier call. A timeout falls back
+// to the keyword classifier.
+const defaultIntentRouterTimeout = 8 * time.Second
+
+// intentRouterTimeoutEnv overrides the bound in milliseconds. The classifier
+// sits before the first token of every turn, so a provider whose p95 already
+// touches the default needs a shorter bound, and a slow one needs a longer
+// bound rather than a silent fallback on every ambiguous request (#550).
+const intentRouterTimeoutEnv = "LUCKYAGENT_INTENT_TIMEOUT_MS"
+
+// intentRouterTimeout is the per-call bound. Read once from the environment at
+// startup; tests replace it directly.
+var intentRouterTimeout = intentRouterTimeoutFromEnv()
+
+func intentRouterTimeoutFromEnv() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(intentRouterTimeoutEnv)); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	return defaultIntentRouterTimeout
+}
 
 // intentFallbackSourcePrefix marks a keyword decision made because the model
 // call failed. Source then reads model_fallback:<keyword source>.
 const intentFallbackSourcePrefix = "model_fallback:"
+
+// intentFallbackResultPrefix names the metric results that describe a keyword
+// fallback: fallback_timeout, fallback_error, fallback_invalid and friends.
+const intentFallbackResultPrefix = "fallback_"
 
 // intentModelSource marks a decision the model made and rated.
 const intentModelSource = "model_intent"
