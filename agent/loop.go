@@ -144,7 +144,7 @@ type LoopConfig struct {
 	RunID                  string              // one user turn, shared by its tool results
 	Profile                RequestProfile      // resource profile selected before tool gating
 	ProfileSource          string              // profile decision source
-	ProfileConfidence      float32             // deterministic profile confidence
+	ProfileConfidence      float32             // classifier hint, not a calibrated probability
 	// Set by ApplyAgentLoopConfig when agent.max_iterations / timeout_seconds
 	// are copied. Profile caps must not lower those values.
 	maxIterationsFromConfig bool
