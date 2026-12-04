@@ -95,11 +95,15 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 		return classifyRequestProfile(text, cfg)
 	}
 
+	// Classify at the cheapest reasoning effort. The turn keeps the configured
+	// effort until its profile is known; the classifier must not pay it first.
+	classifier := a.providerSnapshotForClassifier(snapshot)
+
 	user := routing.render()
 	started := time.Now()
 	callCtx, cancel := context.WithTimeout(ctx, intentRouterTimeout)
 	defer cancel()
-	resp, err := snapshot.provider.Chat(callCtx, []provider.Message{
+	resp, err := classifier.provider.Chat(callCtx, []provider.Message{
 		{Role: "system", Content: intentRouterSystemPrompt},
 		{Role: "user", Content: user},
 	})
