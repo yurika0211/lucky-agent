@@ -149,13 +149,16 @@ func (a *Agent) noteMeasuredPrompt(sessionID string, at time.Time) {
 	state.mu.Unlock()
 }
 
-// recordMeasuredPromptUsage stores the time a provider round completed for this
-// session. recordUsageAndTTFT is the only caller.
+// recordMeasuredPromptUsage stores the wall-clock time a provider round
+// completed for this session. recordUsageAndTTFT is the only caller, and it
+// is only reached after a finished loop or stream writes its result.
 //
-// It records whether or not usage was reported: cache warmth is decided by when
-// the last response finished, not by token counts, and some providers stream
-// without usage. Requiring usage here made the precompute gate impossible to
-// satisfy for those providers.
+// The stored value is a completion timestamp, not a token measurement and not
+// an estimate. usage is ignored on purpose: cache warmth is decided by when
+// the last response finished, and some providers stream without usage.
+// Requiring usage here made the precompute gate impossible to satisfy for
+// those providers. A failed or cancelled round never reaches this function,
+// so it does not get a timestamp. An empty sessionID is ignored.
 func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.TokenUsage) {
 	if a == nil || sessionID == "" {
 		return

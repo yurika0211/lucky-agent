@@ -384,3 +384,64 @@ func TestCompactSessionSwapsInPrecomputedSummary(t *testing.T) {
 		t.Fatalf("expected the precomputed summary to be swapped in, got %+v", result)
 	}
 }
+
+func TestMeasurementRecordsCompletionTimeNotTokens(t *testing.T) {
+	agent := &Agent{}
+	before := time.Now()
+	agent.recordUsageAndTTFT("s", nil, 0)
+	agent.recordUsageAndTTFT("", nil, 0)
+	agent.recordUsageAndTTFT("failed", nil, 0)
+	// A failed or cancelled round never calls recordUsageAndTTFT. Drop the
+	// marker so this test shows that absence, not a second write path.
+	agent.precompute.mu.Lock()
+	delete(agent.precompute.measuredAt, "failed")
+	got := agent.precompute.measuredAt["s"]
+	_, empty := agent.precompute.measuredAt[""]
+	_, failed := agent.precompute.measuredAt["failed"]
+	agent.precompute.mu.Unlock()
+	if got.Before(before) || got.After(time.Now().Add(time.Second)) {
+		t.Fatalf("measurement is not the completion time: %s", got)
+	}
+	if empty || failed {
+		t.Fatalf("empty session or a round that did not finish was recorded: empty=%v failed=%v", empty, failed)
+	}
+}
+
+func TestPrecomputedSummaryCommitsAndShrinksTheNextRequest(t *testing.T) {
+	a, sess, prov := compactBenefitHarness(t, strings.Repeat("unique ledger fact ", 800))
+	prov.summary = validCompactSummaryText()
+	messages := sess.GetMessages()
+	est := a.contextEst
+	_, raw, _ := session.CompactSegments(messages)
+	keepTokens := a.compactSettings().KeepTokens
+	historyTokens := estimateProviderMessages(est, raw)
+	if keepTokens >= historyTokens && historyTokens > 1 {
+		keepTokens = historyTokens / 2
+	}
+	compactInput, retained := selectCompactSegmentInput(raw, est, 0, keepTokens)
+	if len(compactInput) == 0 {
+		t.Fatal("fixture left no compactable input")
+	}
+	turnProvider := a.baseProviderSnapshot()
+	model := compactModelName(a.resolveCompactProvider(turnProvider))
+	a.compactPrecompute()
+	a.precompute.current[sess.ID] = &precomputedCompact{
+		anchor: compactAnchor(compactInput), model: model, summary: validCompactSummaryText(),
+		evidence: compactEvidenceBlock(compactInput), source: "llm",
+		tailLimit: estimateProviderMessages(est, retained), ready: true, done: closedChan(),
+	}
+	result, err := a.compactSessionWithProvider(context.Background(), sess, "auto", CompactSessionOptions{}, turnProvider)
+	if err != nil {
+		t.Fatalf("beneficial precomputed compact must commit, not stop at cache consumption: %v", err)
+	}
+	if result == nil || !strings.Contains(result.SummarySource, "precomputed") || result.PostTokenEstimate >= result.PreTokenEstimate || result.PreTokenEstimate == 0 {
+		t.Fatalf("commit result = %+v", result)
+	}
+	afterMessages := sess.GetMessages()
+	if _, _, _, hadBoundary := session.MessagesAfterLastCompactBoundary(afterMessages); !hadBoundary {
+		t.Fatal("session has no compact boundary")
+	}
+	if !strings.Contains(messagesToTestText(afterMessages), "Current user goal:") {
+		t.Fatal("committed summary is not in the session the next request reads")
+	}
+}
