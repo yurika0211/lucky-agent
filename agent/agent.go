@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -165,6 +166,8 @@ type Agent struct {
 
 	intentCacheOnce  sync.Once
 	intentCacheValue *intentDecisionCache
+
+	intentFallbackStreak atomic.Int64
 }
 
 func buildDelegateChildLoopConfig(delegateCfg tool.DelegateConfig, allowRecursive bool) LoopConfig {
