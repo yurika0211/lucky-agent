@@ -508,6 +508,8 @@ func TestClassifyRequestProfileNegatedInstruction(t *testing.T) {
 		{"negated execute", "不要执行命令，只解释 shell 命令应该怎么写。", RequestProfileChat, "negated_execution_chat"},
 		{"negated tests", "别跑测试了，只告诉我为什么失败", RequestProfileChat, "negated_execution_chat"},
 		{"negated edit keeps tool", "帮我看看这段代码，不要修改", RequestProfileToolTask, "deterministic_tool_intent"},
+		{"no tools explain", "不用工具解释一下", RequestProfileChat, "negated_execution_chat"},
+		{"no tools answer", "不用工具，直接告诉我答案", RequestProfileChat, "negated_execution_chat"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -529,6 +531,8 @@ func TestClassifyRequestProfileNegationDoesNotSwallowWork(t *testing.T) {
 		{"positive clause after negation", "不要删掉旧文件，运行测试", RequestProfileCodeTask},
 		{"do not forget asks for work", "不要忘记运行测试", RequestProfileCodeTask},
 		{"explain while asking to run", "解释一下然后运行测试", RequestProfileCodeTask},
+		{"negated code, positive edit", "不要修改代码，但把 README 补一下", RequestProfileCodeTask},
+		{"enumeration shares one negation", "不要修改、删除任何文件", RequestProfileToolTask},
 		{"why after a fix stays tool work", "调试这段输出为什么和预期不一致。", RequestProfileToolTask},
 	}
 	for _, tt := range tests {

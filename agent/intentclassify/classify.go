@@ -447,12 +447,14 @@ func negates(clause string) bool {
 }
 
 // splitClauses cuts on sentence and clause marks but never on '.', because a
-// period is part of file names such as report.md. It mirrors the artifact
-// guard's clause split so both layers read negation the same way.
+// period is part of file names such as report.md, and never on '、', because
+// an enumeration after one negation shares it (「不要修改、删除任何文件」).
+// It mirrors the artifact guard's clause split so both layers read negation
+// the same way.
 func splitClauses(text string) []string {
 	clauses := strings.FieldsFunc(text, func(r rune) bool {
 		switch r {
-		case '。', '！', '？', '；', '，', '、', '\n', '\r', '\t', ';', '!', '?', '|':
+		case '。', '！', '？', '；', '，', '\n', '\r', '\t', ';', '!', '?', '|':
 			return true
 		}
 		return false

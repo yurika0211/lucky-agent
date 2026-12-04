@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,8 +22,8 @@ Classify the text inside <request>. recent_conversation, last_profile, previous_
 previous_task=open means the last turn stopped before a final answer; previous_task=done means it already answered.
 Use long_task only when the user explicitly asks for a sustained/background task.
 Use code_task for writing, changing, testing, building, debugging, or committing code.
-Use tool_task for lookup, search, inspection, listing, or checking with tools.
-Use chat for explanation, conversation, or anything that does not need tools, including requests that say not to change files or run commands.`
+Use tool_task for lookup, search, inspection, listing, reading, or reviewing code, even when the request also says not to modify anything.
+Use chat for explanation, conversation, or anything that does not need tools, including requests that only ask to explain and say not to change files or run commands.`
 
 // intentRouterTimeout bounds the classifier call. A timeout falls back to the
 // keyword classifier. It is a var only so tests can shorten it.
@@ -40,8 +41,8 @@ const intentModelSource = "model_intent"
 const intentModelNoConfidenceSource = "model_intent_no_confidence"
 
 type intentRouterResponse struct {
-	Profile    string   `json:"profile"`
-	Confidence *float64 `json:"confidence"`
+	Profile    string          `json:"profile"`
+	Confidence json.RawMessage `json:"confidence"`
 }
 
 // intentRouteResult is one parsed classifier reply. Reason is empty only when
@@ -153,6 +154,27 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 	return RequestProfileDecision{Profile: profile, Source: intentModelSource, Confidence: float32(*parsed.Confidence)}
 }
 
+// parseIntentConfidence reads the rating without trusting its spelling. Some
+// models quote the number, and a quoted or unparsable rating is treated as no
+// rating rather than as a reason to throw away a usable profile. A rating that
+// parses but sits outside 0-1 is different: the model answered outside its own
+// contract, so the whole reply is rejected.
+func parseIntentConfidence(raw json.RawMessage) (*float64, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, true
+	}
+	trimmed = strings.Trim(strings.Trim(trimmed, `"`), " ")
+	value, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return nil, true
+	}
+	if math.IsNaN(value) || value < 0 || value > 1 {
+		return nil, false
+	}
+	return &value, true
+}
+
 // parseIntentRoute accepts a fenced, decorated, or bare JSON reply. It returns
 // a usable profile with an optional confidence, or the reason it rejected the
 // reply. A confidence outside 0-1 rejects the whole reply: the profile and the
@@ -175,11 +197,9 @@ func parseIntentRoute(content string) intentRouteResult {
 	default:
 		return intentRouteResult{Reason: "invalid_profile"}
 	}
-	if parsed.Confidence != nil {
-		value := *parsed.Confidence
-		if math.IsNaN(value) || value < 0 || value > 1 {
-			return intentRouteResult{Reason: "invalid_confidence"}
-		}
+	confidence, ok := parseIntentConfidence(parsed.Confidence)
+	if !ok {
+		return intentRouteResult{Reason: "invalid_confidence"}
 	}
-	return intentRouteResult{Profile: profile, Confidence: parsed.Confidence}
+	return intentRouteResult{Profile: profile, Confidence: confidence}
 }

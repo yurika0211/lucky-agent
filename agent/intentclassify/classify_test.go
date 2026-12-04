@@ -176,6 +176,13 @@ func TestClassifyNegationIsClauseScoped(t *testing.T) {
 			rule:  RuleProfileCode,
 		},
 		{
+			name:    "enumeration shares one negation",
+			input:   "不要修改、删除任何文件",
+			want:    []Label{LabelNegation},
+			wantNot: []Label{LabelCode, LabelEdit},
+			rule:    RuleNegatedProfileTerm,
+		},
+		{
 			name:  "explain why is not a negated profile term",
 			input: "调试这段输出为什么和预期不一致。",
 			want:  []Label{LabelExplain},

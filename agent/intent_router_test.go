@@ -23,6 +23,10 @@ func TestParseIntentRoute(t *testing.T) {
 		{"missing profile", `{"confidence":0.5}`, "", nil, "invalid_profile"},
 		{"confidence above range", `{"profile":"chat","confidence":1.5}`, "", nil, "invalid_confidence"},
 		{"confidence below range", `{"profile":"chat","confidence":-0.1}`, "", nil, "invalid_confidence"},
+		{"quoted confidence", `{"profile":"chat","confidence":"0.9"}`, RequestProfileChat, ptrFloat(0.9), ""},
+		{"percent confidence", `{"profile":"chat","confidence":90}`, "", nil, "invalid_confidence"},
+		{"worded confidence", `{"profile":"chat","confidence":"high"}`, RequestProfileChat, nil, ""},
+		{"null confidence", `{"profile":"chat","confidence":null}`, RequestProfileChat, nil, ""},
 		{"not json", `sorry, I cannot classify this`, "", nil, "invalid_json"},
 		{"empty", "", "", nil, "invalid_json"},
 	}

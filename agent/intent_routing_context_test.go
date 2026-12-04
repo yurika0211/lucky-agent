@@ -354,8 +354,9 @@ func TestIntentRoutingTokensIsStable(t *testing.T) {
 	if again := intentRoutingTokens(intentRouterSystemPrompt, rc.render()); again != got {
 		t.Fatalf("estimate changed: %d then %d", got, again)
 	}
-	// The prompt gained the confidence field and its one-line framing.
-	const want = 300
+	// The prompt gained the confidence field, its framing, and the
+	// read-without-modifying disambiguation.
+	const want = 321
 	if got != want {
 		t.Fatalf("tokens = %d, want %d", got, want)
 	}
