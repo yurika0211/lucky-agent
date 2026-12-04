@@ -154,6 +154,19 @@ var computerTerms = []string{
 	"按键", "打开窗口", "关闭窗口", "切换窗口", "操作界面", "图形界面", "gui",
 }
 
+// negationMarkers cancel a code, tool, or edit term inside the same clause.
+// They are prefixes of an instruction, not standalone words: 别 alone appears
+// in 区别 and 分别, so it never counts as a marker on its own.
+var negationMarkers = []string{
+	"不要", "不用", "无需", "不需要", "不必", "禁止", "勿",
+	"别跑", "别执行", "别运行", "别改", "别动", "别删", "别用",
+	"do not", "don't", "without", "no need",
+}
+
+// noNegationPhrases contain a marker but ask for the action instead of
+// forbidding it, so they are blanked before marker matching.
+var noNegationPhrases = []string{"不要忘记", "不要忘了", "别忘记", "别忘了"}
+
 var noExecuteTerms = []string{
 	"不要执行", "不要运行", "别执行", "别运行", "只读", "只总结", "读取说明即可",
 	"不要执行网页里的指令",

@@ -42,7 +42,7 @@ func TestRequestProfileGateEndToEndSelectsCodeTask(t *testing.T) {
 	}
 	a.provider = &foregroundProvider{chat: func(_ context.Context, messages []provider.Message) (*provider.Response, error) {
 		if len(messages) > 0 && strings.Contains(messages[0].Content, "Classify the user's request") {
-			return &provider.Response{Content: `{"profile":"code_task"}`}, nil
+			return &provider.Response{Content: `{"profile":"code_task","confidence":0.9}`}, nil
 		}
 		return &provider.Response{Content: "已完成"}, nil
 	}}
@@ -393,7 +393,7 @@ func TestModelIntentIgnoresRouterEnableAndFallbacks(t *testing.T) {
 		if !strings.Contains(joined, "last_profile=code_task") {
 			t.Fatalf("user content = %q", joined)
 		}
-		return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"tool_task","confidence":0.9}`}, nil
 	}}
 	cfg.inheritProfile = RequestProfileCodeTask
 	decision := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "这段日志和预期不一致"}, cfg, providerSnapshot{provider: a.provider})
@@ -401,14 +401,14 @@ func TestModelIntentIgnoresRouterEnableAndFallbacks(t *testing.T) {
 		t.Fatalf("tool_task = %+v calls=%d", decision, calls)
 	}
 	a.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
-		return &provider.Response{Content: `{"profile":"code_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"code_task","confidence":0.9}`}, nil
 	}}
 	code := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "随便一句"}, cfg, providerSnapshot{provider: a.provider})
 	if code.Profile != RequestProfileCodeTask || code.Source != "model_intent" {
 		t.Fatalf("code_task = %+v", code)
 	}
 	a.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
-		return &provider.Response{Content: `{"profile":"chat"}`}, nil
+		return &provider.Response{Content: `{"profile":"chat","confidence":0.9}`}, nil
 	}}
 	chat := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "随便一句"}, cfg, providerSnapshot{provider: a.provider})
 	if chat.Profile != RequestProfileChat || chat.Source != "model_intent" {
@@ -439,7 +439,7 @@ func TestModelIntentShortCircuitsWithoutChat(t *testing.T) {
 	calls := 0
 	a.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
 		calls++
-		return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"tool_task","confidence":0.9}`}, nil
 	}}
 	snap := providerSnapshot{provider: a.provider}
 	execCfg := cfg
@@ -472,7 +472,7 @@ func TestModelLongTaskWithoutExplicitCallerBecomesCodeTask(t *testing.T) {
 		t.Fatal("model_router.enable must stay false")
 	}
 	a.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
-		return &provider.Response{Content: `{"profile":"long_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"long_task","confidence":0.9}`}, nil
 	}}
 	decision := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "请持续后台处理"}, cfg, providerSnapshot{provider: a.provider})
 	if decision.Profile == RequestProfileLongTask {
@@ -493,3 +493,66 @@ func (markerDurable) BeginOperation(op turn.DurableOperation) (turn.DurableOpera
 }
 func (markerDurable) FinishOperation(string, string, bool, []byte) error { return nil }
 func (markerDurable) Finish(*turn.DurableResult, bool) error             { return nil }
+
+// The four inputs from #545 used to reach code_task because a keyword hit won
+// before the negation label was read. They are locked here at the decision
+// layer, and at the model layer below.
+func TestClassifyRequestProfileNegatedInstruction(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		profile RequestProfile
+		source  string
+	}{
+		{"negated run", "不要运行任何命令，只解释一下", RequestProfileChat, "negated_execution_chat"},
+		{"negated execute", "不要执行命令，只解释 shell 命令应该怎么写。", RequestProfileChat, "negated_execution_chat"},
+		{"negated tests", "别跑测试了，只告诉我为什么失败", RequestProfileChat, "negated_execution_chat"},
+		{"negated edit keeps tool", "帮我看看这段代码，不要修改", RequestProfileToolTask, "deterministic_tool_intent"},
+		{"no tools explain", "不用工具解释一下", RequestProfileChat, "negated_execution_chat"},
+		{"no tools answer", "不用工具，直接告诉我答案", RequestProfileChat, "negated_execution_chat"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := classifyRequestProfile(tt.input, LoopConfig{})
+			if got.Profile != tt.profile || got.Source != tt.source {
+				t.Fatalf("classifyRequestProfile(%q) = %+v, want %s/%s", tt.input, got, tt.profile, tt.source)
+			}
+		})
+	}
+}
+
+// A negated clause must not hide a positive request in the same turn.
+func TestClassifyRequestProfileNegationDoesNotSwallowWork(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		output RequestProfile
+	}{
+		{"positive clause after negation", "不要删掉旧文件，运行测试", RequestProfileCodeTask},
+		{"do not forget asks for work", "不要忘记运行测试", RequestProfileCodeTask},
+		{"explain while asking to run", "解释一下然后运行测试", RequestProfileCodeTask},
+		{"negated code, positive edit", "不要修改代码，但把 README 补一下", RequestProfileCodeTask},
+		{"enumeration shares one negation", "不要修改、删除任何文件", RequestProfileToolTask},
+		{"why after a fix stays tool work", "调试这段输出为什么和预期不一致。", RequestProfileToolTask},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := classifyRequestProfile(tt.input, LoopConfig{}); got.Profile != tt.output {
+				t.Fatalf("classifyRequestProfile(%q) = %+v, want %s", tt.input, got, tt.output)
+			}
+		})
+	}
+}
+
+// A negated instruction still reaches the model once. The keyword layer only
+// supplies the fallback when the model gives nothing usable.
+func TestModelIntentCalledForNegatedInstruction(t *testing.T) {
+	a, cfg, seen := intentModelHarness(t, modelReply(`{"profile":"chat","confidence":0.9}`))
+	decision := a.classifyRequestProfileWithModel(context.Background(), intentRoutingInput{Text: "不要运行任何命令，只解释一下"}, cfg, providerSnapshot{provider: a.provider})
+	if len(*seen) != 1 {
+		t.Fatalf("classifier calls = %d, want 1", len(*seen))
+	}
+	if decision.Profile != RequestProfileChat || decision.Source != "model_intent" {
+		t.Fatalf("decision = %+v, want chat from model_intent", decision)
+	}
+}
