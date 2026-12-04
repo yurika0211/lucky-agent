@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -290,5 +292,95 @@ func TestPrecomputeMeasurementIsPerSession(t *testing.T) {
 	agent.precompute.mu.Unlock()
 	if !stillA {
 		t.Fatal("recording session c dropped session a's measurement")
+	}
+}
+
+var errTestSummaryCalledTwice = errors.New("summary model called although a precomputed summary was ready")
+
+// End to end: a ready precomputed summary is swapped in by the real compaction
+// entry point instead of calling the provider again.
+func TestCompactSessionSwapsInPrecomputedSummary(t *testing.T) {
+	sessions, err := session.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("session manager: %v", err)
+	}
+	sess := sessions.New()
+	// The benefit gate compares the candidate (summary + evidence) against the
+	// source segment. The evidence block copies every required identifier, and
+	// those scale with distinct paths, so the fixture repeats ONE path in plain
+	// prose: the source grows while the evidence stays one line.
+	filler := strings.Repeat("Detailed background about the retry policy and the scheduler budget. ", 40)
+	for i := 0; i < 10; i++ {
+		sess.AddProviderMessage(provider.Message{Role: "user", Content: fmt.Sprintf("question %d: %s", i, filler)})
+		sess.AddProviderMessage(provider.Message{Role: "assistant", Content: fmt.Sprintf("answer %d: %s", i, filler)})
+	}
+	// One identifier keeps the evidence block at a single line.
+	sess.AddProviderMessage(provider.Message{Role: "user", Content: "also keep in mind /tmp/notes/alpha.go and nothing else"})
+
+	agent := &Agent{}
+	messages := sess.GetMessages()
+	_, raw, _ := session.CompactSegments(messages)
+	if len(raw) == 0 {
+		t.Fatalf("no compactable messages: %+v", messages)
+	}
+	// The swap compares the anchor and tail of the compacted segment, not the
+	// whole history, so build the fixture from the same selection the entry
+	// point uses.
+	est := contextx.NewTokenEstimator(4096)
+	keepTokens := agent.compactSettings().KeepTokens
+	const targetTail = 60
+	if targetTail < keepTokens {
+		keepTokens = targetTail
+	}
+	compactInput, retained := selectCompactSegmentInput(raw, est, 1, keepTokens)
+	if len(compactInput) == 0 {
+		t.Fatalf("fixture left no compactable input")
+	}
+	anchor := compactAnchor(compactInput)
+	tailTokens := estimateProviderMessages(est, retained)
+	// A provider that fails the test if it is called: the swap must not reach
+	// the model at all.
+	called := 0
+	turnProvider := providerSnapshot{
+		provider: &durableScriptProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
+			called++
+			return nil, errTestSummaryCalledTwice
+		}},
+		model: "grok",
+	}
+	model := compactModelName(agent.resolveCompactProvider(turnProvider))
+	agent.compactPrecompute()
+	agent.precompute.current[sess.ID] = &precomputedCompact{
+		anchor: anchor, model: model, summary: validCompactSummaryText(),
+		evidence: compactEvidenceBlock(compactInput), source: "llm", tailLimit: tailTokens, ready: true, done: closedChan(),
+	}
+
+	result, err := agent.compactSessionWithProvider(context.Background(), sess, "auto", CompactSessionOptions{RetainRecentTurns: 1, TargetTailTokens: targetTail}, turnProvider)
+
+	// The swap itself is what this test proves: the provider was never called,
+	// because generateCompactSummaryObserved is the only path that would call it.
+	if called != 0 {
+		t.Fatalf("a swapped-in summary must not call the model, calls=%d", called)
+	}
+	agent.precompute.mu.Lock()
+	held := agent.precompute.current[sess.ID]
+	agent.precompute.mu.Unlock()
+	if held != nil {
+		t.Fatal("the precomputed summary was not consumed by compaction")
+	}
+	// The benefit gate compares a next-turn baseline, not the source segment, so
+	// this fixture's candidate can legitimately lose that comparison. Either
+	// outcome is fine here; a model call would not be.
+	if err != nil {
+		if !errors.Is(err, ErrCompactNoBenefit) {
+			t.Fatalf("unexpected compact error: %v", err)
+		}
+		if result != nil {
+			t.Fatalf("a rejected compaction must not return a result: %+v", result)
+		}
+		return
+	}
+	if result == nil || !strings.Contains(result.SummarySource, "precomputed") {
+		t.Fatalf("expected the precomputed summary to be swapped in, got %+v", result)
 	}
 }
