@@ -164,10 +164,11 @@ func TestIntentEvalLiveModel(t *testing.T) {
 	snap := liveIntentProviderSnapshot(t)
 	cases := loadIntentEvalCases(t)
 
-	// The agent and every session live in temp dirs; only the provider is real.
-	a, _, cfg := foregroundHarness(t)
-	cfg.Foreground = false
-	cfg.Execution = nil
+	// The agent and every session live in temp dirs; only the provider settings
+	// are real. The agent must still get those settings, because the classifier
+	// derives its own provider from a.cfg and would otherwise call a different
+	// endpoint than the snapshot it was handed.
+	a, cfg := liveIntentHarness(t)
 
 	results := make([]intentEvalResult, len(cases))
 	jobs := make(chan int)
@@ -264,6 +265,37 @@ func TestIntentEvalLiveModel(t *testing.T) {
 	if acc := float64(all.ok) / float64(all.total); acc < minAccuracy {
 		t.Fatalf("accuracy %.3f below %.2f", acc, minAccuracy)
 	}
+}
+
+// liveIntentHarness builds an agent whose provider settings match the live
+// config while sessions and memory stay in a temp dir.
+func liveIntentHarness(t *testing.T) (*Agent, LoopConfig) {
+	t.Helper()
+	mgr, err := config.NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Load(); err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	live := mgr.Get()
+	// Keep the real provider settings on a throwaway home directory.
+	home, err := config.NewManagerWithDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home.SetConfig(live)
+	a, err := New(home)
+	if err != nil {
+		t.Fatalf("build agent: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	cfg := DefaultLoopConfig()
+	ApplyAgentLoopConfig(&cfg, live.Agent)
+	cfg.AutoApprove = true
+	cfg.Foreground = false
+	cfg.Execution = nil
+	return a, cfg
 }
 
 // liveIntentProviderSnapshot builds the same base provider the agent uses for

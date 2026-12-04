@@ -162,6 +162,9 @@ type Agent struct {
 	// delegateChildRun replaces the child Agent loop in tests. Production
 	// leaves it nil and uses loopRunner.
 	delegateChildRun func(context.Context, *session.Session, UserTurnInput, LoopConfig) (*LoopResult, error)
+
+	intentCacheOnce  sync.Once
+	intentCacheValue *intentDecisionCache
 }
 
 func buildDelegateChildLoopConfig(delegateCfg tool.DelegateConfig, allowRecursive bool) LoopConfig {
