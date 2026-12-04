@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/contextx"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
+	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
 func TestPrecomputedCompactHitDoesNotCallModelAgain(t *testing.T) {
@@ -295,6 +299,43 @@ func TestPrecomputeMeasurementIsPerSession(t *testing.T) {
 	}
 }
 
+// Two finished rounds write different sessions at the same time. A barrier
+// makes both writes overlap; each session must keep the timestamp its own
+// round stored.
+func TestPrecomputeMeasurementIsPerSessionConcurrent(t *testing.T) {
+	agent := &Agent{}
+	const sessions = 8
+	var start sync.WaitGroup
+	var done sync.WaitGroup
+	start.Add(1)
+	done.Add(sessions)
+	written := make([]time.Time, sessions)
+	for i := 0; i < sessions; i++ {
+		i := i
+		go func() {
+			defer done.Done()
+			start.Wait()
+			at := time.Now().Add(time.Duration(i) * time.Millisecond)
+			written[i] = at
+			agent.noteMeasuredPrompt(fmt.Sprintf("session-%d", i), at)
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	agent.precompute.mu.Lock()
+	defer agent.precompute.mu.Unlock()
+	if len(agent.precompute.measuredAt) != sessions {
+		t.Fatalf("measured sessions = %d, want %d", len(agent.precompute.measuredAt), sessions)
+	}
+	for i := 0; i < sessions; i++ {
+		got, ok := agent.precompute.measuredAt[fmt.Sprintf("session-%d", i)]
+		if !ok || !got.Equal(written[i]) {
+			t.Fatalf("session %d timestamp = %s, want %s (ok=%v)", i, got, written[i], ok)
+		}
+	}
+}
+
 var errTestSummaryCalledTwice = errors.New("summary model called although a precomputed summary was ready")
 
 // End to end: a ready precomputed summary is swapped in by the real compaction
@@ -385,25 +426,130 @@ func TestCompactSessionSwapsInPrecomputedSummary(t *testing.T) {
 	}
 }
 
-func TestMeasurementRecordsCompletionTimeNotTokens(t *testing.T) {
-	agent := &Agent{}
-	before := time.Now()
-	agent.recordUsageAndTTFT("s", nil, 0)
-	agent.recordUsageAndTTFT("", nil, 0)
-	agent.recordUsageAndTTFT("failed", nil, 0)
-	// A failed or cancelled round never calls recordUsageAndTTFT. Drop the
-	// marker so this test shows that absence, not a second write path.
-	agent.precompute.mu.Lock()
-	delete(agent.precompute.measuredAt, "failed")
-	got := agent.precompute.measuredAt["s"]
-	_, empty := agent.precompute.measuredAt[""]
-	_, failed := agent.precompute.measuredAt["failed"]
-	agent.precompute.mu.Unlock()
-	if got.Before(before) || got.After(time.Now().Add(time.Second)) {
-		t.Fatalf("measurement is not the completion time: %s", got)
+// scriptedTurnProvider answers "你好" from the keyword path and fails, or
+// blocks until the caller cancels, on every later turn.
+type scriptedTurnProvider struct {
+	mu      sync.Mutex
+	content string
+	err     error
+	block   bool
+	calls   int
+}
+
+func (p *scriptedTurnProvider) Name() string { return "scripted-turn" }
+func (p *scriptedTurnProvider) Validate() error { return nil }
+func (p *scriptedTurnProvider) Chat(ctx context.Context, messages []provider.Message) (*provider.Response, error) {
+	if isIntentClassifyCall(messages) {
+		return &provider.Response{Content: `{"profile":"chat","confidence":0.9}`}, nil
 	}
-	if empty || failed {
-		t.Fatalf("empty session or a round that did not finish was recorded: empty=%v failed=%v", empty, failed)
+	p.mu.Lock()
+	p.calls++
+	content, err, block := p.content, p.err, p.block
+	p.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &provider.Response{Content: content}, nil
+}
+func (p *scriptedTurnProvider) ChatStream(context.Context, []provider.Message) (<-chan provider.StreamChunk, error) {
+	return nil, fmt.Errorf("unexpected ChatStream")
+}
+
+func measurementTestAgent(t *testing.T, prov provider.Provider) (*Agent, *session.Session) {
+	t.Helper()
+	sessions, err := session.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("session manager: %v", err)
+	}
+	cfg, err := config.NewManagerWithDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	registry := tool.NewRegistry()
+	manager, err := sandbox.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("sandbox manager: %v", err)
+	}
+	sess := sessions.New()
+	return &Agent{
+		provider:   prov,
+		sessions:   sessions,
+		tools:      registry,
+		gateway:    tool.NewGateway(registry),
+		cfg:        cfg,
+		contextEst: contextx.NewTokenEstimator(4096),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 8000, ReservedTokens: 512}),
+		sandbox:    manager,
+	}, sess
+}
+
+func measuredAtOf(agent *Agent, sessionID string) (time.Time, bool) {
+	agent.precompute.mu.Lock()
+	defer agent.precompute.mu.Unlock()
+	got, ok := agent.precompute.measuredAt[sessionID]
+	return got, ok
+}
+
+// A finished ChatWithSession records a completion timestamp. A later provider
+// error and a later cancelled ChatWithSession must leave that timestamp as it
+// was. The test does not write or delete the measurement map itself.
+func TestMeasurementRecordsCompletionTimeNotTokens(t *testing.T) {
+	prov := &scriptedTurnProvider{content: "hello back"}
+	agent, sess := measurementTestAgent(t, prov)
+	if err := agent.sandbox.Set(sandbox.ModeDev); err != nil {
+		t.Fatalf("authorize dev: %v", err)
+	}
+
+	before := time.Now()
+	if _, err := agent.ChatWithSession(context.Background(), sess.ID, "你好"); err != nil {
+		t.Fatalf("successful chat: %v", err)
+	}
+	got, ok := measuredAtOf(agent, sess.ID)
+	if !ok || got.Before(before) || got.After(time.Now().Add(time.Second)) {
+		t.Fatalf("finished chat did not record a completion time: %s ok=%v", got, ok)
+	}
+
+	prov.mu.Lock()
+	prov.err = errors.New("model rejected the request")
+	prov.mu.Unlock()
+	if _, err := agent.ChatWithSession(context.Background(), sess.ID, "你好"); err == nil {
+		t.Fatal("model error was swallowed")
+	}
+	afterErr, ok := measuredAtOf(agent, sess.ID)
+	if !ok || !afterErr.Equal(got) {
+		t.Fatalf("model error refreshed measurement: before=%s after=%s", got, afterErr)
+	}
+
+	prov.mu.Lock()
+	prov.err = nil
+	prov.block = true
+	prov.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = agent.ChatWithSession(ctx, sess.ID, "你好")
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for prov.calls < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled chat did not return")
+	}
+	afterCancel, ok := measuredAtOf(agent, sess.ID)
+	if !ok || !afterCancel.Equal(got) {
+		t.Fatalf("cancelled chat refreshed measurement: before=%s after=%s", got, afterCancel)
+	}
+	if _, empty := measuredAtOf(agent, ""); empty {
+		t.Fatal("empty session id was recorded")
 	}
 }
 
@@ -440,6 +586,89 @@ func TestPrecomputedSummaryCommitsAndShrinksTheNextRequest(t *testing.T) {
 	afterMessages := sess.GetMessages()
 	if _, _, _, hadBoundary := session.MessagesAfterLastCompactBoundary(afterMessages); !hadBoundary {
 		t.Fatal("session has no compact boundary")
+	}
+	if !strings.Contains(messagesToTestText(afterMessages), "Current user goal:") {
+		t.Fatal("committed summary is not in the session the next request reads")
+	}
+}
+
+// #528: one turn starts the background precompute, the provider generates the
+// summary, the cache holds it, and a later compact consumes that cache and
+// commits a boundary. Planting a ready cache is a different test. Consuming
+// the cache without a boundary is not a pass.
+func TestPrecomputeLifecycleGeneratesCachesConsumesAndCommits(t *testing.T) {
+	a, sess, prov := compactBenefitHarness(t, strings.Repeat("unique ledger fact ", 800))
+	prov.summary = validCompactSummaryText()
+	a.activeModel = "grok"
+	messages := sess.GetMessages()
+	_, raw, _ := session.CompactSegments(messages)
+	if len(raw) == 0 {
+		t.Fatal("fixture left no compactable history")
+	}
+	a.noteMeasuredPrompt(sess.ID, time.Now())
+	turnProvider := a.baseProviderSnapshot()
+	model := compactModelName(a.resolveCompactProvider(turnProvider))
+	ceiling := estimateProviderMessages(a.contextEst, raw)
+	if ceiling < 2 {
+		ceiling = 2
+	}
+	callsBefore := prov.calls.Load()
+	a.maybeStartCompactPrecompute(context.Background(), sess.ID, compactAnchor(raw), model, ceiling, ceiling, raw, turnProvider)
+
+	deadline := time.Now().Add(5 * time.Second)
+	var job *precomputedCompact
+	for time.Now().Before(deadline) {
+		a.precompute.mu.Lock()
+		job = a.precompute.current[sess.ID]
+		a.precompute.mu.Unlock()
+		if job != nil {
+			select {
+			case <-job.done:
+				deadline = time.Time{}
+			default:
+				time.Sleep(10 * time.Millisecond)
+			}
+		} else {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if deadline.IsZero() {
+			break
+		}
+	}
+	if job == nil {
+		t.Fatal("background precompute never stored a job")
+	}
+	select {
+	case <-job.done:
+	default:
+		t.Fatal("background precompute did not finish")
+	}
+	if prov.calls.Load() <= callsBefore {
+		t.Fatal("background precompute did not call the summary model")
+	}
+	a.precompute.mu.Lock()
+	ready := job.ready && job.err == nil && job.summary != ""
+	a.precompute.mu.Unlock()
+	if !ready {
+		t.Fatalf("generated summary was not cached ready: err=%v", job.err)
+	}
+
+	result, err := a.compactSessionWithProvider(context.Background(), sess, "auto", CompactSessionOptions{}, turnProvider)
+	if err != nil {
+		t.Fatalf("lifecycle compact must commit: %v", err)
+	}
+	if result == nil || !strings.Contains(result.SummarySource, "precomputed") || result.PostTokenEstimate >= result.PreTokenEstimate || result.PreTokenEstimate == 0 {
+		t.Fatalf("commit result = %+v", result)
+	}
+	a.precompute.mu.Lock()
+	held := a.precompute.current[sess.ID]
+	a.precompute.mu.Unlock()
+	if held != nil {
+		t.Fatal("commit left the precomputed summary in the cache")
+	}
+	afterMessages := sess.GetMessages()
+	if _, _, _, hadBoundary := session.MessagesAfterLastCompactBoundary(afterMessages); !hadBoundary {
+		t.Fatal("cache consumption did not commit a compact boundary")
 	}
 	if !strings.Contains(messagesToTestText(afterMessages), "Current user goal:") {
 		t.Fatal("committed summary is not in the session the next request reads")

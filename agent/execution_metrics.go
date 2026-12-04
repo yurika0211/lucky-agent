@@ -157,7 +157,10 @@ func recordRuntimeLoopStop(runtime any, reason string) {
 	}
 }
 
-func recordRuntimeUsage(runtime any, sessionID string, usage *provider.TokenUsage, ttftMS int64) {
+func recordRuntimeUsage(runtime any, sessionID string, usage *provider.TokenUsage, ttftMS int64, completed bool) {
+	if !completed {
+		return
+	}
 	if owner, ok := runtime.(interface {
 		recordUsageAndTTFT(string, *provider.TokenUsage, int64)
 	}); ok {

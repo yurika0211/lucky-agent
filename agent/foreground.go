@@ -343,7 +343,7 @@ func (a *Agent) finishForegroundMemory(sess *session.Session, input UserTurnInpu
 	if a.metrics != nil && !streamRecordsChatAtEntry(input.Scope.Platform) {
 		a.metrics.RecordChatRequest()
 	}
-	if result != nil {
+	if result != nil && result.State == StateDone {
 		a.recordUsageAndTTFT(sessionIDOf(sess), result.Usage, result.LastTTFT)
 	}
 }

@@ -613,7 +613,9 @@ func (a *Agent) chatWithSessionInput(ctx context.Context, sess *session.Session,
 	if !streamRecordsChatAtEntry(input.Scope.Platform) && a.metrics != nil {
 		a.metrics.RecordChatRequest()
 	}
-	a.recordUsageAndTTFT(sessionIDOf(sess), result.Usage, result.LastTTFT)
+	if err == nil && (ctx == nil || ctx.Err() == nil) {
+		a.recordUsageAndTTFT(sessionIDOf(sess), result.Usage, result.LastTTFT)
+	}
 	a.recordProactiveChatEvent(sess, input, response, len(result.ToolCalls), nil)
 
 	return response, nil
