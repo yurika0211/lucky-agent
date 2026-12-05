@@ -8,6 +8,7 @@ import (
 
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/session"
 )
 
 // The published runtime ContextConfig cannot carry these keys. They live in
@@ -148,16 +149,21 @@ func (a *Agent) noteMeasuredPrompt(sessionID string, at time.Time) {
 	state.mu.Unlock()
 }
 
-// recordMeasuredPromptUsage stores the time of a provider response that
-// reported prompt tokens. recordUsageAndTTFT is the only caller. A response
-// with no prompt tokens is not a measurement.
+// recordMeasuredPromptUsage stores the wall-clock time a provider round
+// completed for this session. recordUsageAndTTFT is the only caller. The loop
+// calls it only after a finished answer, and the stream skips it when the
+// round ended in cancellation or timeout.
+//
+// The stored value is a completion timestamp, not a token measurement and not
+// an estimate. usage is ignored on purpose: cache warmth is decided by when
+// the last response finished, and some providers stream without usage.
+// Requiring usage here made the precompute gate impossible to satisfy for
+// those providers. An empty sessionID is ignored.
 func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.TokenUsage) {
-	if a == nil || sessionID == "" || usage == nil {
+	if a == nil || sessionID == "" {
 		return
 	}
-	if usage.InputTokens <= 0 && usage.TotalTokens <= 0 {
-		return
-	}
+	_ = usage
 	a.noteMeasuredPrompt(sessionID, time.Now())
 	if ttl := a.modelCacheLifetime(); ttl > 0 {
 		state := a.compactPrecompute()
@@ -167,23 +173,13 @@ func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.Toke
 	}
 }
 
-func (a *Agent) activeCompactSessionID() string {
-	if a == nil {
+// sessionIDOf is the nil-safe session id used by every caller that records a
+// provider round. Measurement is keyed by this id, never by shared state.
+func sessionIDOf(sess *session.Session) string {
+	if sess == nil {
 		return ""
 	}
-	a.precomputeMu.RLock()
-	id := a.measuredSessionID
-	a.precomputeMu.RUnlock()
-	return id
-}
-
-func (a *Agent) setMeasuredSession(sessionID string) {
-	if a == nil {
-		return
-	}
-	a.precomputeMu.Lock()
-	a.measuredSessionID = sessionID
-	a.precomputeMu.Unlock()
+	return strings.TrimSpace(sess.ID)
 }
 
 func (a *Agent) modelCacheLifetime() time.Duration {
