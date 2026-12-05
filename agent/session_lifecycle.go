@@ -60,12 +60,21 @@ func (a *Agent) beginSessionCall(ctx context.Context, sess *session.Session) (co
 	if sess == nil {
 		return ctx, func() {}, ctx.Err()
 	}
+	if a.lifecycle == nil {
+		a.ensureLifecycle()
+	}
+	admitted, admitDone, err := a.lifecycle.Admit(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = admitted
 	ctx, cancel := context.WithCancelCause(ctx)
 	call := &sessionCall{id: sess.ID, cancel: cancel}
 	a.sessionCalls.Store(call, struct{}{})
 	finish := func() {
 		cancel(nil)
 		a.sessionCalls.Delete(call)
+		admitDone()
 	}
 	// Register before checking the handle: deletion either cancels this call,
 	// or its tombstone is observed here before model/tool work starts.

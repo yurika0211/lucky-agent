@@ -213,6 +213,18 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 	if opts.TakeOwnership {
 		a.closeResources = in.CloseResources
 	}
+	a.lifecycle = newResourceOwner(a.releaseOwnedResources)
+	a.lifecycle.resources = RuntimeResources{
+		Sessions: a.sessions,
+		Tools:    a.tools,
+		Memory:   a.memory,
+		Provider: a.provider,
+		Sandbox:  a.sandbox,
+		Cron:     a.cronEngine,
+		Autonomy: a.autonomy,
+		MCP:      a.mcpClient,
+		RAG:      a.ragManager,
+	}
 
 	return a, nil
 }

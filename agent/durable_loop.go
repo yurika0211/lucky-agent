@@ -70,6 +70,20 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 	if err != nil {
 		return result, err
 	}
+	if task != nil {
+		sessionID := ""
+		if sess != nil {
+			sessionID = sess.ID
+		}
+		cfg.task = &TaskExecutionContext{
+			TaskID:     task.ID,
+			SessionID:  sessionID,
+			Checkpoint: append([]byte(nil), task.Checkpoint...),
+		}
+	}
+	if err != nil {
+		return result, err
+	}
 	journal := checkpointWriter{dir: a.checkpointJournalDir(cfg)}
 	cp := durableCheckpoint{Version: 1}
 	if len(task.Checkpoint) > 0 {

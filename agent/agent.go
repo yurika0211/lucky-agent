@@ -45,9 +45,12 @@ import (
 
 // Agent 是 LuckyAgent 的核心 Agent
 type Agent struct {
+	// compat-copy: lifecycle is the only close coordinator. injectedInputs
+	// remains so existing ownership tests can see who owns the bundle.
+	// Retire injectedInputs when Agent stops storing the bundle itself.
 	injectedInputs     bool
 	closeResources     func() error
-	closeOnce          sync.Once
+	lifecycle          *ResourceOwner
 	closeError         error
 	foregroundActive   sync.Map // session ID -> active caller; removed when the request ends
 	sessionCalls       sync.Map // *sessionCall -> active model/tool request
@@ -1892,36 +1895,56 @@ func (a *Agent) CollabManager() *collab.DelegateManager {
 	return a.collabMgr
 }
 
-// Close 释放资源，保存持久化数据
+// Close delegates to ResourceOwner. Admission stops before cancellation,
+// and owned resources are released only after managed turns leave.
 func (a *Agent) Close() error {
 	if a == nil {
 		return nil
 	}
+	if a.lifecycle == nil {
+		a.ensureLifecycle()
+	}
+	return a.lifecycle.Close()
+}
+
+func (a *Agent) ensureLifecycle() {
+	if a.lifecycle != nil {
+		return
+	}
+	a.loopMu.Lock()
+	defer a.loopMu.Unlock()
+	if a.lifecycle != nil {
+		return
+	}
+	a.lifecycle = newResourceOwner(a.releaseOwnedResources)
+}
+
+// releaseOwnedResources is the single release list. Borrowed inputs leave
+// closeResources nil, so Agent.Close does not close them.
+func (a *Agent) releaseOwnedResources() error {
 	a.stopBackgroundTerminalWatchers()
-	a.recaps.close()
+	if a.recaps != nil {
+		a.recaps.close()
+	}
 	if a.injectedInputs {
-		a.closeOnce.Do(func() {
-			a.stopAutonomyResultReporter()
-			if a.heartbeatSvc != nil {
-				a.closeError = a.heartbeatSvc.Stop()
+		a.stopAutonomyResultReporter()
+		if a.heartbeatSvc != nil {
+			if err := a.heartbeatSvc.Stop(); err != nil {
+				return err
 			}
-			if a.closeResources != nil {
-				if err := a.closeResources(); err != nil && a.closeError == nil {
-					a.closeError = err
-				}
-			}
-		})
-		return a.closeError
+		}
+		if a.closeResources != nil {
+			return a.closeResources()
+		}
+		return nil
 	}
 
 	var firstErr error
-
 	if a.toolServices != nil {
 		if err := a.toolServices.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("close tool services: %w", err)
 		}
 	}
-
 	if a.autonomy != nil && a.autonomy.Status().Started {
 		a.stopAutonomyResultReporter()
 		if err := a.autonomy.Stop(); err != nil && firstErr == nil {
@@ -1961,19 +1984,15 @@ func (a *Agent) Close() error {
 			firstErr = fmt.Errorf("close MCP manager: %w", err)
 		}
 	}
-
-	// SQLite 后端自动持久化，只需关闭连接
 	if a.ragManager != nil && a.ragManager.IsSQLite() {
 		if err := a.ragManager.CloseStore(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("close sqlite store: %w", err)
 		}
 	} else if a.ragPersist != nil && a.ragManager != nil {
-		// 内存后端：关闭时保存到 JSON
 		if err := a.ragPersist.Save(a.ragManager); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("save RAG index: %w", err)
 		}
 	}
-
 	return firstErr
 }
 

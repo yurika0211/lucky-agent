@@ -625,6 +625,13 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 	loopCfg.Sandbox = snapshot
 	loopCfg.SessionID = strings.TrimSpace(sess.ID)
 	ctx = sandbox.WithSnapshot(ctx, snapshot)
+	loopCfg.turn = &TurnContext{
+		RunID:    loopCfg.RunID,
+		Session:  sessionID,
+		Provider: turnProvider,
+		Sandbox:  snapshot,
+		Ctx:      ctx,
+	}
 
 	events := make(chan ChatEvent, 64)
 

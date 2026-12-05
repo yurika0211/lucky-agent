@@ -210,15 +210,22 @@ func TestPhase1CloseOwnershipBranchesDoNotGrow(t *testing.T) {
 	if fn == nil {
 		t.Fatal("Agent.Close was removed")
 	}
-	branches := closeBranchSelectors(fn)
-	allowed := map[string]bool{"injectedInputs": true, "closeResources": true}
-	for _, name := range branches {
-		if !allowed[name] {
-			t.Errorf("Agent.Close selector %s is outside the recorded ownership set %v", name, allowed)
+	// Phase 2: Agent.Close delegates to ResourceOwner. The two ownership
+	// branches moved to releaseOwnedResources. Close itself must not grow a
+	// new direct resource list.
+	selectors := map[string]bool{}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if ok {
+			selectors[sel.Sel.Name] = true
 		}
+		return true
+	})
+	if !selectors["Close"] {
+		t.Fatal("Agent.Close no longer delegates to ResourceOwner.Close")
 	}
-	if len(branches) > len(allowed) {
-		t.Fatalf("Close ownership selectors grew: %v", branches)
+	if selectors["injectedInputs"] || selectors["closeResources"] {
+		t.Fatal("Agent.Close still branches on injectedInputs or closeResources")
 	}
 }
 
@@ -258,7 +265,10 @@ func TestPhase1NoTargetArchitectureTypes(t *testing.T) {
 	// Phase 1 forbids adding these types. Phase 2 is allowed to add the
 	// resource types and must replace this list in that commit. The ban is a
 	// phase gate, not a permanent product rule.
-	banned := []string{"RuntimeResources", "ResourceOwner", "TurnEngine", "SessionService", "TurnContext", "TaskExecutionContext", "ToolExecutor"}
+	// Phase 2 owns RuntimeResources, ResourceOwner, TurnContext, and
+	// TaskExecutionContext. TurnEngine, SessionService, and ToolExecutor stay
+	// banned until their phases.
+	banned := []string{"TurnEngine", "SessionService", "ToolExecutor"}
 	for name, file := range set {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -514,11 +524,13 @@ const (
 )
 
 // phase1PathSelectorCeilings is the selector-plus-ident count inside each
-// method at f525aca. The scan is not a call graph. The count may fall.
+// method. The scan is not a call graph. The count may fall.
+// Phase 2 raised three methods because they now store a TurnContext or a
+// TaskExecutionContext: stream 166 to 170, loop 221 to 227, durable 212 to 217.
 var phase1PathSelectorCeilings = map[string]int{
-	"Agent.ChatWithSessionStreamForSession": 166,
-	"Loop.RunWithProviderSnapshot":          221,
-	"Agent.runDurableLoop":                  212,
+	"Agent.ChatWithSessionStreamForSession": 170,
+	"Loop.RunWithProviderSnapshot":          227,
+	"Agent.runDurableLoop":                  217,
 	"Agent.executeDurablePending":           139,
 	"Agent.runForegroundTask":               88,
 	"Agent.processToolCallBatch":            116,
@@ -531,7 +543,7 @@ var phase1PathSelectorCeilings = map[string]int{
 var phase1FieldSnapshot = []string{
 	"injectedInputs",
 	"closeResources",
-	"closeOnce",
+	"lifecycle",
 	"closeError",
 	"foregroundActive",
 	"sessionCalls",

@@ -142,9 +142,14 @@ type LoopConfig struct {
 	SessionID              string              // 当前回合的会话作用域（临时工具使用）
 	Sandbox                *sandbox.Snapshot   // task-scoped execution boundary
 	RunID                  string              // one user turn, shared by its tool results
-	Profile                RequestProfile      // resource profile selected before tool gating
-	ProfileSource          string              // profile decision source
-	ProfileConfidence      float32             // classifier hint, not a calibrated probability
+	// turn is the admitted slice for this call. Nil on paths that have not
+	// entered ResourceOwner. It is not a second copy of the session.
+	turn *TurnContext
+	// task is set only for a durable or foreground slice. Ordinary chat leaves it nil.
+	task              *TaskExecutionContext
+	Profile           RequestProfile // resource profile selected before tool gating
+	ProfileSource     string         // profile decision source
+	ProfileConfidence float32        // classifier hint, not a calibrated probability
 	// Set by ApplyAgentLoopConfig when agent.max_iterations / timeout_seconds
 	// are copied. Profile caps must not lower those values.
 	maxIterationsFromConfig bool
@@ -458,7 +463,7 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	}
 	if owner, ok := l.runtime.(interface {
 		beginSessionCall(context.Context, *session.Session) (context.Context, func(), error)
-	}); ok {
+	}); ok && sess != nil {
 		var finish func()
 		ctx, finish, err = owner.beginSessionCall(ctx, sess)
 		if err != nil {
@@ -472,6 +477,17 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	routingText := turnInput.RoutingText
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
+	}
+	turnSessionID := ""
+	if sess != nil {
+		turnSessionID = sess.ID
+	}
+	loopCfg.turn = &TurnContext{
+		RunID:    loopCfg.RunID,
+		Session:  turnSessionID,
+		Provider: turnProvider,
+		Sandbox:  loopCfg.Sandbox,
+		Ctx:      ctx,
 	}
 
 	// 安全边界校验
