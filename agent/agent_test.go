@@ -1131,7 +1131,7 @@ func TestAgent_Getters(t *testing.T) {
 		{"TemplateManager", a.TemplateManager()},
 		{"Tools", a.Tools()},
 		{"Catalog", a.Catalog()},
-		{"MCPClient", a.MCPClient()},
+		{"MCPAdmin", a.MCPAdmin()},
 		{"Delegate", a.Delegate()},
 		{"Gateway", a.Gateway()},
 		{"Skills", a.Skills()},
@@ -2338,7 +2338,7 @@ func TestAgent_Registry(t *testing.T) {
 	}
 }
 
-func TestAgent_MCPClient(t *testing.T) {
+func TestAgent_MCPAdmin(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg, _ := config.NewManagerWithDir(tmpDir)
 	cfg.Set("provider", "openai")
@@ -2351,9 +2351,9 @@ func TestAgent_MCPClient(t *testing.T) {
 	}
 	defer a.Close()
 
-	client := a.MCPClient()
+	client := a.MCPAdmin()
 	if client == nil {
-		t.Error("MCPClient() returned nil")
+		t.Error("MCPAdmin() returned nil")
 	}
 }
 
@@ -2686,8 +2686,8 @@ func TestAgentGetters(t *testing.T) {
 	if a.Registry() == nil {
 		t.Error("Registry() returned nil")
 	}
-	if a.MCPClient() == nil {
-		t.Error("MCPClient() returned nil")
+	if a.MCPAdmin() == nil {
+		t.Error("MCPAdmin() returned nil")
 	}
 	if a.Delegate() == nil {
 		t.Error("Delegate() returned nil")
@@ -3402,8 +3402,8 @@ func TestAgent_GetterMethods(t *testing.T) {
 	if a.Registry() == nil {
 		t.Error("Registry() should not be nil")
 	}
-	if a.MCPClient() != nil {
-		t.Error("MCPClient() should be nil")
+	if a.MCPAdmin() != nil {
+		t.Error("MCPAdmin() should be nil")
 	}
 	if a.Delegate() != nil {
 		t.Error("Delegate() should be nil")
