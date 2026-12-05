@@ -1,113 +1,111 @@
 package agent
 
 import (
-	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
-	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 )
 
-// Phase 1 of lucky-agent#562 records the current Agent shape. These checks
-// fail when a field, a loopRuntime forwarder, or an execution entry point
-// moves. They do not build RuntimeResources, TurnEngine, or any other later
-// phase type. Update the expected lists in the same change that moves the
-// production symbol, and record the reason on #562.
+// Phase 1 of lucky-agent#562 records the Agent shape at origin/master
+// 6dda0c3. The checks are governance ratchets: the debt lists may shrink,
+// and they fail when the debt grows. They are not a requirement that Close
+// keep two branches or that loopRuntime keep forwarding. A later phase that
+// removes a listed item must delete that name from the snapshot in the same
+// commit. These tests parse selectors. A selector hit is not a call graph
+// and not a type-checked edge.
 
-func TestPhase1AgentFieldInventory(t *testing.T) {
+func TestPhase1AgentFieldInventoryDoesNotGrow(t *testing.T) {
 	fields := agentStructFields(t)
-	if len(fields) != len(phase1AgentFields) {
-		t.Fatalf("Agent field count = %d, inventory %d\nmissing: %s\nextra: %s",
-			len(fields), len(phase1AgentFields),
-			missingFieldNames(phase1AgentFields, fields),
-			missingFieldNames(fields, phase1AgentFields))
+	if len(fields) != len(phase1FieldSnapshot) {
+		t.Fatalf("update phase1FieldSnapshot in the same commit: struct has %d fields, snapshot has %d\nmissing from struct: %s\nnot in snapshot: %s",
+			len(fields), len(phase1FieldSnapshot),
+			missingFieldNames(phase1FieldSnapshot, fields),
+			missingFieldNames(fields, phase1FieldSnapshot))
 	}
-	for i, got := range fields {
-		want := phase1AgentFields[i]
-		if got != want {
-			t.Fatalf("Agent field %d = %s, inventory %s", i+1, got, want)
+	if len(phase1FieldSnapshot) > phase1FieldCeiling {
+		t.Fatalf("snapshot %d exceeds the published ceiling %d; lower the snapshot or raise the ceiling in the same reviewed commit", len(phase1FieldSnapshot), phase1FieldCeiling)
+	}
+	snapshot := map[string]bool{}
+	for _, name := range phase1FieldSnapshot {
+		snapshot[name] = true
+	}
+	for _, name := range fields {
+		if !snapshot[name] {
+			t.Errorf("Agent field %s is not in the phase 1 snapshot", name)
 		}
+	}
+	if len(fields) > phase1FieldCeiling {
+		t.Fatalf("Agent field count %d exceeds ratchet %d", len(fields), phase1FieldCeiling)
 	}
 }
 
-func TestPhase1LoopRuntimeIsAForwarder(t *testing.T) {
-	set, methods := parseAgentFiles(t)
+func TestPhase1LoopRuntimeForwardersDoNotGrow(t *testing.T) {
+	set, methods := parseProductionAgentFiles(t)
 	iface := interfaceMethods(t, set, "loop.go", "loopRuntime")
-	if len(iface) != 24 {
-		t.Fatalf("loopRuntime method count = %d, want 24: %s", len(iface), strings.Join(iface, ","))
+	if len(iface) > phase1LoopRuntimeMethodCeiling {
+		t.Fatalf("loopRuntime grew to %d methods, ceiling %d: %s", len(iface), phase1LoopRuntimeMethodCeiling, strings.Join(iface, ","))
 	}
 	forwards := map[string]bool{}
 	for _, fn := range methods {
-		matches, isPointer := starRecv(fn, "agentLoopRuntime")
-		if !matches {
+		matches, _ := starRecv(fn, "agentLoopRuntime")
+		if !matches || !forwardsToAgent(fn) {
 			continue
 		}
-		name := fn.Name.Name
-		if !isPointer {
-			// A value receiver still forwards when its body calls the agent.
-			if !forwardsToAgent(fn) {
-				t.Fatalf("agentLoopRuntime method %s is not a pointer receiver and does not forward", name)
-			}
-		}
-		if forwardsToAgent(fn) {
-			forwards[name] = true
-		}
+		forwards[fn.Name.Name] = true
 	}
+	if len(forwards) > phase1ForwarderCeiling {
+		names := make([]string, 0, len(forwards))
+		for name := range forwards {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		t.Fatalf("agentLoopRuntime forwarders grew to %d, ceiling %d: %s", len(forwards), phase1ForwarderCeiling, strings.Join(names, ","))
+	}
+	// The snapshot names the forwarders that existed at 6dda0c3. Removing one
+	// is allowed and requires deleting it here. Adding one fails the ceiling.
 	for _, name := range iface {
 		if !forwards[name] {
-			t.Errorf("loopRuntime.%s has no agentLoopRuntime method that calls r.agent", name)
+			t.Logf("loopRuntime.%s no longer has an agentLoopRuntime selector that reads r.agent; remove it from the debt list when the interface method goes", name)
 		}
-	}
-	if len(forwards) < 30 {
-		t.Fatalf("agentLoopRuntime forwarders = %d, want at least 30 (interface plus type-asserted extras)", len(forwards))
 	}
 }
 
 func TestPhase1ExecutionPathsStayOnAgent(t *testing.T) {
-	set, _ := parseAgentFiles(t)
-	calls := methodCalls(t, set)
-	// Each path must still reach context construction and a tool-execution
-	// helper from the named function. The check is a direct call, not a
-	// transitive data-flow proof.
+	set, _ := parseProductionAgentFiles(t)
+	calls := methodCallsByReceiver(t, set)
+	// Keys are ReceiverType.Func. A same-named function on another type is a
+	// different row. Values are selector and ident names seen inside the body.
+	// A hit means the name appears in that function's AST. It does not prove
+	// the call is reachable, that the receiver has that method, or that the
+	// edge exists in a call graph.
 	direct := map[string][]string{
-		"ChatWithSessionStreamForSession": {"maybeAutoCompactSessionWithProvider", "buildContextMessagesWithPrefetch", "streamNative", "streamSimulated"},
-		"RunWithProviderSnapshot":         {"maybeAutoCompactSessionWithProvider", "buildContextMessagesForInputWithProvider"},
-		"runDurableLoop":                  {"buildContextMessagesForInputWithProvider"},
-		"executeDurablePending":           {"executeToolWithSessionDetailedContext"},
-		"runForegroundTask":               {"applyIntentToolGating", "runDurableLoop"},
+		"Agent.ChatWithSessionStreamForSession": {"maybeAutoCompactSessionWithProvider", "buildContextMessagesWithPrefetch", "streamNative", "streamSimulated"},
+		"Loop.RunWithProviderSnapshot":          {"maybeAutoCompactSessionWithProvider", "buildContextMessagesForInputWithProvider"},
+		"Agent.runDurableLoop":                  {"buildContextMessagesForInputWithProvider"},
+		"Agent.executeDurablePending":           {"executeToolWithSessionDetailedContext"},
+		"Agent.runForegroundTask":               {"applyIntentToolGating", "runDurableLoop"},
+		"Agent.processToolCallBatch":            {"executeToolCallsOrderedGuardedContext"},
 	}
 	for fn, want := range direct {
 		got := calls[fn]
+		if got == nil {
+			t.Errorf("production method %s not found", fn)
+			continue
+		}
 		for _, name := range want {
 			if !got[name] {
-				t.Errorf("%s does not directly call %s", fn, name)
+				t.Errorf("%s body has no selector %s; this is a selector scan, not proof the call is reachable", fn, name)
 			}
-		}
-	}
-	// The ordinary loop reaches tools through the runtime interface. The
-	// adapter must still land on Agent.processToolCallBatch.
-	if !calls["processToolCallBatch"]["executeToolCallsOrderedGuardedContext"] &&
-		!calls["processToolCallBatch"]["executeToolCallsOrderedContext"] {
-		// Accept either helper. Read the body selector names already collected.
-		found := false
-		for name := range calls["processToolCallBatch"] {
-			if strings.Contains(name, "executeTool") {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("processToolCallBatch does not call an executeTool helper: %v", callNames(calls["processToolCallBatch"]))
 		}
 	}
 }
 
 func TestPhase1ContextRuntimeIsAgent(t *testing.T) {
-	set, methods := parseAgentFiles(t)
+	set, methods := parseProductionAgentFiles(t)
 	foundAssert := false
 	ast.Inspect(fileAST(t, set, "context_planner.go"), func(n ast.Node) bool {
 		vs, ok := n.(*ast.ValueSpec)
@@ -143,7 +141,7 @@ func TestPhase1ContextRuntimeIsAgent(t *testing.T) {
 }
 
 func TestPhase1ExecutionServiceClosureCapturesAgent(t *testing.T) {
-	set, methods := parseAgentFiles(t)
+	set, methods := parseProductionAgentFiles(t)
 	var fn *ast.FuncDecl
 	for _, method := range methods {
 		if method.Name.Name == "bindOptionalExecutionServices" {
@@ -170,8 +168,8 @@ func TestPhase1ExecutionServiceClosureCapturesAgent(t *testing.T) {
 	_ = set
 }
 
-func TestPhase1CloseHasTwoOwnershipBranches(t *testing.T) {
-	_, methods := parseAgentFiles(t)
+func TestPhase1CloseOwnershipBranchesDoNotGrow(t *testing.T) {
+	_, methods := parseProductionAgentFiles(t)
 	var fn *ast.FuncDecl
 	for _, method := range methods {
 		if method.Name.Name == "Close" && starRecvName(method) == "Agent" {
@@ -181,45 +179,54 @@ func TestPhase1CloseHasTwoOwnershipBranches(t *testing.T) {
 	if fn == nil {
 		t.Fatal("Agent.Close was removed")
 	}
-	sawInjected := false
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if ok && sel.Sel.Name == "injectedInputs" {
-			sawInjected = true
+	branches := closeBranchSelectors(fn)
+	allowed := map[string]bool{"injectedInputs": true, "closeResources": true}
+	for _, name := range branches {
+		if !allowed[name] {
+			t.Errorf("Agent.Close selector %s is outside the recorded ownership set %v", name, allowed)
 		}
-		return true
-	})
-	if !sawInjected {
-		t.Fatal("Agent.Close no longer branches on injectedInputs; phase 2 owns that change")
+	}
+	if len(branches) > len(allowed) {
+		t.Fatalf("Close ownership selectors grew: %v", branches)
 	}
 }
 
-func TestPhase1ContextFreeToolEntryStillExists(t *testing.T) {
-	_, methods := parseAgentFiles(t)
-	var fn *ast.FuncDecl
+func TestPhase1ContextFreeToolSelectorsDoNotGrow(t *testing.T) {
+	_, methods := parseProductionAgentFiles(t)
+	hits := map[string]bool{}
 	for _, method := range methods {
-		if method.Name.Name == "executeToolWithSession" {
-			fn = method
+		if starRecvName(method) != "Agent" || method.Body == nil {
+			continue
 		}
+		ast.Inspect(method.Body, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if sel.Sel.Name == "Execute" || sel.Sel.Name == "ExecuteWithShellContext" {
+				hits[method.Name.Name+"."+sel.Sel.Name] = true
+			}
+			return true
+		})
 	}
-	if fn == nil {
-		t.Fatal("executeToolWithSession was removed before phase 5")
-	}
-	sawExecute := false
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if ok && (sel.Sel.Name == "Execute" || sel.Sel.Name == "ExecuteWithShellContext") {
-			sawExecute = true
+	// Recorded at 6dda0c3. Deleting executeToolWithSession is allowed and
+	// should remove its row. A new production method that selects Execute
+	// fails this ceiling.
+	if len(hits) > phase1ContextFreeExecuteCeiling {
+		names := make([]string, 0, len(hits))
+		for name := range hits {
+			names = append(names, name)
 		}
-		return true
-	})
-	if !sawExecute {
-		t.Fatal("executeToolWithSession no longer calls Gateway.Execute or ExecuteWithShellContext")
+		sort.Strings(names)
+		t.Fatalf("context-free Execute selectors grew to %d, ceiling %d: %s", len(hits), phase1ContextFreeExecuteCeiling, strings.Join(names, ","))
 	}
 }
 
 func TestPhase1NoTargetArchitectureTypes(t *testing.T) {
-	set, _ := parseAgentFiles(t)
+	set, _ := parseProductionAgentFiles(t)
+	// Phase 1 forbids adding these types. Phase 2 is allowed to add the
+	// resource types and must replace this list in that commit. The ban is a
+	// phase gate, not a permanent product rule.
 	banned := []string{"RuntimeResources", "ResourceOwner", "TurnEngine", "SessionService", "TurnContext", "TaskExecutionContext", "ToolExecutor"}
 	for name, file := range set {
 		if strings.HasSuffix(name, "_test.go") {
@@ -241,7 +248,7 @@ func TestPhase1NoTargetArchitectureTypes(t *testing.T) {
 
 func agentStructFields(t *testing.T) []string {
 	t.Helper()
-	set, _ := parseAgentFiles(t)
+	set, _ := parseProductionAgentFiles(t)
 	file := fileAST(t, set, "agent.go")
 	var fields []string
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -266,7 +273,13 @@ func agentStructFields(t *testing.T) []string {
 	return fields
 }
 
-func parseAgentFiles(t *testing.T) (map[string]*ast.File, []*ast.FuncDecl) {
+func parseProductionAgentFiles(t *testing.T) (map[string]*ast.File, []*ast.FuncDecl) {
+	t.Helper()
+	set, methods := parseAgentFiles(t, true)
+	return set, methods
+}
+
+func parseAgentFiles(t *testing.T, productionOnly bool) (map[string]*ast.File, []*ast.FuncDecl) {
 	t.Helper()
 	set := map[string]*ast.File{}
 	var methods []*ast.FuncDecl
@@ -276,14 +289,18 @@ func parseAgentFiles(t *testing.T) (map[string]*ast.File, []*ast.FuncDecl) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") {
 			continue
 		}
-		parsed, err := parser.ParseFile(fset, entry.Name(), nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", entry.Name(), err)
+		if productionOnly && strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		set[entry.Name()] = parsed
+		parsed, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		set[name] = parsed
 		for _, decl := range parsed.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if ok {
@@ -292,6 +309,68 @@ func parseAgentFiles(t *testing.T) (map[string]*ast.File, []*ast.FuncDecl) {
 		}
 	}
 	return set, methods
+}
+
+// methodCallsByReceiver keys selector and ident names by Receiver.Func.
+// Two methods that share a function name stay separate. A function with no
+// receiver uses the key "Func". Names come from AST selectors, not from type
+// checking, so a hit is not a resolved call.
+func methodCallsByReceiver(t *testing.T, set map[string]*ast.File) map[string]map[string]bool {
+	t.Helper()
+	out := map[string]map[string]bool{}
+	for _, file := range set {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			key := fn.Name.Name
+			if recv := starRecvName(fn); recv != "" {
+				key = recv + "." + fn.Name.Name
+			} else if fn.Recv != nil && len(fn.Recv.List) > 0 {
+				key = "?" + "." + fn.Name.Name
+			}
+			names := map[string]bool{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.SelectorExpr:
+					names[node.Sel.Name] = true
+				case *ast.Ident:
+					names[node.Name] = true
+				}
+				return true
+			})
+			out[key] = names
+		}
+	}
+	return out
+}
+
+// closeBranchSelectors lists ownership selectors inside Agent.Close. The scan
+// walks if statements whose condition mentions injectedInputs, plus direct
+// selector calls. It does not prove which branch runs.
+func closeBranchSelectors(fn *ast.FuncDecl) []string {
+	if fn == nil || fn.Body == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || sel.Sel == nil {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "injectedInputs", "closeResources":
+			seen[sel.Sel.Name] = true
+		}
+		return true
+	})
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func fileAST(t *testing.T, set map[string]*ast.File, name string) *ast.File {
@@ -377,47 +456,6 @@ func forwardsToAgent(fn *ast.FuncDecl) bool {
 	return found
 }
 
-func methodCalls(t *testing.T, set map[string]*ast.File) map[string]map[string]bool {
-	t.Helper()
-	out := map[string]map[string]bool{}
-	for _, file := range set {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			names := out[fn.Name.Name]
-			if names == nil {
-				names = map[string]bool{}
-				out[fn.Name.Name] = names
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				switch fun := call.Fun.(type) {
-				case *ast.SelectorExpr:
-					names[fun.Sel.Name] = true
-				case *ast.Ident:
-					names[fun.Name] = true
-				}
-				return true
-			})
-		}
-	}
-	return out
-}
-
-func callNames(set map[string]bool) []string {
-	names := make([]string, 0, len(set))
-	for name := range set {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
 func missingFieldNames(want, got []string) string {
 	have := map[string]bool{}
 	for _, name := range got {
@@ -432,9 +470,21 @@ func missingFieldNames(want, got []string) string {
 	return strings.Join(missing, ",")
 }
 
-// phase1AgentFields is the Agent field order at origin/master 6dda0c3.
-// The order is part of the baseline so a silent insertion is visible.
-var phase1AgentFields = []string{
+// phase1FieldCeiling is the field count at origin/master 6dda0c3. The count
+// may fall when a field moves out. It must not rise without a reviewed change
+// to this ceiling. Order is not part of the contract.
+const (
+	phase1FieldCeiling              = 103
+	phase1LoopRuntimeMethodCeiling  = 24
+	phase1ForwarderCeiling          = 36
+	phase1ContextFreeExecuteCeiling = 8
+)
+
+// phase1FieldSnapshot is the Agent field set at origin/master 6dda0c3.
+// Order in this slice is historical and is not asserted. A field that leaves
+// the struct must leave this slice in the same commit. A new field fails the
+// test until it is added here and the ceiling is reviewed.
+var phase1FieldSnapshot = []string{
 	"injectedInputs",
 	"closeResources",
 	"closeOnce",
@@ -539,8 +589,3 @@ var phase1AgentFields = []string{
 	"intentCacheValue",
 	"intentFallbackStreak",
 }
-
-// Keep strconv and bytes referenced only if a future assertion prints nodes.
-var _ = strconv.Itoa
-var _ = bytes.MinRead
-var _ = filepath.Separator
