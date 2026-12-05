@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/yurika0211/luckyagent-runtime/bootstrap"
 	"github.com/yurika0211/luckyagent-runtime/config"
@@ -213,6 +217,57 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 	if opts.TakeOwnership {
 		a.closeResources = in.CloseResources
 	}
+	a.lifecycle = newResourceOwner(a.releaseOwnedResources)
+	sessions := a.sessions
+	home := ""
+	if a.cfg != nil {
+		home = a.cfg.HomeDir()
+	}
+	a.lifecycle.persist = func(ctx context.Context) error {
+		return flushCloseState(ctx, sessions, home)
+	}
 
 	return a, nil
+}
+
+// flushCloseState writes the session store, then reopens each foreground
+// queue file and flushes it. The queue file holds the checkpoint and the
+// operation ledger. Reopen does not claim a task and does not mark a
+// cancelled task Done.
+func flushCloseState(ctx context.Context, sessions *session.Manager, home string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if sessions != nil {
+		if err := sessions.SaveAll(); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir := filepath.Join(home, "runtime", "foreground")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) || home == "" {
+			return nil
+		}
+		return fmt.Errorf("read foreground queue dir: %w", err)
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		q := autonomy.NewTaskQueue(8)
+		if _, err := q.EnablePersistence(filepath.Join(dir, entry.Name())); err != nil {
+			return fmt.Errorf("foreground queue %s: %w", entry.Name(), err)
+		}
+		if err := q.Persist(); err != nil {
+			return fmt.Errorf("foreground queue %s: %w", entry.Name(), err)
+		}
+	}
+	return nil
 }
