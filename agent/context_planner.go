@@ -741,16 +741,6 @@ func (p *contextPlanner) buildToolCatalog(disabled []string) string {
 	return p.fitTextToBudget(content, utils.MaxInt(96, p.budget.System/4))
 }
 
-/*
-buildMemoryMessages 构造与当前查询相关的记忆上下文消息。
-
-The legacy wrapper keeps the old helper signature for in-package callers;
-normal context construction uses buildMemoryMessagesForSession below.
-*/
-func (p *contextPlanner) buildMemoryMessages(query string, scope TurnScope) []provider.Message {
-	return p.buildMemoryMessagesForSession(nil, query, scope)
-}
-
 func (p *contextPlanner) buildMemoryMessagesForSession(sess *session.Session, query string, scope TurnScope) []provider.Message {
 	var messages []provider.Message
 
@@ -1154,13 +1144,6 @@ func (p *contextPlanner) buildMidtermSummaryMessage(query string) provider.Messa
 		b.WriteString("\n")
 	}
 	return provider.Message{Role: "system", Content: p.fitTextToBudget(b.String(), utils.MaxInt(96, p.budget.Memory/3))}
-}
-
-/*
-buildShortTermSummaryMessage 构造短期会话摘要消息。
-*/
-func (p *contextPlanner) buildShortTermSummaryMessage() provider.Message {
-	return p.buildShortTermSummaryMessageForSession(nil)
 }
 
 func (p *contextPlanner) buildShortTermSummaryMessageForSession(sess *session.Session) provider.Message {
