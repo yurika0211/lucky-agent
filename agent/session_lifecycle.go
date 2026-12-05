@@ -57,17 +57,15 @@ func appendStreamSessionMessage(events chan<- ChatEvent, sess *session.Session, 
 }
 
 func (a *Agent) beginSessionCall(ctx context.Context, sess *session.Session) (context.Context, func(), error) {
-	if sess == nil {
-		return ctx, func() {}, ctx.Err()
-	}
-	if a.lifecycle == nil {
-		a.ensureLifecycle()
-	}
+	a.ensureLifecycle()
 	admitted, admitDone, err := a.lifecycle.Admit(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	ctx = admitted
+	if sess == nil {
+		return ctx, admitDone, ctx.Err()
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	call := &sessionCall{id: sess.ID, cancel: cancel}
 	a.sessionCalls.Store(call, struct{}{})

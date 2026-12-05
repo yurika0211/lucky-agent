@@ -526,10 +526,12 @@ const (
 // phase1PathSelectorCeilings is the selector-plus-ident count inside each
 // method. The scan is not a call graph. The count may fall.
 // Phase 2 raised three methods because they now store a TurnContext or a
-// TaskExecutionContext: stream 166 to 170, loop 221 to 227, durable 212 to 217.
+// TaskExecutionContext: stream 166 to 176, loop 221 to 235, durable 212 to 217.
+// The loop and stream rose again when execution reads moved onto TurnContext
+// after profile routing, RunID generation, and sandbox preparation.
 var phase1PathSelectorCeilings = map[string]int{
-	"Agent.ChatWithSessionStreamForSession": 170,
-	"Loop.RunWithProviderSnapshot":          227,
+	"Agent.ChatWithSessionStreamForSession": 176,
+	"Loop.RunWithProviderSnapshot":          235,
 	"Agent.runDurableLoop":                  217,
 	"Agent.executeDurablePending":           139,
 	"Agent.runForegroundTask":               88,

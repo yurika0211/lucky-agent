@@ -625,13 +625,6 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 	loopCfg.Sandbox = snapshot
 	loopCfg.SessionID = strings.TrimSpace(sess.ID)
 	ctx = sandbox.WithSnapshot(ctx, snapshot)
-	loopCfg.turn = &TurnContext{
-		RunID:    loopCfg.RunID,
-		Session:  sessionID,
-		Provider: turnProvider,
-		Sandbox:  snapshot,
-		Ctx:      ctx,
-	}
 
 	events := make(chan ChatEvent, 64)
 
@@ -671,12 +664,21 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		if strings.TrimSpace(loopCfg.RunID) == "" {
 			loopCfg.RunID = fmt.Sprintf("run-%d", time.Now().UnixNano())
 		}
-		a.applySandboxToolPolicy(&loopCfg, snapshot)
+		loopCfg.turn = &TurnContext{
+			RunID:    loopCfg.RunID,
+			Session:  sessionID,
+			Provider: turnProvider,
+			Sandbox:  snapshot,
+			Ctx:      ctx,
+		}
+		turnProvider = loopCfg.turn.Provider
+		ctx = loopCfg.turn.Ctx
+		a.applySandboxToolPolicy(&loopCfg, loopCfg.turn.Sandbox)
 		// Stream path always exposes emit so auto-compact progress reaches clients.
 		loopCfg.emit = func(eventCtx context.Context, event ChatEvent) { sendForegroundEvent(eventCtx, events, event) }
 		loopCfg.eventContext = ctx
 		if a.useForeground(sess, loopCfg) {
-			result, err := a.runForeground(ctx, sess, input, loopCfg, turnProvider)
+			result, err := a.runForeground(loopCfg.turn.Ctx, sess, input, loopCfg, loopCfg.turn.Provider)
 			streamStop = err
 			if err != nil {
 				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventError, Err: err})
@@ -687,7 +689,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			return
 		}
 		a.applyIntentToolGating(&loopCfg, routingText)
-		a.applyVisionToolPolicy(&loopCfg, turnProvider)
+		a.applyVisionToolPolicy(&loopCfg, loopCfg.turn.Provider)
 		a.applyStoryModePolicy(sess, &loopCfg, routingText)
 		ctx = withHITLEmitter(ctx, func(event ChatEvent) {
 			sendForegroundEvent(ctx, events, event)
@@ -731,7 +733,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 
 		state := &streamConvergenceState{
 			ephemeral:              loopCfg.Ephemeral,
-			provider:               turnProvider,
+			provider:               loopCfg.turn.Provider,
 			autoApprove:            loopCfg.AutoApprove,
 			source:                 loopCfg.Source,
 			repeatToolCallLimit:    loopCfg.RepeatToolCallLimit,
@@ -742,7 +744,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			toolExecutionGuard:     configuredTurnToolGuard(routingText, loopCfg),
 			iterationTimeout:       loopCfg.Timeout,
 			artifactGuard:          artifact.NewGuard(routingText),
-			runID:                  loopCfg.RunID,
+			runID:                  loopCfg.turn.RunID,
 			stopErr:                &streamStop,
 		}
 		logger.Debug("agent stream context prepared",
@@ -760,12 +762,12 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		mode := a.getStreamMode()
 		if mode == StreamModeNative {
 			// === 真流式路径 ===
-			a.streamNative(ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
+			a.streamNative(loopCfg.turn.Ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
 			return
 		}
 
 		// === 模拟流式路径 ===
-		a.streamSimulated(ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
+		a.streamSimulated(loopCfg.turn.Ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
 	}()
 
 	return events, nil

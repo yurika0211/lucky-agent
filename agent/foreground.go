@@ -102,9 +102,7 @@ func (a *Agent) openForeground(sess *session.Session) (*autonomy.TaskQueue, erro
 // runForeground owns the entire execution lifetime. The store is deliberately
 // separate from autonomy: no dispatcher ever polls these records.
 func (a *Agent) runForeground(ctx context.Context, sess *session.Session, input UserTurnInput, cfg LoopConfig, snapshot providerSnapshot) (*LoopResult, error) {
-	if a.lifecycle == nil {
-		a.ensureLifecycle()
-	}
+	a.ensureLifecycle()
 	admitted, admitDone, admitErr := a.lifecycle.Admit(ctx)
 	if admitErr != nil {
 		return nil, admitErr

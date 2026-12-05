@@ -76,10 +76,14 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			sessionID = sess.ID
 		}
 		cfg.task = &TaskExecutionContext{
-			TaskID:     task.ID,
-			SessionID:  sessionID,
-			Checkpoint: append([]byte(nil), task.Checkpoint...),
+			TaskID:    task.ID,
+			SessionID: sessionID,
+			Execution: cfg.Execution,
 		}
+		if cfg.task.Execution == nil {
+			return result, fmt.Errorf("durable task %s has no execution handle", task.ID)
+		}
+		cfg.Execution = cfg.task.Execution
 	}
 	if err != nil {
 		return result, err

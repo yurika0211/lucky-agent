@@ -7,6 +7,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
+	"github.com/yurika0211/luckyagent-runtime/turn"
 )
 
 // Lifecycle is the process runtime state owned by ResourceOwner.
@@ -48,48 +51,25 @@ var ErrRuntimeClosing = errors.New("runtime is closing")
 // the close deadline. Owned resources stay open.
 var ErrCloseBusy = errors.New("runtime close timed out with work still running")
 
-// RuntimeResources is the process-level bundle Agent already holds.
-// It is not a service locator: callers use the named fields, and it does
-// not point back at Agent. Turn messages, usage, budgets, approvals, and
-// tool results do not belong here.
-type RuntimeResources struct {
-	// compat-copy: these pointers alias Agent fields. Agent remains the
-	// storage until Phase 5. There is one mutable value behind each pointer.
-	Sessions any
-	Tools    any
-	Memory   any
-	Provider any
-	Sandbox  any
-	Cron     any
-	Autonomy any
-	MCP      any
-	RAG      any
-}
-
-// TurnContext is one execution slice. Snapshots are fixed when the turn is
-// admitted. Mutable fields change only on this turn.
+// TurnContext is one execution slice. The fields below are the values the
+// loop and stream actually read after routing and sandbox preparation.
+// Config is not stored here: LoopConfig.turn points at this value, so a
+// nested copy would recurse.
 type TurnContext struct {
-	// Immutable after admit.
 	RunID    string
 	Session  string
 	Provider providerSnapshot
-	Sandbox  any
-	Config   LoopConfig
-
-	// Mutable for this slice only.
-	Ctx    context.Context
-	cancel context.CancelCauseFunc
+	Sandbox  *sandbox.Snapshot
+	Ctx      context.Context
+	cancel   context.CancelCauseFunc
 }
 
-// TaskExecutionContext names a durable or foreground task. It does not copy
-// the queue or the ledger. Those stay in the existing execution handle.
+// TaskExecutionContext names a durable or foreground slice. Execution is the
+// existing queue handle. Checkpoint bytes stay in that handle.
 type TaskExecutionContext struct {
 	TaskID    string
 	SessionID string
-	Attempt   int
-	// Checkpoint is the handle already owned by the task queue. Nil for an
-	// ordinary chat turn, which does not create a task context.
-	Checkpoint []byte
+	Execution turn.DurableExecution
 }
 
 // ResourceOwner coordinates admission and release for one Agent.
@@ -102,21 +82,26 @@ type ResourceOwner struct {
 	idle     chan struct{}
 
 	releaseOnce sync.Once
+	released    atomic.Bool
 	closeErr    error
-	closing     chan struct{}
-	releaseErr  error
-	release     func() error
+	// attempt is the in-flight Close. Nil means no Close is running.
+	// A finished Failed attempt is cleared so the next Close can lead.
+	attempt *closeAttempt
+	// releaseErr is kept after the single release call.
+	releaseErr error
+	release    func() error
 
 	// persist runs after cancellation and before release. It must not use
-	// the cancelled request context. Nil skips the step.
+	// the cancelled request context. Nil skips the step. Production sets
+	// this to the session flush in NewWithInputs.
 	persist func(context.Context) error
 
-	// resources aliases the process bundle. It is not a lookup API.
-	resources RuntimeResources
-
-	// closeTimeout bounds the wait for managed turns. Zero means no wait
-	// limit beyond the turns themselves only when they exit. Tests set it.
+	// closeTimeout bounds the wait for managed turns.
 	closeTimeout atomic.Int64 // nanoseconds; 0 uses defaultCloseTimeout
+}
+
+type closeAttempt struct {
+	done chan struct{}
 }
 
 type managedTurn struct {
@@ -130,12 +115,18 @@ func newResourceOwner(release func() error) *ResourceOwner {
 	o := &ResourceOwner{
 		inflight: map[*managedTurn]struct{}{},
 		idle:     make(chan struct{}),
-		closing:  make(chan struct{}),
 		release:  release,
 	}
 	o.state.Store(int32(LifecycleRunning))
 	o.closeTimeout.Store(defaultCloseTimeout)
 	return o
+}
+
+// admission is a live permit for one ResourceOwner. A parent context value
+// from another owner, or a permit whose finish already ran, is not reused.
+type admission struct {
+	owner *ResourceOwner
+	live  atomic.Bool
 }
 
 type admittedKey struct{}
@@ -159,7 +150,7 @@ func (o *ResourceOwner) Admit(ctx context.Context) (context.Context, func(), err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, already := ctx.Value(admittedKey{}).(struct{}); already {
+	if permit, ok := ctx.Value(admittedKey{}).(*admission); ok && permit.owner == o && permit.live.Load() {
 		return ctx, func() {}, nil
 	}
 	o.mu.Lock()
@@ -167,7 +158,9 @@ func (o *ResourceOwner) Admit(ctx context.Context) (context.Context, func(), err
 	if Lifecycle(o.state.Load()) != LifecycleRunning {
 		return nil, nil, ErrRuntimeClosing
 	}
-	ctx = context.WithValue(ctx, admittedKey{}, struct{}{})
+	permit := &admission{owner: o}
+	permit.live.Store(true)
+	ctx = context.WithValue(ctx, admittedKey{}, permit)
 	ctx, cancel := context.WithCancelCause(ctx)
 	turn := &managedTurn{cancel: cancel, done: make(chan struct{})}
 	o.inflight[turn] = struct{}{}
@@ -179,6 +172,7 @@ func (o *ResourceOwner) Admit(ctx context.Context) (context.Context, func(), err
 			return
 		}
 		finished = true
+		permit.live.Store(false)
 		cancel(nil)
 		delete(o.inflight, turn)
 		close(turn.done)
@@ -196,34 +190,40 @@ func (o *ResourceOwner) Admit(ctx context.Context) (context.Context, func(), err
 
 // Close stops admission, cancels managed turns, waits, persists, then
 // releases owned resources once. A timeout returns ErrCloseBusy and does
-// not release. Concurrent callers share one result.
+// not release. Concurrent callers share one result. A Failed attempt is
+// cleared so a later Close can lead. Closed is terminal.
 func (o *ResourceOwner) Close() error {
 	if o == nil {
 		return nil
 	}
 	o.mu.Lock()
-	if o.closing == nil {
+	if o.released.Load() {
+		err := o.releaseErr
+		o.mu.Unlock()
+		return err
+	}
+	if o.attempt != nil {
+		wait := o.attempt.done
+		o.mu.Unlock()
+		<-wait
+		o.mu.Lock()
 		err := o.closeErr
 		o.mu.Unlock()
 		return err
 	}
-	leader := false
-	state := Lifecycle(o.state.Load())
-	if state == LifecycleRunning || state == LifecycleCreated || state == LifecycleFailed {
-		leader = true
-		o.state.Store(int32(LifecycleClosing))
-	}
-	wait := o.closing
+	attempt := &closeAttempt{done: make(chan struct{})}
+	o.attempt = attempt
+	o.state.Store(int32(LifecycleClosing))
 	o.mu.Unlock()
-	if !leader {
-		<-wait
-		return o.closeErr
-	}
+
 	err := o.closeBody()
+
 	o.mu.Lock()
 	o.closeErr = err
-	close(o.closing)
-	o.closing = nil
+	// A drain or persist failure leaves attempt nil so the next Close leads.
+	// A release failure stays on releaseErr and released stays true.
+	o.attempt = nil
+	close(attempt.done)
 	o.mu.Unlock()
 	return err
 }
@@ -257,7 +257,11 @@ func (o *ResourceOwner) closeBody() error {
 		case <-idle:
 			timer.Stop()
 		case <-timer.C:
-			o.state.Store(int32(LifecycleFailed))
+			o.mu.Lock()
+			if !o.released.Load() {
+				o.state.Store(int32(LifecycleFailed))
+			}
+			o.mu.Unlock()
 			return fmt.Errorf("%w", ErrCloseBusy)
 		}
 	}
@@ -267,7 +271,11 @@ func (o *ResourceOwner) closeBody() error {
 		err := o.persist(pctx)
 		cancel()
 		if err != nil {
-			o.state.Store(int32(LifecycleFailed))
+			o.mu.Lock()
+			if !o.released.Load() {
+				o.state.Store(int32(LifecycleFailed))
+			}
+			o.mu.Unlock()
 			return fmt.Errorf("persist during close: %w", err)
 		}
 	}
@@ -277,12 +285,15 @@ func (o *ResourceOwner) closeBody() error {
 		if o.release != nil {
 			releaseErr = o.release()
 		}
-		o.releaseErr = releaseErr
 	})
+	o.mu.Lock()
+	o.releaseErr = releaseErr
+	o.released.Store(true)
 	if releaseErr != nil {
 		o.state.Store(int32(LifecycleFailed))
-		return releaseErr
+	} else {
+		o.state.Store(int32(LifecycleClosed))
 	}
-	o.state.Store(int32(LifecycleClosed))
-	return o.releaseErr
+	o.mu.Unlock()
+	return releaseErr
 }

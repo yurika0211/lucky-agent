@@ -184,6 +184,7 @@ type phase1ToolObservation struct {
 	args    map[string]any
 	exec    tool.ExecutionContext
 	sandbox string
+	root    string
 }
 
 type phase1ToolDouble struct {
@@ -219,12 +220,13 @@ func (d *phase1ToolDouble) register(t *testing.T, registry *tool.Registry, name 
 				case <-d.block:
 				}
 			}
-			mode := ""
+			mode, root := "", ""
 			if exec.Sandbox != nil {
 				mode = string(exec.Sandbox.Mode)
+				root = exec.Sandbox.Root
 			}
 			d.mu.Lock()
-			d.seen = append(d.seen, phase1ToolObservation{order: len(d.seen) + 1, name: name, args: args, exec: exec, sandbox: mode})
+			d.seen = append(d.seen, phase1ToolObservation{order: len(d.seen) + 1, name: name, args: args, exec: exec, sandbox: mode, root: root})
 			d.mu.Unlock()
 			if d.fail != nil {
 				return tool.ToolCallResult{}, d.fail

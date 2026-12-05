@@ -1901,16 +1901,11 @@ func (a *Agent) Close() error {
 	if a == nil {
 		return nil
 	}
-	if a.lifecycle == nil {
-		a.ensureLifecycle()
-	}
+	a.ensureLifecycle()
 	return a.lifecycle.Close()
 }
 
 func (a *Agent) ensureLifecycle() {
-	if a.lifecycle != nil {
-		return
-	}
 	a.loopMu.Lock()
 	defer a.loopMu.Unlock()
 	if a.lifecycle != nil {
@@ -1926,20 +1921,22 @@ func (a *Agent) releaseOwnedResources() error {
 	if a.recaps != nil {
 		a.recaps.close()
 	}
+	var firstErr error
 	if a.injectedInputs {
 		a.stopAutonomyResultReporter()
 		if a.heartbeatSvc != nil {
 			if err := a.heartbeatSvc.Stop(); err != nil {
-				return err
+				firstErr = err
 			}
 		}
 		if a.closeResources != nil {
-			return a.closeResources()
+			if err := a.closeResources(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
-		return nil
+		return firstErr
 	}
 
-	var firstErr error
 	if a.toolServices != nil {
 		if err := a.toolServices.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("close tool services: %w", err)
