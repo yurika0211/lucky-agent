@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,11 +245,11 @@ func (d *phase1ToolDouble) snapshot() []phase1ToolObservation {
 
 func phase1Agent(t *testing.T) (*Agent, *session.Session, *phase1ProbeProvider) {
 	t.Helper()
-	a, sess, probe, _ := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
+	a, sess, probe, _, _ := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
 	return a, sess, probe
 }
 
-func phase1AgentWithTool(t *testing.T, toolName string, perm tool.PermissionLevel) (*Agent, *session.Session, *phase1ProbeProvider, *phase1ToolDouble) {
+func phase1AgentWithTool(t *testing.T, toolName string, perm tool.PermissionLevel) (*Agent, *session.Session, *phase1ProbeProvider, *phase1ToolDouble, string) {
 	t.Helper()
 	root := t.TempDir()
 	cfg, err := config.NewManagerWithDir(root)
@@ -270,7 +273,7 @@ func phase1AgentWithTool(t *testing.T, toolName string, perm tool.PermissionLeve
 		hitl:     newHITLGate(),
 		metrics:  nil,
 	}
-	return a, mgr.New(), probe, double
+	return a, mgr.New(), probe, double, filepath.Join(root, "sessions")
 }
 
 func phase1LoopConfig(stream string) LoopConfig {
@@ -284,57 +287,91 @@ func phase1LoopConfig(stream string) LoopConfig {
 }
 
 func TestPhase1AcceptanceMap(t *testing.T) {
-	// The map is the review index. Each name is a test that already exists in
-	// this package. A renamed test must update the row in the same commit.
+	// The map is the review index. Each name must be a real Test function in
+	// this package. A string that only exists in the map fails.
 	required := []string{
 		"TestPhase1OrdinaryLoopToolRoundTrip",
 		"TestPhase1NativeAndSimulatedStreamToolRoundTrip",
 		"TestPhase1DurableLegalProofPersistsAndResumesWithoutReplay",
 		"TestPhase1DurableIllegalProofDoesNotComplete",
 		"TestPhase1ForegroundToolRoundTripPersistsCheckpoint",
-		"TestPhase1ToolDeniedByApproval",
+		"TestPhase1ToolDeniedByRegistry",
 		"TestPhase1ToolFailureIsRecorded",
 		"TestPhase1CancelDuringToolExecution",
+		"TestPluginScriptRequiresApprovalAndRejectsIso",
 		"TestMemoryGateAutoExecutesRequiredToolsBeforeDirectAnswer",
 		"TestAutoCompactCancelStillForceLocal",
 		"TestPhase1ResourceOwnershipTransferAndCleanup",
 		"TestPhase1ConcurrentCloseIsSingle",
 		"TestPhase1CloseDuringForegroundDoesNotWait",
 	}
+	declared := phase1DeclaredTestFuncs(t)
 	for _, name := range required {
 		if _, ok := phase1AcceptanceTests[name]; !ok {
 			t.Errorf("acceptance row %s has no description", name)
 		}
+		if !declared[name] {
+			t.Errorf("acceptance row %s has no Test function in this package", name)
+		}
 	}
+}
+
+func phase1DeclaredTestFuncs(t *testing.T) map[string]bool {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	found := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Name == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+				continue
+			}
+			found[fn.Name.Name] = true
+		}
+	}
+	return found
 }
 
 // phase1AcceptanceTests ties a test name to the Phase 1 item it covers.
 // Existing tests are referenced here instead of copied.
 var phase1AcceptanceTests = map[string]string{
-	"TestPhase1OrdinaryLoopToolRoundTrip":                          "ordinary: model, tool id/args/order, sandbox, session, usage, final state",
-	"TestPhase1NativeAndSimulatedStreamToolRoundTrip":              "native ChatStream and simulated Chat: same tool round, event termination",
-	"TestPhase1DurableLegalProofPersistsAndResumesWithoutReplay":   "durable success: checkpoint delta, pending consumed, ledger completed, task done, resume does not replay",
-	"TestPhase1DurableIllegalProofDoesNotComplete":                 "durable rejection: plain text is not a proof; checkpoint still changes; assistant not saved; task not done",
-	"TestPhase1ForegroundToolRoundTripPersistsCheckpoint":          "foreground: one admission, tool round, checkpoint bytes change, task done",
-	"TestPhase1ToolDeniedByApproval":                               "tool deny: PermDeny rejects before the handler, result is recorded",
-	"TestPhase1ToolFailureIsRecorded":                              "tool failure: error result is written, no final assistant answer",
-	"TestPhase1CancelDuringToolExecution":                          "cancel during tool: context cancel, tool runs once, no final assistant",
-	"TestMemoryGateAutoExecutesRequiredToolsBeforeDirectAnswer":    "memory gate on the ordinary loop: required tools run before the direct answer",
-	"TestAutoCompactCancelStillForceLocal":                         "compact: canceled parent still writes a local boundary; algorithm stays with #536",
-	"TestPhase1ResourceOwnershipTransferAndCleanup":                "NewWithInputs: transfer closes, borrow does not, failed construction does not close",
-	"TestPhase1ConcurrentCloseIsSingle":                            "concurrent Close runs the owner callback once",
-	"TestPhase1CloseDuringForegroundDoesNotWait":                   "known defect: Close returns while a foreground turn is in the provider",
-	"TestPhase1OrdinaryLoopBaseline":                               "ordinary greeting without tools",
-	"TestPhase1SessionIsolationBaseline":                           "another session stays empty",
-	"TestPhase1CancelSessionDuringModelCall":                       "CancelSession during Chat",
-	"TestPhase1ProviderErrorDoesNotWriteAssistant":                 "provider error writes no assistant message",
-	"TestDurableReplayCompletedOperationAfterCrash":                "durable resume of an already finished operation does not replay the effect",
-	"TestNewWithInputsMissingRequiredCapability":                   "construction failure leaves caller ownership in place",
-	"TestNewWithInputsCloseCallback":                               "borrowed resources stay open; owned resources close once",
+	"TestPhase1OrdinaryLoopToolRoundTrip":                        "ordinary: model, tool id/args/order, sandbox, session, usage, final state",
+	"TestPhase1NativeAndSimulatedStreamToolRoundTrip":            "native ChatStream and simulated Chat: same tool round, event termination",
+	"TestPhase1DurableLegalProofPersistsAndResumesWithoutReplay": "durable success: checkpoint delta, pending consumed, ledger completed, task done, resume does not replay",
+	"TestPhase1DurableIllegalProofDoesNotComplete":               "durable rejection: plain text is not a proof; checkpoint still changes; assistant not saved; task not done",
+	"TestPhase1ForegroundToolRoundTripPersistsCheckpoint":        "foreground: one admission, tool round, checkpoint bytes change, task done",
+	"TestPhase1ToolDeniedByRegistry":                             "static PermDeny: registry rejects before the handler; this is not a user approval",
+	"TestPluginScriptRequiresApprovalAndRejectsIso":              "HITL user deny: PermApprove plugin blocks, Resolve deny, script does not run",
+	"TestPhase1ToolFailureIsRecorded":                            "tool failure: error result is written, no final assistant answer",
+	"TestPhase1CancelDuringToolExecution":                        "cancel during tool: context cancel, tool runs once, no final assistant",
+	"TestMemoryGateAutoExecutesRequiredToolsBeforeDirectAnswer":  "memory gate on the ordinary loop: required tools run before the direct answer",
+	"TestAutoCompactCancelStillForceLocal":                       "compact: canceled parent still writes a local boundary; algorithm stays with #536",
+	"TestPhase1ResourceOwnershipTransferAndCleanup":              "NewWithInputs: transfer closes, borrow does not, failed construction does not close",
+	"TestPhase1ConcurrentCloseIsSingle":                          "concurrent Close runs the owner callback once",
+	"TestPhase1CloseDuringForegroundDoesNotWait":                 "known defect: Close returns while a foreground turn is in the provider",
+	"TestPhase1OrdinaryLoopBaseline":                             "ordinary greeting without tools",
+	"TestPhase1SessionIsolationBaseline":                         "another session stays empty",
+	"TestPhase1CancelSessionDuringModelCall":                     "CancelSession during Chat",
+	"TestPhase1ProviderErrorDoesNotWriteAssistant":               "provider error writes no assistant message",
+	"TestDurableReplayCompletedOperationAfterCrash":              "durable resume of an already finished operation does not replay the effect",
+	"TestNewWithInputsMissingRequiredCapability":                 "construction failure leaves caller ownership in place",
+	"TestNewWithInputsCloseCallback":                             "borrowed resources stay open; owned resources close once",
 }
 
 func TestPhase1OrdinaryLoopToolRoundTrip(t *testing.T) {
-	a, sess, probe, double := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
+	a, sess, probe, double, sessionDir := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
 	probe.script = phase1ToolRoundScript
 	cfg := phase1LoopConfig("native")
 	cfg.Sandbox = &sandbox.Snapshot{Mode: sandbox.ModeDev, Root: t.TempDir()}
@@ -385,19 +422,33 @@ func TestPhase1OrdinaryLoopToolRoundTrip(t *testing.T) {
 		{role: "tool", toolID: "call-phase1-1", toolName: "phase1_probe", content: "hangzhou=ok"},
 		{role: "assistant", content: "phase1-final"},
 	})
-	reloaded, ok := a.sessions.Get(sess.ID)
+	phase1RequireDiskSession(t, sessionDir, sess.ID, []phase1MsgExpect{
+		{role: "user", content: "查杭州"},
+		{role: "assistant", toolID: "call-phase1-1", toolName: "phase1_probe"},
+		{role: "tool", toolID: "call-phase1-1", toolName: "phase1_probe", content: "hangzhou=ok"},
+		{role: "assistant", content: "phase1-final"},
+	})
+}
+
+// phase1RequireDiskSession opens a new Manager on the same directory. Get on
+// the Manager that just wrote the session only reads its memory cache.
+func phase1RequireDiskSession(t *testing.T, dir, id string, expect []phase1MsgExpect) {
+	t.Helper()
+	fresh, err := session.NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, ok := fresh.Get(id)
 	if !ok || reloaded == nil {
-		t.Fatal("session was not persisted")
+		t.Fatalf("new manager did not load session %s from %s", id, dir)
 	}
-	if reloaded.MessageCount() != 4 {
-		t.Fatalf("reloaded session messages = %d", reloaded.MessageCount())
-	}
+	phase1RequireMessageOrder(t, reloaded, expect)
 }
 
 func TestPhase1NativeAndSimulatedStreamToolRoundTrip(t *testing.T) {
 	for _, mode := range []string{"native", "simulated"} {
 		t.Run(mode, func(t *testing.T) {
-			a, sess, probe, double := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
+			a, sess, probe, double, _ := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
 			probe.script = phase1ToolRoundScript
 			if err := a.cfg.Set("stream_mode", mode); err != nil {
 				t.Fatal(err)
@@ -462,11 +513,12 @@ func TestPhase1NativeAndSimulatedStreamToolRoundTrip(t *testing.T) {
 	}
 }
 
-func TestPhase1ToolDeniedByApproval(t *testing.T) {
-	// PermDeny is the registry rejection. AutoApprove does not override it.
-	// The tool body must not run, and the denial is written as a tool result
-	// before the model may answer.
-	a, sess, probe, double := phase1AgentWithTool(t, "phase1_probe", tool.PermDeny)
+func TestPhase1ToolDeniedByRegistry(t *testing.T) {
+	// PermDeny is a static registry rejection. It is not a HITL decision.
+	// AutoApprove does not override it. The tool body must not run, and the
+	// denial is written as a tool result before the model may answer.
+	// User approval denial is TestPluginScriptRequiresApprovalAndRejectsIso.
+	a, sess, probe, double, sessionDir := phase1AgentWithTool(t, "phase1_probe", tool.PermDeny)
 	probe.script = func(_ int, messages []provider.Message) (*provider.Response, error) {
 		if phase1HasToolResult(messages, "call-deny-1", "phase1_probe", "denied") || phase1HasToolResult(messages, "call-deny-1", "phase1_probe", "Error") {
 			return &provider.Response{Content: "phase1-after-deny", FinishReason: "stop"}, nil
@@ -483,15 +535,17 @@ func TestPhase1ToolDeniedByApproval(t *testing.T) {
 	if result == nil || len(result.ToolCalls) != 1 || !strings.Contains(strings.ToLower(result.ToolCalls[0].Result), "denied") {
 		t.Fatalf("result = %+v", result)
 	}
-	phase1RequireMessageOrder(t, sess, []phase1MsgExpect{
+	expect := []phase1MsgExpect{
 		{role: "user", content: "查杭州"},
 		{role: "assistant", toolID: "call-deny-1"},
 		{role: "tool", toolID: "call-deny-1", content: "denied"},
-	})
+	}
+	phase1RequireMessageOrder(t, sess, expect)
+	phase1RequireDiskSession(t, sessionDir, sess.ID, expect)
 }
 
 func TestPhase1ToolFailureIsRecorded(t *testing.T) {
-	a, sess, probe, double := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
+	a, sess, probe, double, _ := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
 	double.fail = errors.New("probe tool failed")
 	probe.script = func(_ int, messages []provider.Message) (*provider.Response, error) {
 		if phase1HasToolResult(messages, "call-fail-1", "phase1_probe", "Error") || phase1HasToolResult(messages, "call-fail-1", "phase1_probe", "probe tool failed") {
@@ -512,7 +566,7 @@ func TestPhase1ToolFailureIsRecorded(t *testing.T) {
 }
 
 func TestPhase1CancelDuringToolExecution(t *testing.T) {
-	a, sess, probe, double := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
+	a, sess, probe, double, _ := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
 	double.block = make(chan struct{})
 	double.enter = make(chan struct{})
 	probe.script = func(_ int, messages []provider.Message) (*provider.Response, error) {
@@ -857,7 +911,7 @@ func TestPhase1DurableIllegalProofDoesNotComplete(t *testing.T) {
 }
 
 func TestPhase1ForegroundToolRoundTripPersistsCheckpoint(t *testing.T) {
-	a, sess, probe, double := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
+	a, sess, probe, double, _ := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
 	var reviews int
 	probe.script = func(call int, messages []provider.Message) (*provider.Response, error) {
 		if phase1ReviewRequest(messages) {

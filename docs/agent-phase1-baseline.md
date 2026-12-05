@@ -169,12 +169,14 @@ inside the delegate executor, the autonomy executor, and the collaboration
 handler. Those services then call back into `Agent` methods (`loopRunner`,
 `prepareDelegatedWorkspace`, `runDelegatedChild`, `planCollaboration`). The
 import graph stays acyclic. The runtime graph is service, then Agent, then
-service.
+service. `TestPhase1ExecutionServiceClosuresDoNotGrow` records that shape as
+a ceiling. Deleting a callback does not fail the test.
 
 `contextPlanner.BuildInput` calls `runContextMemoryHygieneHook` unless the
 build is read-only, then writes the context cache. `var _ contextRuntime =
 (*Agent)(nil)` is the only production implementation. The planner is not a
-read-only service today.
+read-only service today. `TestPhase1ContextRuntimeSelectorsDoNotGrow` allows
+that hygiene call to disappear. It fails only when the selector count grows.
 
 ## Field inventory
 
@@ -330,18 +332,20 @@ are `Receiver.Func`, so two methods with the same name stay separate.
 |---|---|
 | `TestPhase1AgentFieldInventoryDoesNotGrow` | 103-field snapshot; count must not exceed 103 |
 | `TestPhase1LoopRuntimeForwardersDoNotGrow` | interface and forwarder counts must not grow |
-| `TestPhase1ExecutionPathsStayOnAgent` | named methods still contain the recorded selectors |
-| `TestPhase1ContextRuntimeIsAgent` | BuildInput still selects memory hygiene |
-| `TestPhase1ExecutionServiceClosureCapturesAgent` | delegate, autonomy, and collab callback selectors |
+| `TestPhase1ExecutionPathSelectorsDoNotGrow` | path methods may lose recorded names; the AST name count must not grow |
+| `TestPhase1ContextRuntimeSelectorsDoNotGrow` | hygiene selector may disappear; BuildInput selector count must not grow |
+| `TestPhase1ExecutionServiceClosuresDoNotGrow` | Agent closures may disappear; selector count must not grow |
 | `TestPhase1CloseOwnershipBranchesDoNotGrow` | Close selectors stay inside injectedInputs and closeResources |
 | `TestPhase1ContextFreeToolSelectorsDoNotGrow` | context-free Execute selectors must not grow |
 | `TestPhase1NoTargetArchitectureTypes` | phase gate: production code has none of the Phase 2 type names |
-| `TestPhase1OrdinaryLoopToolRoundTrip` | model, tool id, args, order, sandbox, session, usage, final state |
+| `TestPhase1OrdinaryLoopToolRoundTrip` | model, tool id, args, order, sandbox, usage, final state; disk reload uses a new Manager |
 | `TestPhase1NativeAndSimulatedStreamToolRoundTrip` | native and simulated tool round, event ends on done |
 | `TestPhase1DurableLegalProofPersistsAndResumesWithoutReplay` | checkpoint delta, ledger, task done, no replay |
 | `TestPhase1DurableIllegalProofDoesNotComplete` | plain text is rejected; checkpoint still changes |
 | `TestPhase1ForegroundToolRoundTripPersistsCheckpoint` | foreground tool round writes the queue file |
-| `TestPhase1ToolDeniedByApproval` | PermDeny does not run the handler |
+| `TestPhase1ToolDeniedByRegistry` | static PermDeny; not a user approval |
+| `TestPluginScriptRequiresApprovalAndRejectsIso` | existing HITL deny: Resolve deny, script does not run |
+| `TestPhase1AcceptanceMap` | every required name is a real Test function |
 | `TestPhase1ToolFailureIsRecorded` | tool error is stored and fed back |
 | `TestPhase1CancelDuringToolExecution` | cancel during the handler, no final assistant |
 | `TestMemoryGateAutoExecutesRequiredToolsBeforeDirectAnswer` | existing memory-gate coverage, not copied |
@@ -360,7 +364,7 @@ are `Receiver.Func`, so two methods with the same name stay separate.
 - Context-free `Gateway.Execute` remains reachable from cron terminal mode and `executeToolWithSession`. The selector ceiling stops new hits. It does not require the old hits to stay.
 - `contextPlanner.BuildInput` writes memory hygiene and the context cache as part of a read.
 - `stopBackgroundTerminalWatchers` still waits with a 2 second timeout. `TestPhase1BackgroundWatcherStopsOnClose` uses the stop channel, not that timeout, as its barrier.
-- App integration tests are not in this repository. luckyagent-app v0.4.8 is a module dependency. Its test suite was not run here.
+- App integration tests are not in this repository. luckyagent-app v0.4.8 is a module dependency. Its test suite was not run here. Any later change that touches app code or production execution must run that suite before it is called verified.
 
 ## Commands used for the recount
 
@@ -389,6 +393,20 @@ All commands used `GOWORK=off` and `-mod=readonly` from `/tmp/r2-master`.
 | two local benchmarks, `-benchtime=20x -count=1` | fixed session 4137588 ns/op, 227764 B/op, 720 allocs/op; growing session 3979684 ns/op, 262276 B/op, 778 allocs/op. CPU AMD Ryzen 7 8700G |
 
 The luckyagent-app test suite is not in this repository, so it was not run.
+Any later change that touches app code or production execution must run that suite before it is called verified.
+
+### Final Phase 1 pass on 2026-12-05
+
+HEAD after `f525aca`. Same flags: `GOWORK=off`, `-mod=readonly`, worktree `/tmp/r2-master`.
+
+| Command | Result |
+|---|---|
+| `(cd agent && go vet ./...)` | exit 0 |
+| `(cd agent && go test -count=1 -timeout 40m ./...)` | exit 0. `agent` 38.219s, `artifact` 0.003s, `heartbeat` 0.004s, `intentclassify` 0.003s |
+| `(cd agent && go test -race -count=1 -timeout 40m ./...)` | exit 0. `agent` 66.618s, `artifact` 1.012s, `heartbeat` 1.015s, `intentclassify` 1.017s |
+| `go build -o /tmp/lh-phase1 ./cmd/la` | exit 0. Binary deleted after the check |
+
+This pass does not fix the foreground `Close` defect and does not remove context-free `Gateway.Execute`. Phase 2 has not started.
 
 ## Phase 2 gate
 

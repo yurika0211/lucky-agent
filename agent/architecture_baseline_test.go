@@ -74,15 +74,13 @@ func TestPhase1LoopRuntimeForwardersDoNotGrow(t *testing.T) {
 	}
 }
 
-func TestPhase1ExecutionPathsStayOnAgent(t *testing.T) {
+func TestPhase1ExecutionPathSelectorsDoNotGrow(t *testing.T) {
 	set, _ := parseProductionAgentFiles(t)
 	calls := methodCallsByReceiver(t, set)
-	// Keys are ReceiverType.Func. A same-named function on another type is a
-	// different row. Values are selector and ident names seen inside the body.
-	// A hit means the name appears in that function's AST. It does not prove
-	// the call is reachable, that the receiver has that method, or that the
-	// edge exists in a call graph.
-	direct := map[string][]string{
+	// Historical audit of the names inside each method at f525aca. The count
+	// is every selector and ident in the body, not a call graph. A later
+	// phase may delete a recorded coupling. Growth fails. Absence is a log.
+	recorded := map[string][]string{
 		"Agent.ChatWithSessionStreamForSession": {"maybeAutoCompactSessionWithProvider", "buildContextMessagesWithPrefetch", "streamNative", "streamSimulated"},
 		"Loop.RunWithProviderSnapshot":          {"maybeAutoCompactSessionWithProvider", "buildContextMessagesForInputWithProvider"},
 		"Agent.runDurableLoop":                  {"buildContextMessagesForInputWithProvider"},
@@ -90,23 +88,33 @@ func TestPhase1ExecutionPathsStayOnAgent(t *testing.T) {
 		"Agent.runForegroundTask":               {"applyIntentToolGating", "runDurableLoop"},
 		"Agent.processToolCallBatch":            {"executeToolCallsOrderedGuardedContext"},
 	}
-	for fn, want := range direct {
+	for fn, snapshot := range recorded {
+		ceiling, ok := phase1PathSelectorCeilings[fn]
+		if !ok {
+			t.Fatalf("missing selector ceiling for %s", fn)
+		}
 		got := calls[fn]
 		if got == nil {
-			t.Errorf("production method %s not found", fn)
+			t.Logf("production method %s is gone; delete its ceiling when the method is removed", fn)
 			continue
 		}
-		for _, name := range want {
+		if len(got) > ceiling {
+			t.Errorf("%s selector/ident names grew to %d, ceiling %d; this count is an AST name scan, not a call graph", fn, len(got), ceiling)
+		}
+		for _, name := range snapshot {
 			if !got[name] {
-				t.Errorf("%s body has no selector %s; this is a selector scan, not proof the call is reachable", fn, name)
+				t.Logf("audit: %s no longer contains name %s; a later phase may delete this coupling", fn, name)
 			}
 		}
 	}
 }
 
-func TestPhase1ContextRuntimeIsAgent(t *testing.T) {
+func TestPhase1ContextRuntimeSelectorsDoNotGrow(t *testing.T) {
 	set, methods := parseProductionAgentFiles(t)
-	foundAssert := false
+	// The blank assignment and the hygiene selector are historical debt.
+	// Removing either is allowed. Adding another selector inside BuildInput
+	// is not.
+	blank := 0
 	ast.Inspect(fileAST(t, set, "context_planner.go"), func(n ast.Node) bool {
 		vs, ok := n.(*ast.ValueSpec)
 		if !ok {
@@ -114,58 +122,81 @@ func TestPhase1ContextRuntimeIsAgent(t *testing.T) {
 		}
 		for _, name := range vs.Names {
 			if name.Name == "_" {
-				foundAssert = true
+				blank++
 			}
 		}
 		return true
 	})
-	if !foundAssert {
-		t.Fatal("context_planner.go no longer has a blank assignment proving a contextRuntime implementation")
+	if blank > 1 {
+		t.Fatalf("context_planner.go blank assignments grew to %d", blank)
 	}
-	buildCallsHygiene := false
+	if blank == 0 {
+		t.Log("context_planner.go no longer has the blank contextRuntime assignment")
+	}
+	hygiene := 0
+	seen := map[string]bool{}
 	for _, fn := range methods {
-		if fn.Name.Name != "BuildInput" {
+		matches, _ := starRecv(fn, "contextPlanner")
+		if !matches || fn.Name.Name != "BuildInput" || fn.Body == nil {
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			sel, ok := n.(*ast.SelectorExpr)
-			if ok && sel.Sel.Name == "runContextMemoryHygieneHook" {
-				buildCallsHygiene = true
+			if !ok {
+				return true
+			}
+			seen[sel.Sel.Name] = true
+			if sel.Sel.Name == "runContextMemoryHygieneHook" {
+				hygiene++
 			}
 			return true
 		})
 	}
-	if !buildCallsHygiene {
-		t.Fatal("contextPlanner.BuildInput no longer calls runContextMemoryHygieneHook; the side-effect baseline changed")
+	if hygiene > 1 {
+		t.Fatalf("contextPlanner.BuildInput hygiene selectors grew to %d", hygiene)
+	}
+	if len(seen) > phase1BuildInputSelectorCeiling {
+		t.Fatalf("contextPlanner.BuildInput selectors grew to %d, ceiling %d; this is a name scan, not a call graph", len(seen), phase1BuildInputSelectorCeiling)
+	}
+	if hygiene == 0 {
+		t.Log("audit: contextPlanner.BuildInput no longer selects runContextMemoryHygieneHook")
 	}
 }
 
-func TestPhase1ExecutionServiceClosureCapturesAgent(t *testing.T) {
-	set, methods := parseProductionAgentFiles(t)
+func TestPhase1ExecutionServiceClosuresDoNotGrow(t *testing.T) {
+	_, methods := parseProductionAgentFiles(t)
 	var fn *ast.FuncDecl
 	for _, method := range methods {
-		if method.Name.Name == "bindOptionalExecutionServices" {
+		if method.Name.Name == "bindOptionalExecutionServices" && starRecvName(method) == "Agent" {
 			fn = method
 		}
 	}
 	if fn == nil {
-		t.Fatal("bindOptionalExecutionServices was removed")
+		t.Log("bindOptionalExecutionServices is gone; the closure audit no longer applies")
+		return
 	}
-	need := map[string]bool{
-		"loopRunner": true, "prepareDelegatedWorkspace": true, "runDelegatedChild": true,
-		"planCollaboration": true, "SetExecutor": true, "SetHandler": true,
+	// Names recorded at f525aca. Losing one is allowed. The ceiling is the
+	// current selector count, so a new name fails and a deletion does not.
+	recorded := []string{
+		"loopRunner", "prepareDelegatedWorkspace", "runDelegatedChild",
+		"planCollaboration", "SetExecutor", "SetHandler",
 	}
+	seen := map[string]bool{}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectorExpr)
 		if ok {
-			delete(need, sel.Sel.Name)
+			seen[sel.Sel.Name] = true
 		}
 		return true
 	})
-	if len(need) > 0 {
-		t.Fatalf("bindOptionalExecutionServices lost callback selectors: %v", need)
+	if len(seen) > phase1ExecutionServiceSelectorCeiling {
+		t.Fatalf("bindOptionalExecutionServices selectors grew to %d, ceiling %d; this is a name scan, not a call graph", len(seen), phase1ExecutionServiceSelectorCeiling)
 	}
-	_ = set
+	for _, name := range recorded {
+		if !seen[name] {
+			t.Logf("audit: bindOptionalExecutionServices no longer selects %s", name)
+		}
+	}
 }
 
 func TestPhase1CloseOwnershipBranchesDoNotGrow(t *testing.T) {
@@ -474,11 +505,24 @@ func missingFieldNames(want, got []string) string {
 // may fall when a field moves out. It must not rise without a reviewed change
 // to this ceiling. Order is not part of the contract.
 const (
-	phase1FieldCeiling              = 103
-	phase1LoopRuntimeMethodCeiling  = 24
-	phase1ForwarderCeiling          = 36
-	phase1ContextFreeExecuteCeiling = 8
+	phase1FieldCeiling                    = 103
+	phase1LoopRuntimeMethodCeiling        = 24
+	phase1ForwarderCeiling                = 36
+	phase1ContextFreeExecuteCeiling       = 8
+	phase1BuildInputSelectorCeiling       = 31
+	phase1ExecutionServiceSelectorCeiling = 62
 )
+
+// phase1PathSelectorCeilings is the selector-plus-ident count inside each
+// method at f525aca. The scan is not a call graph. The count may fall.
+var phase1PathSelectorCeilings = map[string]int{
+	"Agent.ChatWithSessionStreamForSession": 166,
+	"Loop.RunWithProviderSnapshot":          221,
+	"Agent.runDurableLoop":                  212,
+	"Agent.executeDurablePending":           139,
+	"Agent.runForegroundTask":               88,
+	"Agent.processToolCallBatch":            116,
+}
 
 // phase1FieldSnapshot is the Agent field set at origin/master 6dda0c3.
 // Order in this slice is historical and is not asserted. A field that leaves
