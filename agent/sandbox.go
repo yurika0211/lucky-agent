@@ -15,15 +15,25 @@ import (
 // sh -c. workspace-write and iso are the modes that wrap terminal in an OS
 // boundary. A command-text deny list is not that boundary.
 func (a *Agent) SandboxMode() sandbox.Mode {
-	if a == nil || a.sandbox == nil {
-		return sandbox.ModeDev
+	mode, err := a.SandboxModeOrError()
+	if err != nil {
+		return sandbox.ModeUnknown
 	}
-	return a.sandbox.Current()
+	return mode
+}
+
+// SandboxModeOrError reports the authorised mode. A missing, unreadable, or
+// invalid mode file is not dev.
+func (a *Agent) SandboxModeOrError() (sandbox.Mode, error) {
+	if a == nil || a.sandbox == nil {
+		return sandbox.ModeUnknown, fmt.Errorf("%w: sandbox manager is unavailable", sandbox.ErrModeNotAuthorized)
+	}
+	return a.sandbox.CurrentMode()
 }
 
 func snapshotMode(snapshot *sandbox.Snapshot) sandbox.Mode {
 	if snapshot == nil || !snapshot.Mode.Valid() {
-		return sandbox.ModeDev
+		return sandbox.ModeUnknown
 	}
 	return snapshot.Mode
 }
@@ -43,20 +53,23 @@ func (a *Agent) SetSandboxMode(raw string) error {
 
 func (a *Agent) sandboxSnapshot(sess *session.Session) (*sandbox.Snapshot, error) {
 	if a == nil || a.sandbox == nil {
-		return sandbox.Prepare(sandbox.ModeDev, "")
+		return nil, fmt.Errorf("%w: sandbox manager is unavailable", sandbox.ErrModeNotAuthorized)
+	}
+	mode, err := a.sandbox.CurrentMode()
+	if err != nil {
+		return nil, err
 	}
 	root := ""
 	if sess != nil {
 		root = strings.TrimSpace(sess.GetCwd())
 	}
 	if root == "" {
-		mode := a.sandbox.Current()
 		if mode == sandbox.ModeIso || mode == sandbox.ModeWorkspaceWrite {
 			return nil, fmt.Errorf("%s sandbox requires a session working directory; set the session cwd before starting the turn", mode)
 		}
 		root, _ = os.Getwd()
 	}
-	return sandbox.Prepare(a.sandbox.Current(), root)
+	return sandbox.Prepare(mode, root)
 }
 
 func (a *Agent) applySandboxToolPolicy(cfg *LoopConfig, snapshot *sandbox.Snapshot) {

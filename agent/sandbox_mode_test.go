@@ -21,6 +21,28 @@ func TestRestrictedSandboxModesUseTheSessionWorkspace(t *testing.T) {
 	}
 }
 
+func TestSandboxModeMissingFileDoesNotPrepareHost(t *testing.T) {
+	home := t.TempDir()
+	mgr, err := sandbox.NewManager(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{sandbox: mgr}
+	if mode, err := a.SandboxModeOrError(); err == nil || mode != sandbox.ModeUnknown {
+		t.Fatalf("missing mode = %s err=%v", mode, err)
+	}
+	if _, err := a.sandboxSnapshot(nil); err == nil {
+		t.Fatal("missing mode prepared a snapshot")
+	}
+	if err := mgr.Set(sandbox.ModeDev); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := a.sandboxSnapshot(nil)
+	if err != nil || snap == nil || snap.Mode != sandbox.ModeDev {
+		t.Fatalf("explicit dev = %+v err=%v", snap, err)
+	}
+}
+
 func TestSandboxModePromptNamesHostShellForDev(t *testing.T) {
 	dev := sandboxModePrompt(sandbox.ModeDev)
 	if !strings.Contains(dev, "host sh -c") || !strings.Contains(dev, "No OS jail") || !strings.Contains(dev, "not a sandbox") {
