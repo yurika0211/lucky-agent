@@ -3925,11 +3925,172 @@ func TestCronAddAgentModeCanBindExplicitSession(t *testing.T) {
 	if got := job.Metadata["session_id"]; got != sess.ID {
 		t.Fatalf("expected explicit session_id %q, got %q", sess.ID, got)
 	}
+	before := sess.MessageCount()
 	if err := job.Task(); err != nil {
 		t.Fatalf("bound agent cron task error = %v", err)
 	}
-	if got := sess.MessageCount(); got == 0 {
-		t.Fatal("expected bound cron task to append messages to explicit session")
+	// An empty platform delivers the notification into the bound chat. That
+	// notice is separate from the agent run, which must not land here.
+	if got := sess.MessageCount(); got != before+1 {
+		t.Fatalf("bound session messages = %d, want notification only (%d)", got, before+1)
+	}
+	notice := sess.GetMessages()[sess.MessageCount()-1]
+	if notice.Role != "assistant" || strings.Contains(notice.Content, "say hello from bound cron agent") {
+		t.Fatalf("bound session received execution history: %#v", notice)
+	}
+}
+
+// recordingCronProvider keeps every Chat request so a test can see what the
+// model received on each trigger.
+type recordingCronProvider struct {
+	mu       sync.Mutex
+	calls    [][]provider.Message
+	replyFor func(call int, messages []provider.Message) string
+}
+
+func (p *recordingCronProvider) Name() string { return "recording-cron" }
+func (p *recordingCronProvider) Chat(_ context.Context, messages []provider.Message) (*provider.Response, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	copied := append([]provider.Message(nil), messages...)
+	// Profile routing, recap, and notification copy also call Chat and may
+	// quote the command. The agent loop is the request whose user turn is
+	// exactly the scheduled command.
+	record := false
+	for _, message := range copied {
+		content := strings.TrimSpace(message.Content)
+		if message.Role == "user" && (content == "cron-command-first-unique" || content == "cron-command-second-unique") {
+			record = true
+			break
+		}
+	}
+	reply := "mock"
+	if record {
+		call := len(p.calls)
+		p.calls = append(p.calls, copied)
+		if p.replyFor != nil {
+			reply = p.replyFor(call, copied)
+		}
+	}
+	return &provider.Response{Content: reply}, nil
+}
+func (p *recordingCronProvider) ChatStream(context.Context, []provider.Message) (<-chan provider.StreamChunk, error) {
+	ch := make(chan provider.StreamChunk)
+	close(ch)
+	return ch, nil
+}
+func (p *recordingCronProvider) Validate() error { return nil }
+
+func (p *recordingCronProvider) snapshot() [][]provider.Message {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([][]provider.Message, len(p.calls))
+	for i, call := range p.calls {
+		out[i] = append([]provider.Message(nil), call...)
+	}
+	return out
+}
+
+func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg, err := config.NewManagerWithDir(tmpDir)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir() error = %v", err)
+	}
+	if err := cfg.Set("provider", "openai"); err != nil {
+		t.Fatalf("set provider: %v", err)
+	}
+	if err := cfg.Set("api_key", "sk-test"); err != nil {
+		t.Fatalf("set api_key: %v", err)
+	}
+	if err := cfg.Set("model", "gpt-3.5-turbo"); err != nil {
+		t.Fatalf("set model: %v", err)
+	}
+
+	prov := &recordingCronProvider{
+		replyFor: func(call int, _ []provider.Message) string {
+			return fmt.Sprintf("cron-reply-%d", call+1)
+		},
+	}
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer a.Close()
+	a.provider = prov
+
+	sess := a.Sessions().NewWithTitle("user chat")
+	const firstCommand = "cron-command-first-unique"
+	const secondCommand = "cron-command-second-unique"
+	const firstReply = "cron-reply-1"
+	for _, spec := range []struct {
+		id      string
+		command string
+	}{
+		{id: "agent-job-isolated-1", command: firstCommand},
+		{id: "agent-job-isolated-2", command: secondCommand},
+	} {
+		if _, err := a.Tools().Call("cron", map[string]any{
+			"action":     "add",
+			"id":         spec.id,
+			"schedule":   "每小时",
+			"mode":       "agent",
+			"command":    spec.command,
+			"session_id": sess.ID,
+		}); err != nil {
+			t.Fatalf("cron_add(%s) error = %v", spec.id, err)
+		}
+	}
+	first, ok := a.CronEngine().GetJob("agent-job-isolated-1")
+	if !ok {
+		t.Fatal("expected agent-job-isolated-1 to exist")
+	}
+	secondJob, ok := a.CronEngine().GetJob("agent-job-isolated-2")
+	if !ok {
+		t.Fatal("expected agent-job-isolated-2 to exist")
+	}
+	if got := first.Metadata["session_id"]; got != sess.ID {
+		t.Fatalf("session_id = %q, want %q", got, sess.ID)
+	}
+	if got := secondJob.Metadata["session_id"]; got != sess.ID {
+		t.Fatalf("second session_id = %q, want %q", got, sess.ID)
+	}
+
+	before := append([]provider.Message(nil), sess.GetMessages()...)
+	if err := first.Task(); err != nil {
+		t.Fatalf("first trigger error = %v", err)
+	}
+	if err := secondJob.Task(); err != nil {
+		t.Fatalf("second trigger error = %v", err)
+	}
+
+	calls := prov.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(calls))
+	}
+	second := providerMessagesContent(calls[1])
+	if !strings.Contains(second, secondCommand) {
+		t.Fatalf("second request missing its command %q: %s", secondCommand, second)
+	}
+	if strings.Contains(second, firstCommand) {
+		t.Fatalf("second request inherited the first command %q: %s", firstCommand, second)
+	}
+	if strings.Contains(second, firstReply) {
+		t.Fatalf("second request inherited the first reply %q: %s", firstReply, second)
+	}
+	// Each successful run also posts one notification into the bound chat.
+	// That notice is delivery, not the execution transcript.
+	got := sess.GetMessages()
+	if len(got) != len(before)+2 {
+		t.Fatalf("user session messages = %d, want %d notifications", len(got), len(before)+2)
+	}
+	for _, message := range got[len(before):] {
+		if message.Role != "assistant" {
+			t.Fatalf("execution history reached the user session: %#v", message)
+		}
+		if strings.Contains(message.Content, firstCommand) || strings.Contains(message.Content, secondCommand) {
+			t.Fatalf("notification stored the scheduled command: %q", message.Content)
+		}
 	}
 }
 
