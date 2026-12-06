@@ -126,6 +126,10 @@ type compactPrecomputeState struct {
 }
 
 func (a *Agent) compactPrecompute() *compactPrecomputeState {
+	// precomputeMu publishes the pointer. An unsynchronized nil check races
+	// with the first write when two goroutines record the first measurement.
+	a.precomputeMu.Lock()
+	defer a.precomputeMu.Unlock()
 	if a.precompute == nil {
 		a.precompute = &compactPrecomputeState{
 			current:    map[string]*precomputedCompact{},

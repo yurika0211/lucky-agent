@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,29 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 )
+
+func TestCompactPrecomputePublishesOnce(t *testing.T) {
+	agent := &Agent{}
+	var wg sync.WaitGroup
+	got := make([]*compactPrecomputeState, 2)
+	start := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			got[i] = agent.compactPrecompute()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if got[0] == nil || got[1] == nil || got[0] != got[1] {
+		t.Fatalf("concurrent first publish returned %p and %p", got[0], got[1])
+	}
+	if agent.precompute != got[0] {
+		t.Fatal("published pointer is not the agent state")
+	}
+}
 
 func TestPrecomputedCompactHitDoesNotCallModelAgain(t *testing.T) {
 	agent := &Agent{}
