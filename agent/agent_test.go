@@ -4023,44 +4023,44 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 	const firstCommand = "cron-command-first-unique"
 	const secondCommand = "cron-command-second-unique"
 	const firstReply = "cron-reply-1"
-	for _, spec := range []struct {
-		id      string
-		command string
-	}{
-		{id: "agent-job-isolated-1", command: firstCommand},
-		{id: "agent-job-isolated-2", command: secondCommand},
-	} {
-		if _, err := a.Tools().Call("cron", map[string]any{
-			"action":     "add",
-			"id":         spec.id,
-			"schedule":   "每小时",
-			"mode":       "agent",
-			"command":    spec.command,
-			"session_id": sess.ID,
-		}); err != nil {
-			t.Fatalf("cron_add(%s) error = %v", spec.id, err)
-		}
+	const jobID = "agent-job-isolated"
+	if _, err := a.Tools().Call("cron", map[string]any{
+		"action":     "add",
+		"id":         jobID,
+		"schedule":   "每小时",
+		"mode":       "agent",
+		"command":    firstCommand,
+		"session_id": sess.ID,
+	}); err != nil {
+		t.Fatalf("cron_add(%s) error = %v", jobID, err)
 	}
-	first, ok := a.CronEngine().GetJob("agent-job-isolated-1")
+	job, ok := a.CronEngine().GetJob(jobID)
 	if !ok {
-		t.Fatal("expected agent-job-isolated-1 to exist")
+		t.Fatal("expected agent-job-isolated to exist")
 	}
-	secondJob, ok := a.CronEngine().GetJob("agent-job-isolated-2")
-	if !ok {
-		t.Fatal("expected agent-job-isolated-2 to exist")
-	}
-	if got := first.Metadata["session_id"]; got != sess.ID {
+	if got := job.Metadata["session_id"]; got != sess.ID {
 		t.Fatalf("session_id = %q, want %q", got, sess.ID)
-	}
-	if got := secondJob.Metadata["session_id"]; got != sess.ID {
-		t.Fatalf("second session_id = %q, want %q", got, sess.ID)
 	}
 
 	before := append([]provider.Message(nil), sess.GetMessages()...)
-	if err := first.Task(); err != nil {
+	if err := job.Task(); err != nil {
 		t.Fatalf("first trigger error = %v", err)
 	}
-	if err := secondJob.Task(); err != nil {
+	// The same job fires again. Its task closure captured the first command,
+	// and the cron tool has no update action, so the second command is written
+	// into the job metadata and the task is rebuilt from that same job.
+	job.Metadata["command"] = secondCommand
+	secondRun, _, err := a.rebuildCronTask(cron.PersistedJob{
+		ID:       job.ID,
+		Command:  secondCommand,
+		Mode:     job.Metadata["mode"],
+		Metadata: job.Metadata,
+	})
+	if err != nil {
+		t.Fatalf("rebuild second trigger: %v", err)
+	}
+	job.Task = secondRun
+	if err := job.Task(); err != nil {
 		t.Fatalf("second trigger error = %v", err)
 	}
 
