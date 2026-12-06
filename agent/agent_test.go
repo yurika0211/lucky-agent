@@ -4020,8 +4020,9 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 	a.provider = prov
 
 	sess := a.Sessions().NewWithTitle("user chat")
-	const firstCommand = "cron-command-first-unique"
-	const secondCommand = "cron-command-second-unique"
+	// The scheduler stores one task closure at add time and calls that same
+	// function on every due run. The command cannot change between those calls.
+	const command = "cron-command-first-unique"
 	const firstReply = "cron-reply-1"
 	const jobID = "agent-job-isolated"
 	if _, err := a.Tools().Call("cron", map[string]any{
@@ -4029,7 +4030,7 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 		"id":         jobID,
 		"schedule":   "每小时",
 		"mode":       "agent",
-		"command":    firstCommand,
+		"command":    command,
 		"session_id": sess.ID,
 	}); err != nil {
 		t.Fatalf("cron_add(%s) error = %v", jobID, err)
@@ -4041,26 +4042,16 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 	if got := job.Metadata["session_id"]; got != sess.ID {
 		t.Fatalf("session_id = %q, want %q", got, sess.ID)
 	}
+	if got := job.Metadata["command"]; got != command {
+		t.Fatalf("command = %q, want %q", got, command)
+	}
 
 	before := append([]provider.Message(nil), sess.GetMessages()...)
-	if err := job.Task(); err != nil {
+	task := job.Task
+	if err := task(); err != nil {
 		t.Fatalf("first trigger error = %v", err)
 	}
-	// The same job fires again. Its task closure captured the first command,
-	// and the cron tool has no update action, so the second command is written
-	// into the job metadata and the task is rebuilt from that same job.
-	job.Metadata["command"] = secondCommand
-	secondRun, _, err := a.rebuildCronTask(cron.PersistedJob{
-		ID:       job.ID,
-		Command:  secondCommand,
-		Mode:     job.Metadata["mode"],
-		Metadata: job.Metadata,
-	})
-	if err != nil {
-		t.Fatalf("rebuild second trigger: %v", err)
-	}
-	job.Task = secondRun
-	if err := job.Task(); err != nil {
+	if err := task(); err != nil {
 		t.Fatalf("second trigger error = %v", err)
 	}
 
@@ -4069,14 +4060,22 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 		t.Fatalf("model calls = %d, want 2", len(calls))
 	}
 	second := providerMessagesContent(calls[1])
-	if !strings.Contains(second, secondCommand) {
-		t.Fatalf("second request missing its command %q: %s", secondCommand, second)
+	// The closure repeats the same command, so that text is this turn's user
+	// message. It does not contain the first reply, so the reply must be
+	// absent. One more copy would be the previous turn coming back as history.
+	if strings.Count(second, command) != 1 {
+		t.Fatalf("second request should carry the command once, got %d: %s", strings.Count(second, command), second)
 	}
-	if strings.Contains(second, firstCommand) {
-		t.Fatalf("second request inherited the first command %q: %s", firstCommand, second)
+	if strings.Count(second, firstReply) != 0 {
+		t.Fatalf("second request repeated the first reply, got %d: %s", strings.Count(second, firstReply), second)
 	}
-	if strings.Contains(second, firstReply) {
-		t.Fatalf("second request inherited the first reply %q: %s", firstReply, second)
+	for _, message := range calls[1] {
+		if message.Role == "assistant" && strings.Contains(message.Content, firstReply) {
+			t.Fatalf("second request kept the first reply as assistant history: %#v", message)
+		}
+		if message.Role == "user" && strings.TrimSpace(message.Content) != command && strings.Contains(message.Content, command) {
+			t.Fatalf("second request repeated the command outside the current user turn: %#v", message)
+		}
 	}
 	// Each successful run also posts one notification into the bound chat.
 	// That notice is delivery, not the execution transcript.
@@ -4088,7 +4087,7 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 		if message.Role != "assistant" {
 			t.Fatalf("execution history reached the user session: %#v", message)
 		}
-		if strings.Contains(message.Content, firstCommand) || strings.Contains(message.Content, secondCommand) {
+		if strings.Contains(message.Content, command) {
 			t.Fatalf("notification stored the scheduled command: %q", message.Content)
 		}
 	}
