@@ -125,12 +125,21 @@ type compactPrecomputeState struct {
 	cacheLifetime time.Duration
 }
 
+// compactPrecomputePublish is nil in production. Tests set it to pause between
+// observing a nil a.precompute and writing the new state, so a lost update is
+// deterministic. The hook runs only on the first publish, while precomputeMu
+// is held, and must not touch that lock.
+var compactPrecomputePublish func()
+
 func (a *Agent) compactPrecompute() *compactPrecomputeState {
 	// precomputeMu publishes the pointer. An unsynchronized nil check races
 	// with the first write when two goroutines record the first measurement.
 	a.precomputeMu.Lock()
 	defer a.precomputeMu.Unlock()
 	if a.precompute == nil {
+		if compactPrecomputePublish != nil {
+			compactPrecomputePublish()
+		}
 		a.precompute = &compactPrecomputeState{
 			current:    map[string]*precomputedCompact{},
 			failures:   map[string]int{},

@@ -13,19 +13,34 @@ import (
 )
 
 func TestCompactPrecomputePublishesOnce(t *testing.T) {
+	// The old publish read nil, built a state, then wrote the pointer with
+	// nothing in between. Two callers that both passed the nil check each
+	// wrote their own state, and the second write discarded the first.
+	// Yielding inside the publish hook opens that window on purpose. With
+	// the pointer published under precomputeMu, the second caller blocks
+	// until the first write is visible and reuses it.
 	agent := &Agent{}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	previous := compactPrecomputePublish
+	t.Cleanup(func() { compactPrecomputePublish = previous })
+	compactPrecomputePublish = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+
 	var wg sync.WaitGroup
 	got := make([]*compactPrecomputeState, 2)
-	start := make(chan struct{})
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			<-start
 			got[i] = agent.compactPrecompute()
 		}(i)
 	}
-	close(start)
+	<-entered
+	close(release)
 	wg.Wait()
 	if got[0] == nil || got[1] == nil || got[0] != got[1] {
 		t.Fatalf("concurrent first publish returned %p and %p", got[0], got[1])
