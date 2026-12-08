@@ -1488,10 +1488,12 @@ func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *sess
 	if !streamRecordsChatAtEntry(turnInput.Scope.Platform) && a.metrics != nil {
 		a.metrics.RecordChatRequest()
 	}
-	if sess != nil {
-		a.setMeasuredSession(sess.ID)
+	// Cancellation and timeout still persist a partial answer, but they are not
+	// a finished provider round. Refreshing the timestamp here made a cancelled
+	// request look like a warm cache.
+	if state == nil || state.stopErr == nil || *state.stopErr == nil || !isStreamInterruption(*state.stopErr) {
+		a.recordUsageAndTTFT(sessionIDOf(sess), usage, ttftMS)
 	}
-	a.recordUsageAndTTFT(usage, ttftMS)
 	events <- ChatEvent{Type: ChatEventDone, Content: response, Usage: assistantUsage(usage), CreatedAt: &createdAt}
 }
 
