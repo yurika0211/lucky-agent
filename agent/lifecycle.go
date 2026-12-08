@@ -8,8 +8,28 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/config"
+	"github.com/yurika0211/luckyagent-runtime/contextx"
+	"github.com/yurika0211/luckyagent-runtime/embedder"
+	"github.com/yurika0211/luckyagent-runtime/gateway"
+	"github.com/yurika0211/luckyagent-runtime/hook"
+	"github.com/yurika0211/luckyagent-runtime/mcpclient"
+	"github.com/yurika0211/luckyagent-runtime/metrics"
+	"github.com/yurika0211/luckyagent-runtime/proactive"
+	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/rag"
 	"github.com/yurika0211/luckyagent-runtime/sandbox"
+	"github.com/yurika0211/luckyagent-runtime/session"
+	"github.com/yurika0211/luckyagent-runtime/soul"
+	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-runtime/turn"
+	"github.com/yurika0211/luckyagent-tools/autonomy"
+	"github.com/yurika0211/luckyagent-tools/collab"
+	"github.com/yurika0211/luckyagent-tools/computer"
+	"github.com/yurika0211/luckyagent-tools/cron"
+	"github.com/yurika0211/luckyagent-tools/memory"
+	"github.com/yurika0211/luckyagent-tools/multimodal"
+	taskstore "github.com/yurika0211/luckyagent-tools/task"
 )
 
 // Lifecycle is the process runtime state owned by ResourceOwner.
@@ -70,6 +90,75 @@ type TaskExecutionContext struct {
 	TaskID    string
 	SessionID string
 	Execution turn.DurableExecution
+}
+
+// RuntimeResources holds the prepared capabilities and owned release hooks for
+// one Agent. NewWithInputs populates this bundle once; Agent fields copy its
+// pointers for legacy callers until those callers read RuntimeResources directly.
+type RuntimeResources struct {
+	Config           *config.Manager
+	Provider         provider.Provider
+	ProviderRegistry *provider.Registry
+	ModelCatalog     *provider.ModelCatalog
+	TokenStore       *provider.TokenStore
+	Soul             *soul.Soul
+	Templates        *soul.TemplateManager
+	Memory           memory.RuntimeStore
+	ShortTerms       memory.SessionShortTermStore
+	MidTerm          memory.MidTermStore
+	Sessions         *session.Manager
+	Tools            *tool.Registry
+	ToolServices     *tool.Services
+	ToolGateway      *tool.Gateway
+	Delegate         *tool.DelegateManager
+	Hooks            *hook.Runner
+	Gateway          *gateway.GatewayManager
+	MCP              *mcpclient.Manager
+	ContextWindow    *contextx.ContextWindow
+	TokenEstimator   *contextx.TokenEstimator
+	RAG              *rag.RAGManager
+	RAGPersistence   *rag.Persistence
+	StreamIndexer    *rag.StreamIndexer
+	Embedders        *embedder.Registry
+	CollabRegistry   *collab.Registry
+	CollabManager    *collab.DelegateManager
+	Metrics          *metrics.Metrics
+	MediaProcessor   *multimodal.Processor
+	Tasks            taskstore.Store
+	ProactiveStore   *proactive.Store
+	ProactiveRuntime *proactive.RuntimeService
+	Cron             *cron.Engine
+	CronStore        *cron.Store
+	CronResults      *cron.ResultStore
+	Autonomy         *autonomy.AutonomyKit
+	Computer         *computer.Manager
+	Sandbox          *sandbox.Manager
+
+	releaseHooks []func() error
+}
+
+// AddReleaseHook registers a cleanup function to run when the Agent's
+// ResourceOwner releases owned resources.
+func (r *RuntimeResources) AddReleaseHook(fn func() error) {
+	if r == nil || fn == nil {
+		return
+	}
+	r.releaseHooks = append(r.releaseHooks, fn)
+}
+
+// Release runs registered release hooks in registration order and returns the
+// first non-nil error.
+func (r *RuntimeResources) Release() error {
+	if r == nil {
+		return nil
+	}
+	var firstErr error
+	for _, fn := range r.releaseHooks {
+		if err := fn(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // ResourceOwner coordinates admission and release for one Agent.

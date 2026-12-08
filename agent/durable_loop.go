@@ -85,9 +85,6 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 		cfg.Execution = cfg.task.Execution
 	}
-	if err != nil {
-		return result, err
-	}
 	journal := checkpointWriter{dir: a.checkpointJournalDir(cfg)}
 	cp := durableCheckpoint{Version: 1}
 	if len(task.Checkpoint) > 0 {

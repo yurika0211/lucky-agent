@@ -201,20 +201,26 @@ func TestPhase1ExecutionServiceClosuresDoNotGrow(t *testing.T) {
 
 func TestPhase1CloseOwnershipBranchesDoNotGrow(t *testing.T) {
 	_, methods := parseProductionAgentFiles(t)
-	var fn *ast.FuncDecl
+	var closeFn, releaseFn *ast.FuncDecl
 	for _, method := range methods {
-		if method.Name.Name == "Close" && starRecvName(method) == "Agent" {
-			fn = method
+		if starRecvName(method) != "Agent" {
+			continue
+		}
+		switch method.Name.Name {
+		case "Close":
+			closeFn = method
+		case "releaseOwnedResources":
+			releaseFn = method
 		}
 	}
-	if fn == nil {
+	if closeFn == nil {
 		t.Fatal("Agent.Close was removed")
 	}
-	// Phase 2: Agent.Close delegates to ResourceOwner. The two ownership
-	// branches moved to releaseOwnedResources. Close itself must not grow a
-	// new direct resource list.
+	// Phase 2: Agent.Close delegates to ResourceOwner and releaseOwnedResources
+	// delegates to RuntimeResources release hooks. Neither may branch on
+	// injectedInputs or closeResources.
 	selectors := map[string]bool{}
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
+	ast.Inspect(closeFn.Body, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectorExpr)
 		if ok {
 			selectors[sel.Sel.Name] = true
@@ -226,6 +232,11 @@ func TestPhase1CloseOwnershipBranchesDoNotGrow(t *testing.T) {
 	}
 	if selectors["injectedInputs"] || selectors["closeResources"] {
 		t.Fatal("Agent.Close still branches on injectedInputs or closeResources")
+	}
+	if releaseFn != nil {
+		for _, selName := range closeBranchSelectors(releaseFn) {
+			t.Fatalf("Agent.releaseOwnedResources still branches on %s", selName)
+		}
 	}
 }
 
@@ -543,8 +554,7 @@ var phase1PathSelectorCeilings = map[string]int{
 // the struct must leave this slice in the same commit. A new field fails the
 // test until it is added here and the ceiling is reviewed.
 var phase1FieldSnapshot = []string{
-	"injectedInputs",
-	"closeResources",
+	"resources",
 	"lifecycle",
 	"closeError",
 	"foregroundActive",

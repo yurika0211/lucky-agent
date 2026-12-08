@@ -64,7 +64,11 @@ func (a *Agent) beginSessionCall(ctx context.Context, sess *session.Session) (co
 	}
 	ctx = admitted
 	if sess == nil {
-		return ctx, admitDone, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			admitDone()
+			return nil, nil, err
+		}
+		return ctx, admitDone, nil
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	call := &sessionCall{id: sess.ID, cancel: cancel}

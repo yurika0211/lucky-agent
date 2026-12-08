@@ -30,7 +30,7 @@ func TestPhase1ResourceOwnershipTransferAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if instance.closeResources == nil || !instance.injectedInputs || instance.lifecycle == nil {
+	if instance.resources == nil || len(instance.resources.releaseHooks) == 0 || instance.lifecycle == nil {
 		t.Fatal("NewWithInputs did not transfer the closer to ResourceOwner")
 	}
 	if err := instance.Close(); err != nil {

@@ -239,6 +239,34 @@ func TestPhase2NilSessionStillAdmits(t *testing.T) {
 	}
 }
 
+func TestPhase2NilSessionCancelledCtxDoesNotLeakInflight(t *testing.T) {
+	a, _, _ := phase1Agent(t)
+	a.ensureLifecycle()
+	a.lifecycle.closeTimeout.Store(int64(200 * time.Millisecond))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	gotCtx, finish, err := a.beginSessionCall(ctx, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("beginSessionCall err = %v, want context.Canceled", err)
+	}
+	if gotCtx != nil || finish != nil {
+		t.Fatalf("expected nil ctx and finish on error, got ctx=%v finish=%v", gotCtx, finish != nil)
+	}
+
+	a.lifecycle.mu.Lock()
+	inflightCount := len(a.lifecycle.inflight)
+	a.lifecycle.mu.Unlock()
+	if inflightCount != 0 {
+		t.Fatalf("inflight leaked = %d, want 0", inflightCount)
+	}
+
+	if err := a.Close(); err != nil {
+		t.Fatalf("Close after cancelled nil-session call = %v", err)
+	}
+}
+
 func TestPhase2SessionSaveFailureBlocksRelease(t *testing.T) {
 	a, sess, probe, _, dir := phase1AgentWithTool(t, "phase1_probe", tool.PermAuto)
 	probe.reply = &provider.Response{Content: "phase1-answer", FinishReason: "stop"}
@@ -255,9 +283,9 @@ func TestPhase2SessionSaveFailureBlocksRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	owned := &phase1ResourceDouble{}
+	a.resources = &RuntimeResources{}
+	a.resources.AddReleaseHook(owned.Close)
 	a.ensureLifecycle()
-	a.injectedInputs = true
-	a.closeResources = owned.Close
 	a.lifecycle.persist = func(ctx context.Context) error {
 		return flushCloseState(ctx, a.sessions, a.cfg.HomeDir())
 	}
@@ -291,9 +319,9 @@ func TestPhase2ForegroundPersistFailureBlocksRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	owned := &phase1ResourceDouble{}
+	a.resources = &RuntimeResources{}
+	a.resources.AddReleaseHook(owned.Close)
 	a.ensureLifecycle()
-	a.injectedInputs = true
-	a.closeResources = owned.Close
 	a.lifecycle.persist = func(ctx context.Context) error {
 		return flushCloseState(ctx, nil, a.cfg.HomeDir())
 	}
