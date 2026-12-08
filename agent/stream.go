@@ -646,7 +646,18 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 
 		sanitizeLoopConfig(&loopCfg)
 		loopCfg.inheritProfile = a.lastRequestProfile(loopCfg.SessionID)
-		profile := a.classifyRequestProfileWithModel(ctx, routingText, loopCfg, turnProvider)
+		// When the classifier waits on the model, show round 1 right away and
+		// run the profile-independent context lookups during the wait.
+		var prefetch *contextPrefetch
+		roundOneSent := false
+		if a.intentRoutingCallsModel(routingText, loopCfg, turnProvider) {
+			sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventThinking, Content: "Thinking... (round 1)"})
+			roundOneSent = true
+			prefetch = a.startContextPrefetch(ctx, sess, input)
+			defer prefetch.stop()
+		}
+		profile := a.classifyRequestProfileWithModel(ctx, intentRoutingInput{Text: routingText, Session: sess, Attachments: input.Attachments}, loopCfg, turnProvider)
+		prefetch.settle(ctx)
 		applyRequestProfileDecision(&loopCfg, profile)
 		a.rememberRequestProfile(loopCfg.SessionID, profile.Profile)
 		turnProvider = a.providerSnapshotForProfileSource(turnProvider, profile.Profile, profile.Source)
@@ -702,7 +713,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		buildOpts := contextBuildOptionsForProfileSource(loopCfg.Profile, loopCfg.ProfileSource)
 		buildOpts.DisabledTools = append([]string(nil), loopCfg.DisabledTools...)
 		a.maybeAutoCompactSessionWithProvider(ctx, sess, routingText, loopCfg.Ephemeral, turnProvider, compactProgressEmitter(loopCfg))
-		messages := a.buildContextMessagesForInputWithProvider(ctx, sess, input, buildOpts, turnProvider)
+		messages := a.buildContextMessagesWithPrefetch(ctx, sess, input, buildOpts, turnProvider, prefetch)
 		messages = appendRequestProfileClosingMessage(messages, loopCfg)
 		if err := sess.AddProviderMessageWithError(input.Message); err != nil {
 			streamStop = sessionError(err)
@@ -734,8 +745,10 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			"tool_choice", fmt.Sprint(callOpts.ToolChoice),
 		)
 
-		// 🧠 思考阶段（第一轮）
-		events <- ChatEvent{Type: ChatEventThinking, Content: "Thinking... (round 1)"}
+		// 🧠 思考阶段（第一轮）。classifier 调用 model 时已经提前发过。
+		if !roundOneSent {
+			events <- ChatEvent{Type: ChatEventThinking, Content: "Thinking... (round 1)"}
+		}
 
 		mode := a.getStreamMode()
 		if mode == StreamModeNative {
@@ -1475,10 +1488,12 @@ func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *sess
 	if !streamRecordsChatAtEntry(turnInput.Scope.Platform) && a.metrics != nil {
 		a.metrics.RecordChatRequest()
 	}
-	if sess != nil {
-		a.setMeasuredSession(sess.ID)
+	// Cancellation and timeout still persist a partial answer, but they are not
+	// a finished provider round. Refreshing the timestamp here made a cancelled
+	// request look like a warm cache.
+	if state == nil || state.stopErr == nil || *state.stopErr == nil || !isStreamInterruption(*state.stopErr) {
+		a.recordUsageAndTTFT(sessionIDOf(sess), usage, ttftMS)
 	}
-	a.recordUsageAndTTFT(usage, ttftMS)
 	events <- ChatEvent{Type: ChatEventDone, Content: response, Usage: assistantUsage(usage), CreatedAt: &createdAt}
 }
 

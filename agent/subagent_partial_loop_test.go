@@ -27,7 +27,7 @@ func (p *subagentLimitProvider) Chat(ctx context.Context, messages []provider.Me
 }
 func (p *subagentLimitProvider) ChatWithOptions(_ context.Context, messages []provider.Message, opts provider.CallOptions) (*provider.Response, error) {
 	if len(messages) > 0 && messages[0].Role == "system" && strings.Contains(messages[0].Content, "Classify the user's request") {
-		return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+		return &provider.Response{Content: `{"profile":"tool_task","confidence":0.9}`}, nil
 	}
 	if strings.Contains(fmt.Sprint(messages), "Review whether") {
 		return &provider.Response{Content: verifiedAssessment}, nil
