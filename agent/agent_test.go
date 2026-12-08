@@ -4093,6 +4093,128 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 	}
 }
 
+func TestCronAgentModeDoesNotPolluteSessionsDirOnDiskOrRestart(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg, err := config.NewManagerWithDir(tmpDir)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir() error = %v", err)
+	}
+	if err := cfg.Set("provider", "openai"); err != nil {
+		t.Fatalf("set provider: %v", err)
+	}
+	if err := cfg.Set("api_key", "sk-test"); err != nil {
+		t.Fatalf("set api_key: %v", err)
+	}
+	if err := cfg.Set("model", "gpt-3.5-turbo"); err != nil {
+		t.Fatalf("set model: %v", err)
+	}
+
+	assertNoCronExecEntries := func(stage, dir string) {
+		t.Helper()
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			t.Fatalf("%s: ReadDir(%s) error = %v", stage, dir, readErr)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "cron-exec-") {
+				t.Fatalf("%s: found unexpected cron-exec entry %q in sessions dir %s", stage, entry.Name(), dir)
+			}
+		}
+	}
+
+	var sessionsDir string
+	prov := &recordingCronProvider{
+		replyFor: func(call int, _ []provider.Message) string {
+			if sessionsDir != "" {
+				assertNoCronExecEntries(fmt.Sprintf("during-call-%d", call+1), sessionsDir)
+			}
+			return fmt.Sprintf("cron-reply-%d", call+1)
+		},
+	}
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer a.Close()
+	a.provider = prov
+	sessionsDir = a.Sessions().Dir()
+
+	// Seed an existing user session with persisted history.
+	userSess := a.Sessions().NewWithTitle("existing user chat")
+	if err := userSess.AddProviderMessageWithError(provider.Message{Role: "user", Content: "hello history"}); err != nil {
+		t.Fatalf("AddProviderMessageWithError(user) error = %v", err)
+	}
+	if err := userSess.AddProviderMessageWithError(provider.Message{Role: "assistant", Content: "hi there"}); err != nil {
+		t.Fatalf("AddProviderMessageWithError(assistant) error = %v", err)
+	}
+	if err := userSess.Save(); err != nil {
+		t.Fatalf("Save() user session error = %v", err)
+	}
+
+	const command = "cron-command-first-unique"
+	const jobID = "agent-job-disk-isolation"
+	if _, err := a.Tools().Call("cron", map[string]any{
+		"action":     "add",
+		"id":         jobID,
+		"schedule":   "每小时",
+		"mode":       "agent",
+		"command":    command,
+		"session_id": userSess.ID,
+	}); err != nil {
+		t.Fatalf("cron_add(%s) error = %v", jobID, err)
+	}
+	job, ok := a.CronEngine().GetJob(jobID)
+	if !ok {
+		t.Fatalf("expected %s to exist", jobID)
+	}
+
+	if err := job.Task(); err != nil {
+		t.Fatalf("first trigger error = %v", err)
+	}
+	if err := job.Task(); err != nil {
+		t.Fatalf("second trigger error = %v", err)
+	}
+
+	// Repeated triggers must not inherit previous run messages.
+	calls := prov.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(calls))
+	}
+	second := providerMessagesContent(calls[1])
+	if strings.Contains(second, "cron-reply-1") {
+		t.Fatalf("second trigger inherited first reply: %s", second)
+	}
+
+	// Sessions dir must have no cron-exec-* files or directories after execution.
+	assertNoCronExecEntries("after-execution", sessionsDir)
+
+	// Ephemeral=true must also skip final_answers persistence.
+	finalAnswersDir := filepath.Join(cfg.HomeDir(), "knowledge", "final_answers")
+	if _, statErr := os.Stat(finalAnswersDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected cron ephemeral run not to write final answer documents, stat err=%v", statErr)
+	}
+
+	// Restarting session.NewManager(sessionsDir) must not load any cron-exec-*
+	// session and must preserve existing user session history.
+	restarted, err := session.NewManager(sessionsDir)
+	if err != nil {
+		t.Fatalf("session.NewManager() restart error = %v", err)
+	}
+	for _, info := range restarted.ListInfo() {
+		if strings.HasPrefix(info.ID, "cron-exec-") {
+			t.Fatalf("restarted session manager loaded cron-exec session %q", info.ID)
+		}
+	}
+	loadedUserSess, ok := restarted.Get(userSess.ID)
+	if !ok {
+		t.Fatalf("restarted session manager missing user session %q", userSess.ID)
+	}
+	msgs := loadedUserSess.GetMessages()
+	if len(msgs) < 2 || msgs[0].Content != "hello history" || msgs[1].Content != "hi there" {
+		t.Fatalf("user session history corrupted after restart: %#v", msgs)
+	}
+}
+
 func TestRunLoopEphemeralSkipsFinalAnswerPersistence(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg, _ := config.NewManagerWithDir(tmpDir)
