@@ -433,6 +433,7 @@ type scriptedTurnProvider struct {
 	content string
 	err     error
 	block   bool
+	entered chan struct{}
 	calls   int
 }
 
@@ -444,9 +445,15 @@ func (p *scriptedTurnProvider) Chat(ctx context.Context, messages []provider.Mes
 	}
 	p.mu.Lock()
 	p.calls++
-	content, err, block := p.content, p.err, p.block
+	content, err, block, entered := p.content, p.err, p.block, p.entered
+	if block && entered != nil {
+		p.entered = nil
+	}
 	p.mu.Unlock()
 	if block {
+		if entered != nil {
+			close(entered)
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -524,9 +531,11 @@ func TestMeasurementRecordsCompletionTimeNotTokens(t *testing.T) {
 		t.Fatalf("model error refreshed measurement: before=%s after=%s", got, afterErr)
 	}
 
+	entered := make(chan struct{})
 	prov.mu.Lock()
 	prov.err = nil
 	prov.block = true
+	prov.entered = entered
 	prov.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -534,9 +543,11 @@ func TestMeasurementRecordsCompletionTimeNotTokens(t *testing.T) {
 		defer close(done)
 		_, _ = agent.ChatWithSession(ctx, sess.ID, "你好")
 	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for prov.calls < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("blocking chat call never reached provider")
 	}
 	cancel()
 	select {
@@ -672,5 +683,123 @@ func TestPrecomputeLifecycleGeneratesCachesConsumesAndCommits(t *testing.T) {
 	}
 	if !strings.Contains(messagesToTestText(afterMessages), "Current user goal:") {
 		t.Fatal("committed summary is not in the session the next request reads")
+	}
+}
+
+func precomputedJobOf(agent *Agent, sessionID string) *precomputedCompact {
+	if agent == nil || agent.precompute == nil {
+		return nil
+	}
+	agent.precompute.mu.Lock()
+	defer agent.precompute.mu.Unlock()
+	return agent.precompute.current[sessionID]
+}
+
+func mustSession(t *testing.T, dir, id string) *session.Session {
+	t.Helper()
+	sess := session.NewSession(id, dir)
+	if err := sess.AddProviderMessageWithError(provider.Message{Role: "user", Content: "stay"}); err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+func TestTurnFinishWithoutUsageMeasuresThatSession(t *testing.T) {
+	// Ceiling 128000 keeps the default lead of 60000, because half the ceiling
+	// is larger. Start requires estimated >= ceiling-lead, which is 68000.
+	// 1000 stays below that window. 68000 is inside it.
+	const ceiling = 128000
+	agent := &Agent{
+		provider:   &scriptedTurnProvider{content: validCompactSummaryText()},
+		contextEst: contextx.NewTokenEstimator(ceiling),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: ceiling, Strategy: contextx.TrimLowPriority}),
+	}
+	dir := t.TempDir()
+	sessA := mustSession(t, dir, "sess-a")
+	sessB := mustSession(t, dir, "sess-b")
+	defer func() {
+		agent.waitPrecompute(sessA.ID)
+		agent.waitPrecompute(sessB.ID)
+	}()
+	snap := providerSnapshot{provider: agent.provider, model: "grok"}
+	transcript := func(sess *session.Session) []provider.Message {
+		t.Helper()
+		raw, _, _, _ := session.MessagesAfterLastCompactBoundary(sess.GetMessages())
+		return raw
+	}
+
+	agent.recordUsageAndTTFT("", nil, 0)
+	agent.maybeOfferCompactPrecompute(context.Background(), sessA, "stay", false, snap)
+	if precomputedJobOf(agent, sessA.ID) != nil {
+		t.Fatal("a turn that never finished started precompute")
+	}
+
+	finish := func(sess *session.Session) {
+		events := make(chan ChatEvent, 4)
+		agent.finalizeStreamWithUsage(events, sess, UserTurnInput{}, "answer", "", nil)
+		<-events
+	}
+
+	finish(sessA)
+	finish(sessB)
+	agent.recordUsageAndTTFT("", nil, 0)
+	agent.recordUsageAndTTFT("", &provider.TokenUsage{}, 0)
+
+	belowText := strings.Repeat("x", 1000)
+	belowEstimate := estimateProviderMessages(agent.contextEst, append(append([]provider.Message{}, transcript(sessA)...), provider.Message{Role: "user", Content: belowText}))
+	if belowEstimate >= ceiling-60000 {
+		t.Fatalf("below-window text estimated %d, which is inside the lead", belowEstimate)
+	}
+	agent.maybeOfferCompactPrecompute(context.Background(), sessA, belowText, false, snap)
+	if precomputedJobOf(agent, sessA.ID) != nil {
+		t.Fatal("a measured session below the lead window started precompute")
+	}
+
+	insideText := strings.Repeat("x", 68000*4)
+	insideEstimate := estimateProviderMessages(agent.contextEst, append(append([]provider.Message{}, transcript(sessA)...), provider.Message{Role: "user", Content: insideText}))
+	if insideEstimate < ceiling-60000 {
+		t.Fatalf("inside-window text estimated %d, which is below the lead", insideEstimate)
+	}
+	agent.maybeOfferCompactPrecompute(context.Background(), sessA, insideText, false, snap)
+	agent.maybeOfferCompactPrecompute(context.Background(), sessB, insideText, false, snap)
+	jobA := precomputedJobOf(agent, sessA.ID)
+	jobB := precomputedJobOf(agent, sessB.ID)
+	if jobA == nil || jobB == nil {
+		t.Fatal("finishing two sessions without usage did not measure both")
+	}
+	if jobA.anchor != compactAnchor(transcript(sessA)) || jobB.anchor != compactAnchor(transcript(sessB)) {
+		t.Fatal("precompute did not keep the session transcript anchor")
+	}
+	sessC := mustSession(t, dir, "sess-c")
+	agent.maybeOfferCompactPrecompute(context.Background(), sessC, insideText, false, snap)
+	if precomputedJobOf(agent, sessC.ID) != nil {
+		t.Fatal("a session that did not finish was measured by the other session")
+	}
+}
+
+func TestLoopRuntimeRecordsMeasurementWithoutUsage(t *testing.T) {
+	agent := &Agent{
+		provider:   &scriptedTurnProvider{content: validCompactSummaryText()},
+		contextEst: contextx.NewTokenEstimator(4096),
+	}
+	runtime := newAgentLoopRuntime(agent)
+	messages := []provider.Message{{Role: "user", Content: "stay"}}
+	snap := providerSnapshot{provider: agent.provider, model: "grok"}
+
+	recordRuntimeUsage(runtime, "loop-session", nil, 0, false)
+	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", "grok", 100, 100, messages, snap)
+	if precomputedJobOf(agent, "loop-session") != nil {
+		t.Fatal("incomplete loop runtime usage recorded a measurement")
+	}
+
+	recordRuntimeUsage(runtime, "loop-session", nil, 0, true)
+	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", "grok", 100, 100, messages, snap)
+	defer agent.waitPrecompute("loop-session")
+	if precomputedJobOf(agent, "loop-session") == nil {
+		t.Fatal("loop end with nil usage did not record this session")
+	}
+	agent.maybeStartCompactPrecompute(context.Background(), "other", "anchor", "grok", 100, 100, messages, snap)
+	if precomputedJobOf(agent, "other") != nil {
+		t.Fatal("loop measurement was stored on another session")
 	}
 }
