@@ -2,9 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/session"
@@ -21,6 +25,14 @@ type cronTaskRuntime struct {
 	notify   func(map[string]string, cronNotificationPayload) error
 }
 
+func cronExecutionSessionID(jobID string) string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("cron-exec-%s-%d", jobID, time.Now().UnixNano())
+	}
+	return "cron-exec-" + hex.EncodeToString(buf[:])
+}
+
 func (r cronTaskRuntime) buildTask(id string, mode cronTaskMode, command string, metadata map[string]string) func() error {
 	return func() error {
 		fmt.Printf("\n⏰ [cron:%s] %s\n", id, command)
@@ -34,20 +46,26 @@ func (r cronTaskRuntime) buildTask(id string, mode cronTaskMode, command string,
 			}
 			runCfg.AutoApprove = true
 			runCfg.Foreground = false
+			runCfg.Ephemeral = true
 			runCfg.DisabledTools = append(runCfg.DisabledTools, cronAgentDisabledTools...)
 
+			// session_id names the chat this job belongs to and where a notification
+			// may be delivered. Each agent trigger runs in a fresh ephemeral
+			// session backed by a temporary directory so the previous command,
+			// tool results, and reply stay out of the next model request, out
+			// of that chat, and off r.sessions.Dir().
 			sessionID := strings.TrimSpace(metadata["session_id"])
 			var sess *session.Session
-			if sessionID != "" {
-				if existing, ok := r.sessions.Get(sessionID); ok {
-					sess = existing
-				} else {
-					sess = session.NewSession(sessionID, r.sessions.Dir())
+			if sessionID != "" && r.sessions != nil {
+				// A private id keeps the transcript out of the user's session
+				// list, and a private temp dir prevents Save() from writing
+				// cron-exec-* files into r.sessions.Dir(). The loop still needs
+				// a real session so tool history survives inside this one trigger.
+				if tmpDir, err := os.MkdirTemp("", "lucky-agent-cron-*"); err == nil {
+					defer os.RemoveAll(tmpDir)
+					sess = session.NewSession(cronExecutionSessionID(id), tmpDir)
 					sess.Title = "cron-" + id
-					r.sessions.Upsert(sess)
 				}
-			} else {
-				runCfg.Ephemeral = true
 			}
 			result, err := r.loop.Run(context.Background(), sess, TextUserTurnInput(command), runCfg)
 			if err != nil {
