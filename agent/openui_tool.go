@@ -13,6 +13,40 @@ const presentUIToolName = "present_ui"
 
 const openUIMetadataKey = "openui_delta"
 
+const (
+	presentUISkillDescription    = "Show a catalog OpenUI tree in free chat. The argument is tree. For node rules, skill_read the openui skill first."
+	presentUIFallbackDescription = "Show a catalog OpenUI tree in free chat. Pass tree as {tree_id, state (complete|waiting_input), nodes:[{id,type,props}]}. Allowed node types and required props: Table(columns,rows), Chart(kind: bar|line|area|pie|scatter, series), List(items), Actions(items; use state=waiting_input), Image(src), Svg(markup), Citation(source), Map(points), Markdown(text). Unknown types are dropped; follow the tool result on whether to also keep Markdown."
+)
+
+func (a *Agent) hasOpenUISkill() bool {
+	if a == nil {
+		return false
+	}
+	reg := a.SkillRegistry()
+	for _, s := range a.snapshotSkills() {
+		if s == nil || !strings.EqualFold(strings.TrimSpace(s.Name), "openui") {
+			continue
+		}
+		if !s.Available {
+			continue
+		}
+		if reg != nil {
+			if meta, ok := reg.Get(s.Name); ok && meta.State != tool.SkillEnabled {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (a *Agent) presentUIDescription() string {
+	if a.hasOpenUISkill() {
+		return presentUISkillDescription
+	}
+	return presentUIFallbackDescription
+}
+
 func (a *Agent) registerPresentUITool() {
 	if a == nil || a.tools == nil {
 		return
@@ -23,7 +57,7 @@ func (a *Agent) registerPresentUITool() {
 		Enabled:      true,
 		Permission:   tool.PermAuto,
 		ParallelSafe: true,
-		Description:  "Show a catalog OpenUI tree in free chat. The argument is tree. For node rules, skill_read the openui skill first.",
+		Description:  a.presentUIDescription(),
 		Parameters: map[string]tool.Param{
 			"tree": {
 				Type:        "object",

@@ -1532,6 +1532,10 @@ func (a *Agent) LoadSkills(skillsDir string) (int, error) {
 	a.skillsDir = skillsDir
 	a.skillMu.Unlock()
 
+	if _, ok := a.tools.Get(presentUIToolName); ok {
+		a.registerPresentUITool()
+	}
+
 	return len(skills), nil
 }
 

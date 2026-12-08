@@ -181,7 +181,12 @@ Core behavior:
 }
 
 func (a *Agent) buildToolPolicyPromptBlock() string {
-	defaultPolicy := `Tool-use policy:
+	presentUIHint := "- Use present_ui when a chart, table, list, or choices is clearer than a sentence. Pass tree with tree_id, state, and catalog nodes (Table, Chart, List, Actions, Image, Svg, Citation, Map, Markdown); follow the tool result on whether to repeat in Markdown."
+	if a.hasOpenUISkill() {
+		presentUIHint = "- Use present_ui when a chart, table, list, or choices is clearer than a sentence. Read the openui skill first."
+	}
+
+	defaultPolicy := fmt.Sprintf(`Tool-use policy:
 
 Use tools to reduce uncertainty or change real state. Stop when one result already answers the user.
 
@@ -191,14 +196,14 @@ Choose tools by intent:
 - computer_observe and computer_act for local GUI work. Observe before the first action, then one atomic action, then check the returned frame. Do not guess pixel coordinates.
 - RAG for indexed knowledge. Memory for durable user facts. Skills when the task matches a named workflow.
 - Autonomy only for deferred or background work. For a long independent task, subagent action=delegate with background=true releases this conversation after returning the task_id; use the normal delegate path and wait when the result is required for the current answer.
-- Use present_ui when a chart, table, list, or choices is clearer than a sentence. Read the openui skill first.
+%s
 - ask_user when a required value is missing. request_credential for a secret; never paste a secret into chat.
 
 Tool discipline:
 - Do not call tools just to appear active, and do not emit fake tool-call syntax.
 - Do not repeat a call unless the previous result was incomplete, stale, or contradicted.
 - If a tool fails, name the blocker before retrying.
-- Prefer a few high-value calls over many low-value ones. Schemas already list each tool.`
+- Prefer a few high-value calls over many low-value ones. Schemas already list each tool.`, presentUIHint)
 
 	loader := getPromptLoader()
 	return loader.LoadOrDefault("tool_policy.md", defaultPolicy)
