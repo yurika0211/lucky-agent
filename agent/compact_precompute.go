@@ -151,6 +151,16 @@ func (a *Agent) compactPrecompute() *compactPrecomputeState {
 	return a.precompute
 }
 
+func (a *Agent) peekCompactPrecompute() *compactPrecomputeState {
+	if a == nil {
+		return nil
+	}
+	a.precomputeMu.RLock()
+	state := a.precompute
+	a.precomputeMu.RUnlock()
+	return state
+}
+
 func (a *Agent) noteMeasuredPrompt(sessionID string, at time.Time) {
 	if a == nil || sessionID == "" || at.IsZero() {
 		return
@@ -217,7 +227,10 @@ func (a *Agent) invalidatePrecomputedCompact(sessionID, reason string) {
 	if a == nil || sessionID == "" {
 		return
 	}
-	state := a.compactPrecompute()
+	state := a.peekCompactPrecompute()
+	if state == nil {
+		return
+	}
 	state.mu.Lock()
 	delete(state.current, sessionID)
 	state.generation[sessionID]++
@@ -251,16 +264,16 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 		return
 	}
 	measured, measuredOK := state.measuredAt[sessionID]
-	state.mu.Unlock()
 	if !measuredOK || measured.IsZero() {
+		state.mu.Unlock()
 		logger.Info("compact precompute skipped: no measurement", "session_id", sessionID, "reason", "no measurement")
 		return
 	}
 	if time.Since(measured) > settings.CacheLifetime-settings.CacheMargin {
+		state.mu.Unlock()
 		logger.Info("compact precompute skipped: cache expired", "session_id", sessionID, "reason", "measured prompt response is older than cache lifetime minus margin")
 		return
 	}
-	state.mu.Lock()
 	lead := settings.LeadTokens
 	cycle := ceiling
 	if cycle < 0 {
@@ -308,10 +321,10 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 // takePrecomputedCompact returns a ready summary only when the anchor, model,
 // and tail still match. A miss leaves the caller on the synchronous path.
 func (a *Agent) takePrecomputedCompact(sessionID, anchor, model string, tailTokens, tailLimit int) (summary, evidence, source string, ok bool) {
-	if a == nil || a.precompute == nil {
+	state := a.peekCompactPrecompute()
+	if state == nil {
 		return "", "", "", false
 	}
-	state := a.precompute
 	state.mu.Lock()
 	job := state.current[sessionID]
 	state.mu.Unlock()
