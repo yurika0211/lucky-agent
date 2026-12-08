@@ -22,6 +22,30 @@ const (
 )
 
 // RequestProfileDecision is recorded on LoopConfig for logging and tests.
+//
+// Source names where the decision came from, and the confidence means only
+// what that source says it means:
+//
+//	explicit_execution, explicit_foreground  the caller named the profile; 1
+//	empty_input                             nothing to classify; 1
+//	deterministic_code_intent               keyword rule; heuristic value
+//	deterministic_tool_intent               keyword rule; heuristic value
+//	negated_execution_chat                  negated work plus an explanation
+//	session_continue, session_unknown       inherited from the last turn
+//	explicit_chat, fallback_needs_tools     short-phrase or last resort
+//	model_intent                            the model rated itself, 0-1
+//	model_intent_no_confidence              the model did not rate; 0 = unknown
+//	model_fallback:<keyword source>         the model failed; keyword decided
+//
+// Confidence is a heuristic hint, not a calibrated probability. It exists for
+// logging, for comparing two sources, and for deciding to ask a stronger
+// classifier. No permission check, budget, context size, or tool gate may
+// branch on it, and it must never be used to shrink a budget: a low value can
+// only add information, never remove capability. Zero means unknown, never
+// certain.
+//
+// The literal values are not calibrated against data. Do not tighten or
+// compare them without measuring the routing outcome first.
 type RequestProfileDecision struct {
 	Profile    RequestProfile
 	Source     string
@@ -43,16 +67,35 @@ func classifyRequestProfile(input string, cfg LoopConfig) RequestProfileDecision
 	if classified.HasRule(intentclassify.RuleProfileCode) {
 		return RequestProfileDecision{Profile: RequestProfileCodeTask, Source: "deterministic_code_intent", Confidence: 0.85}
 	}
+	// Dropping a negated code term must not cancel code work that another
+	// clause still asks for: 「不要修改代码，但把 README 补一下」 writes the
+	// README, so it keeps code_task instead of sliding down to tool_task.
+	if classified.HasRule(intentclassify.RuleNegatedProfileTerm) && classified.Has(intentclassify.LabelEdit) {
+		return RequestProfileDecision{Profile: RequestProfileCodeTask, Source: "deterministic_code_intent", Confidence: 0.85}
+	}
 	if classified.HasRule(intentclassify.RuleProfileTool) {
 		return RequestProfileDecision{Profile: RequestProfileToolTask, Source: "deterministic_tool_intent", Confidence: 0.8}
 	}
 	if inherited, ok := continuationProfile(text, cfg); ok {
 		return RequestProfileDecision{Profile: inherited, Source: "session_continue", Confidence: 0.9}
 	}
+	// Two shapes of turn describe what not to do and then ask for an answer:
+	// a negated profile term (「不要运行任何命令，只解释一下」) and an explicit
+	// "no tools" request (「不用工具解释一下」). Both are chat. Without this the
+	// dropped signal fell through to fallback_needs_tools and bought a tool
+	// budget for an explanation. Bare LabelNegation is too broad: the explain
+	// vocabulary sets it too.
+	negatedExplanation := classified.HasRule(intentclassify.RuleNegatedProfileTerm) && classified.Has(intentclassify.LabelChat)
+	noToolsTurn := classified.Has(intentclassify.LabelNoTools) && !classified.StrongTool()
+	if negatedExplanation || noToolsTurn {
+		return RequestProfileDecision{Profile: RequestProfileChat, Source: "negated_execution_chat", Confidence: 0.8}
+	}
 	if classified.HasRule(intentclassify.RuleExplicitChat) {
 		return RequestProfileDecision{Profile: RequestProfileChat, Source: "explicit_chat", Confidence: 0.9}
 	}
-	if inherited, ok := inheritedUnknownProfile(cfg); ok {
+	// A 「继续」 after a final answer does not reuse the old profile through
+	// the unknown-text path either.
+	if inherited, ok := inheritedUnknownProfile(cfg); ok && !finishedContinuation(text, cfg) {
 		return RequestProfileDecision{Profile: inherited, Source: "session_unknown", Confidence: 0.7}
 	}
 	return RequestProfileDecision{Profile: RequestProfileToolTask, Source: "fallback_needs_tools", Confidence: 0.6}
@@ -127,8 +170,12 @@ func (a *Agent) requestProfileCount() int {
 	return n
 }
 
+// continuationProfile reuses the last non-chat profile for a short 「继续」.
+// The phrase alone is not enough: when the session tail shows the previous
+// turn already gave a final answer, nothing is inherited. Without session
+// messages (intentTaskUnknown) the result is the same as before.
 func continuationProfile(text string, cfg LoopConfig) (RequestProfile, bool) {
-	if !isContinuationPhrase(text) {
+	if !isContinuationPhrase(text) || cfg.inheritTaskState == intentTaskDone {
 		return "", false
 	}
 	last, ok := cfg.inheritProfile, cfg.inheritProfile != ""
@@ -139,6 +186,10 @@ func continuationProfile(text string, cfg LoopConfig) (RequestProfile, bool) {
 		return RequestProfileCodeTask, true
 	}
 	return last, true
+}
+
+func finishedContinuation(text string, cfg LoopConfig) bool {
+	return cfg.inheritTaskState == intentTaskDone && isContinuationPhrase(text)
 }
 
 // applyRequestProfile chooses conservative defaults only when the caller did

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/telemetry"
@@ -26,7 +27,39 @@ type executionMetrics struct {
 	prompt     atomic.Int64
 	completion atomic.Int64
 	ttft       *latencyHistogram
+	// Request-profile classifier: calls by result (model or fallback_*),
+	// estimated or reported tokens, and wall clock per model call.
+	intentRoutes  map[string]*atomic.Int64
+	intentTokens  atomic.Int64
+	intentLatency *latencyHistogram
+	// Context-build lookups: memory route and RAG search wall clock, the
+	// prefetch outcome per turn, and the lookup time the classifier hid.
+	contextRecall   *latencyHistogram
+	contextRAG      *latencyHistogram
+	prefetchResults map[string]*atomic.Int64
+	prefetchSaved   *latencyHistogram
 }
+
+// contextLookupBuckets start lower than defaultLatencyBuckets because a
+// local memory route or RAG search often finishes in a few milliseconds.
+var contextLookupBuckets = []time.Duration{
+	5 * time.Millisecond,
+	10 * time.Millisecond,
+	25 * time.Millisecond,
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+	2 * time.Second,
+	5 * time.Second,
+}
+
+// Context lookup kinds for recordContextLookup.
+const (
+	contextLookupMemory = "memory"
+	contextLookupRAG    = "rag"
+)
 
 func newExecutionMetrics() *executionMetrics {
 	return &executionMetrics{
@@ -35,6 +68,14 @@ func newExecutionMetrics() *executionMetrics {
 		cron:      map[string]*atomic.Int64{},
 		autonomy:  map[string]*atomic.Int64{},
 		ttft:      newLatencyHistogram(defaultLatencyBuckets),
+
+		intentRoutes:  map[string]*atomic.Int64{},
+		intentLatency: newLatencyHistogram(defaultLatencyBuckets),
+
+		contextRecall:   newLatencyHistogram(contextLookupBuckets),
+		contextRAG:      newLatencyHistogram(contextLookupBuckets),
+		prefetchResults: map[string]*atomic.Int64{},
+		prefetchSaved:   newLatencyHistogram(contextLookupBuckets),
 	}
 }
 
@@ -42,13 +83,14 @@ func (a *Agent) executionMetrics() *executionMetrics {
 	if a == nil {
 		return nil
 	}
-	if a.executionMetricsStore == nil {
-		a.executionMetricsOnce.Do(func() {
-			if a.executionMetricsStore == nil {
-				a.executionMetricsStore = newExecutionMetrics()
-			}
-		})
-	}
+	// Every call goes through Once: an unsynchronized nil check races with
+	// the first write when two goroutines of one turn record metrics, such
+	// as the context prefetch and the classifier.
+	a.executionMetricsOnce.Do(func() {
+		if a.executionMetricsStore == nil {
+			a.executionMetricsStore = newExecutionMetrics()
+		}
+	})
 	return a.executionMetricsStore
 }
 
@@ -115,11 +157,14 @@ func recordRuntimeLoopStop(runtime any, reason string) {
 	}
 }
 
-func recordRuntimeUsage(runtime any, usage *provider.TokenUsage, ttftMS int64) {
+func recordRuntimeUsage(runtime any, sessionID string, usage *provider.TokenUsage, ttftMS int64, completed bool) {
+	if !completed {
+		return
+	}
 	if owner, ok := runtime.(interface {
-		recordUsageAndTTFT(*provider.TokenUsage, int64)
+		recordUsageAndTTFT(string, *provider.TokenUsage, int64)
 	}); ok {
-		owner.recordUsageAndTTFT(usage, ttftMS)
+		owner.recordUsageAndTTFT(sessionID, usage, ttftMS)
 	}
 }
 
@@ -172,13 +217,16 @@ func (a *Agent) startProviderSpan(ctx context.Context, name string) (context.Con
 	return telemetry.StartSpan(ctx, "provider.chat")
 }
 
-func (a *Agent) recordUsageAndTTFT(usage *provider.TokenUsage, ttftMS int64) {
+func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage, ttftMS int64) {
 	if a == nil {
 		return
 	}
-	if usage != nil && (usage.InputTokens > 0 || usage.TotalTokens > 0) {
-		a.recordMeasuredPromptUsage(a.activeCompactSessionID(), usage)
-	}
+	// A finished provider round is a measurement even when the provider reports
+	// no token counts. Cache warmth depends on when the last response completed,
+	// not on whether usage was reported, and grok's native stream omits usage.
+	// The session id is passed in rather than read from a shared field, so two
+	// sessions cannot overwrite each other's measurement.
+	a.recordMeasuredPromptUsage(sessionID, usage)
 	m := a.executionMetrics()
 	if usage != nil {
 		if usage.InputTokens > 0 {
@@ -190,6 +238,72 @@ func (a *Agent) recordUsageAndTTFT(usage *provider.TokenUsage, ttftMS int64) {
 	}
 	if ttftMS > 0 {
 		m.ttft.observe(time.Duration(ttftMS) * time.Millisecond)
+	}
+}
+
+// intentFallbackWarnStreak is how many consecutive keyword fallbacks a turn
+// stream tolerates before warning. Two in a row is noise; three means the
+// classifier is not answering, and every one of those turns silently lost the
+// model's judgment.
+const intentFallbackWarnStreak = 3
+
+// recordIntentRoute counts one request-profile model call. result is
+// "model", "model_no_confidence", "cache_hit", or a fallback_* reason.
+func (a *Agent) recordIntentRoute(result string, elapsed time.Duration, tokens int) {
+	if a == nil {
+		return
+	}
+	m := a.executionMetrics()
+	m.add(m.intentRoutes, result)
+	if tokens > 0 {
+		m.intentTokens.Add(int64(tokens))
+	}
+	m.intentLatency.observe(elapsed)
+	a.trackIntentFallback(result)
+}
+
+// trackIntentFallback turns a run of fallbacks into one warning instead of a
+// log line per turn, and keeps the rate visible through lh_intent_route_total:
+// rate(lh_intent_route_total{result=~"fallback_.*"}) over rate of all results.
+func (a *Agent) trackIntentFallback(result string) {
+	if !strings.HasPrefix(result, intentFallbackResultPrefix) {
+		a.intentFallbackStreak.Store(0)
+		return
+	}
+	streak := a.intentFallbackStreak.Add(1)
+	if streak == intentFallbackWarnStreak || streak%intentFallbackWarnStreak == 0 {
+		logger.Warn("request-profile classifier keeps falling back to keywords",
+			"result", result,
+			"consecutive", streak,
+			"timeout_ms", intentRouterTimeout.Milliseconds())
+	}
+}
+
+// recordContextLookup times one memory route or RAG search made for a
+// context build, whether it ran in the prefetch or in BuildInput.
+func (a *Agent) recordContextLookup(kind string, elapsed time.Duration) {
+	if a == nil {
+		return
+	}
+	m := a.executionMetrics()
+	switch kind {
+	case contextLookupMemory:
+		m.contextRecall.observe(elapsed)
+	case contextLookupRAG:
+		m.contextRAG.observe(elapsed)
+	}
+}
+
+// recordContextPrefetch counts one prefetch outcome. saved is observed only
+// for "used": the lookup time that ran while the classifier was waiting.
+func (a *Agent) recordContextPrefetch(result string, saved time.Duration) {
+	if a == nil {
+		return
+	}
+	m := a.executionMetrics()
+	m.add(m.prefetchResults, result)
+	if result == contextPrefetchUsed {
+		m.prefetchSaved.observe(saved)
 	}
 }
 
@@ -272,22 +386,42 @@ func (m *executionMetrics) exportPrometheus() string {
 		b.WriteString(`lh_provider_tokens_total{type="prompt"} ` + formatMetricInt(prompt) + "\n")
 		b.WriteString(`lh_provider_tokens_total{type="completion"} ` + formatMetricInt(completion) + "\n")
 	}
-	if m.ttft != nil && m.ttft.total.Load() > 0 {
-		b.WriteString("# HELP lh_chat_ttft_seconds Time to first token.\n")
-		b.WriteString("# TYPE lh_chat_ttft_seconds histogram\n")
-		var count int64
-		for i := range m.ttft.buckets {
-			le := "+Inf"
-			if bound := m.ttft.buckets[i].upperBound; bound > 0 {
-				le = strconv.FormatFloat(bound.Seconds(), 'f', -1, 64)
-			} else {
-				count = m.ttft.buckets[i].count.Load()
-			}
-			b.WriteString(`lh_chat_ttft_seconds_bucket{le="` + le + `"} ` + formatMetricInt(m.ttft.buckets[i].count.Load()) + "\n")
-		}
-		sum := time.Duration(m.ttft.sum.Load()).Seconds()
-		b.WriteString("lh_chat_ttft_seconds_sum " + strconv.FormatFloat(sum, 'f', 6, 64) + "\n")
-		b.WriteString(`lh_chat_ttft_seconds_count ` + formatMetricInt(count) + "\n")
+	writeLatencyHistogram(&b, "lh_chat_ttft_seconds", "Time to first token.", m.ttft)
+	writeLabeled("lh_intent_route_total Request-profile classifier calls by result.", "counter", "lh_intent_route_total", m.intentRoutes, "result")
+	if tokens := m.intentTokens.Load(); tokens > 0 {
+		b.WriteString("# HELP lh_intent_route_tokens_total Request-profile classifier tokens.\n")
+		b.WriteString("# TYPE lh_intent_route_tokens_total counter\n")
+		b.WriteString("lh_intent_route_tokens_total ")
+		b.WriteString(formatMetricInt(tokens))
+		b.WriteByte('\n')
 	}
+	writeLatencyHistogram(&b, "lh_intent_route_seconds", "Request-profile classifier latency.", m.intentLatency)
+	writeLatencyHistogram(&b, "lh_context_memory_recall_seconds", "Memory route latency during context build.", m.contextRecall)
+	writeLatencyHistogram(&b, "lh_context_rag_search_seconds", "RAG search latency during context build.", m.contextRAG)
+	writeLabeled("lh_context_prefetch_total Context lookup prefetch outcomes.", "counter", "lh_context_prefetch_total", m.prefetchResults, "result")
+	writeLatencyHistogram(&b, "lh_context_prefetch_saved_seconds", "Context lookup time that overlapped the request-profile classifier.", m.prefetchSaved)
 	return b.String()
+}
+
+// writeLatencyHistogram writes h in Prometheus text format. P50/P95 come
+// from histogram_quantile over the buckets. An empty histogram writes nothing.
+func writeLatencyHistogram(b *strings.Builder, metric, help string, h *latencyHistogram) {
+	if h == nil || h.total.Load() == 0 {
+		return
+	}
+	b.WriteString("# HELP " + metric + " " + help + "\n")
+	b.WriteString("# TYPE " + metric + " histogram\n")
+	var count int64
+	for i := range h.buckets {
+		le := "+Inf"
+		if bound := h.buckets[i].upperBound; bound > 0 {
+			le = strconv.FormatFloat(bound.Seconds(), 'f', -1, 64)
+		} else {
+			count = h.buckets[i].count.Load()
+		}
+		b.WriteString(metric + `_bucket{le="` + le + `"} ` + formatMetricInt(h.buckets[i].count.Load()) + "\n")
+	}
+	sum := time.Duration(h.sum.Load()).Seconds()
+	b.WriteString(metric + "_sum " + strconv.FormatFloat(sum, 'f', 6, 64) + "\n")
+	b.WriteString(metric + "_count " + formatMetricInt(count) + "\n")
 }

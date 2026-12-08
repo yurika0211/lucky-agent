@@ -7,6 +7,10 @@ import (
 	taskstore "github.com/yurika0211/luckyagent-tools/task"
 )
 
+// runningTaskNoticePrefix starts the notice below. The request-profile
+// classifier reads it to tell an unfinished turn from a final answer.
+const runningTaskNoticePrefix = "Pending multi-agent work remains:"
+
 func (a *Agent) appendRunningTaskNotice(response string) string {
 	if a == nil || a.taskStore == nil {
 		return response
@@ -19,7 +23,7 @@ func (a *Agent) appendRunningTaskNotice(response string) string {
 	for _, task := range tasks {
 		ids = append(ids, task.ID)
 	}
-	note := fmt.Sprintf("Pending multi-agent work remains: %s. Use subagent action=wait with these IDs to collect terminal results before finalizing, or action=status/list to inspect progress.", strings.Join(ids, ", "))
+	note := fmt.Sprintf(runningTaskNoticePrefix+" %s. Use subagent action=wait with these IDs to collect terminal results before finalizing, or action=status/list to inspect progress.", strings.Join(ids, ", "))
 	response = strings.TrimSpace(response)
 	if response == "" {
 		return note

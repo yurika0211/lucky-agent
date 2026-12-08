@@ -109,6 +109,9 @@ type contextPlanner struct {
 	budget       contextBudget
 	options      contextBuildOptions
 	turnProvider providerSnapshot
+	// prefetch holds lookups started before the request profile was known.
+	// Only the ordinary turn's main build sets it; nil means a serial build.
+	prefetch *contextPrefetch
 }
 
 /*
@@ -225,7 +228,10 @@ BuildInput 根据结构化用户输入、会话和预算生成最终上下文消
 func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, input UserTurnInput) []provider.Message {
 	input = input.Normalize()
 	routingText := input.RoutingText
-	if p.agent != nil && !p.options.ReadOnly {
+	// Join the prefetch before hygiene so no lookup runs alongside this build.
+	p.prefetch.join(ctx, routingText, input.Scope, p.options.ReadOnly)
+	defer p.prefetch.finish()
+	if p.agent != nil && !p.options.ReadOnly && !p.prefetch.ranHygiene() {
 		p.agent.runContextMemoryHygieneHook()
 	}
 	hasStructuredParts := len(input.Message.ContentParts) > 0
@@ -735,16 +741,6 @@ func (p *contextPlanner) buildToolCatalog(disabled []string) string {
 	return p.fitTextToBudget(content, utils.MaxInt(96, p.budget.System/4))
 }
 
-/*
-buildMemoryMessages 构造与当前查询相关的记忆上下文消息。
-
-The legacy wrapper keeps the old helper signature for in-package callers;
-normal context construction uses buildMemoryMessagesForSession below.
-*/
-func (p *contextPlanner) buildMemoryMessages(query string, scope TurnScope) []provider.Message {
-	return p.buildMemoryMessagesForSession(nil, query, scope)
-}
-
 func (p *contextPlanner) buildMemoryMessagesForSession(sess *session.Session, query string, scope TurnScope) []provider.Message {
 	var messages []provider.Message
 
@@ -804,13 +800,9 @@ func (p *contextPlanner) buildRelevantMemoryMessage(query string, scope TurnScop
 	if strings.TrimSpace(query) == "" {
 		return provider.Message{}
 	}
-	route := p.agent.ContextMemory().RouteWithOptions(query, memory.RouteOptions{
-		EntryFilter: func(entry memory.Entry) bool {
-			return memoryEntryVisibleInScope(entry, scope)
-		},
-	})
-	if owner, ok := p.agent.(*Agent); ok {
-		owner.recordMemoryRecall()
+	route, ok := p.prefetch.takeMemoryRoute(query, scope)
+	if !ok {
+		route = p.lookupMemoryRoute(query, scope)
 	}
 	results := route.Entries
 	if len(results) == 0 {
@@ -1154,13 +1146,6 @@ func (p *contextPlanner) buildMidtermSummaryMessage(query string) provider.Messa
 	return provider.Message{Role: "system", Content: p.fitTextToBudget(b.String(), utils.MaxInt(96, p.budget.Memory/3))}
 }
 
-/*
-buildShortTermSummaryMessage 构造短期会话摘要消息。
-*/
-func (p *contextPlanner) buildShortTermSummaryMessage() provider.Message {
-	return p.buildShortTermSummaryMessageForSession(nil)
-}
-
 func (p *contextPlanner) buildShortTermSummaryMessageForSession(sess *session.Session) provider.Message {
 	if p.agent == nil {
 		return provider.Message{}
@@ -1180,14 +1165,13 @@ func (p *contextPlanner) buildRAGMessage(ctx context.Context, sess *session.Sess
 	if p.agent == nil || p.agent.RAG() == nil || strings.TrimSpace(query) == "" {
 		return provider.Message{}
 	}
-	stats := p.agent.RAG().Stats()
-	if stats.DocumentCount == 0 {
+	if !p.ragHasDocuments() {
 		return provider.Message{}
 	}
 	retrievalQuery := p.rewriteRAGFollowUp(sess, query)
-	results, err := p.agent.RAG().Search(ctx, retrievalQuery)
-	if owner, ok := p.agent.(*Agent); ok {
-		owner.recordRAGSearch()
+	results, err, ok := p.prefetch.takeRAG(retrievalQuery)
+	if !ok {
+		results, err = p.lookupRAG(ctx, retrievalQuery)
 	}
 	if err != nil || len(results) == 0 {
 		return provider.Message{}
