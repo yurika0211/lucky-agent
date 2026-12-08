@@ -8,6 +8,7 @@ import (
 
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/session"
 )
 
 // The published runtime ContextConfig cannot carry these keys. They live in
@@ -125,8 +126,21 @@ type compactPrecomputeState struct {
 	cacheLifetime time.Duration
 }
 
+// compactPrecomputePublish is nil in production. Tests set it to pause between
+// observing a nil a.precompute and writing the new state, so a lost update is
+// deterministic. The hook runs only on the first publish, while precomputeMu
+// is held, and must not touch that lock.
+var compactPrecomputePublish func()
+
 func (a *Agent) compactPrecompute() *compactPrecomputeState {
+	// precomputeMu publishes the pointer. An unsynchronized nil check races
+	// with the first write when two goroutines record the first measurement.
+	a.precomputeMu.Lock()
+	defer a.precomputeMu.Unlock()
 	if a.precompute == nil {
+		if compactPrecomputePublish != nil {
+			compactPrecomputePublish()
+		}
 		a.precompute = &compactPrecomputeState{
 			current:    map[string]*precomputedCompact{},
 			failures:   map[string]int{},
@@ -136,6 +150,16 @@ func (a *Agent) compactPrecompute() *compactPrecomputeState {
 		}
 	}
 	return a.precompute
+}
+
+func (a *Agent) peekCompactPrecompute() *compactPrecomputeState {
+	if a == nil {
+		return nil
+	}
+	a.precomputeMu.RLock()
+	state := a.precompute
+	a.precomputeMu.RUnlock()
+	return state
 }
 
 func (a *Agent) noteMeasuredPrompt(sessionID string, at time.Time) {
@@ -148,16 +172,21 @@ func (a *Agent) noteMeasuredPrompt(sessionID string, at time.Time) {
 	state.mu.Unlock()
 }
 
-// recordMeasuredPromptUsage stores the time of a provider response that
-// reported prompt tokens. recordUsageAndTTFT is the only caller. A response
-// with no prompt tokens is not a measurement.
+// recordMeasuredPromptUsage stores the wall-clock time a provider round
+// completed for this session. recordUsageAndTTFT is the only caller. The loop
+// calls it only after a finished answer, and the stream skips it when the
+// round ended in cancellation or timeout.
+//
+// The stored value is a completion timestamp, not a token measurement and not
+// an estimate. usage is ignored on purpose: cache warmth is decided by when
+// the last response finished, and some providers stream without usage.
+// Requiring usage here made the precompute gate impossible to satisfy for
+// those providers. An empty sessionID is ignored.
 func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.TokenUsage) {
-	if a == nil || sessionID == "" || usage == nil {
+	if a == nil || sessionID == "" {
 		return
 	}
-	if usage.InputTokens <= 0 && usage.TotalTokens <= 0 {
-		return
-	}
+	_ = usage
 	a.noteMeasuredPrompt(sessionID, time.Now())
 	if ttl := a.modelCacheLifetime(); ttl > 0 {
 		state := a.compactPrecompute()
@@ -167,23 +196,13 @@ func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.Toke
 	}
 }
 
-func (a *Agent) activeCompactSessionID() string {
-	if a == nil {
+// sessionIDOf is the nil-safe session id used by every caller that records a
+// provider round. Measurement is keyed by this id, never by shared state.
+func sessionIDOf(sess *session.Session) string {
+	if sess == nil {
 		return ""
 	}
-	a.precomputeMu.RLock()
-	id := a.measuredSessionID
-	a.precomputeMu.RUnlock()
-	return id
-}
-
-func (a *Agent) setMeasuredSession(sessionID string) {
-	if a == nil {
-		return
-	}
-	a.precomputeMu.Lock()
-	a.measuredSessionID = sessionID
-	a.precomputeMu.Unlock()
+	return strings.TrimSpace(sess.ID)
 }
 
 func (a *Agent) modelCacheLifetime() time.Duration {
@@ -204,7 +223,10 @@ func (a *Agent) invalidatePrecomputedCompact(sessionID, reason string) {
 	if a == nil || sessionID == "" {
 		return
 	}
-	state := a.compactPrecompute()
+	state := a.peekCompactPrecompute()
+	if state == nil {
+		return
+	}
 	state.mu.Lock()
 	delete(state.current, sessionID)
 	state.generation[sessionID]++
@@ -238,16 +260,16 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 		return
 	}
 	measured, measuredOK := state.measuredAt[sessionID]
-	state.mu.Unlock()
 	if !measuredOK || measured.IsZero() {
+		state.mu.Unlock()
 		logger.Info("compact precompute skipped: no measurement", "session_id", sessionID, "reason", "no measurement")
 		return
 	}
 	if time.Since(measured) > settings.CacheLifetime-settings.CacheMargin {
+		state.mu.Unlock()
 		logger.Info("compact precompute skipped: cache expired", "session_id", sessionID, "reason", "measured prompt response is older than cache lifetime minus margin")
 		return
 	}
-	state.mu.Lock()
 	lead := settings.LeadTokens
 	cycle := ceiling
 	if cycle < 0 {
@@ -295,10 +317,10 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 // takePrecomputedCompact returns a ready summary only when the anchor, model,
 // and tail still match. A miss leaves the caller on the synchronous path.
 func (a *Agent) takePrecomputedCompact(sessionID, anchor, model string, tailTokens, tailLimit int) (summary, evidence, source string, ok bool) {
-	if a == nil || a.precompute == nil {
+	state := a.peekCompactPrecompute()
+	if state == nil {
 		return "", "", "", false
 	}
-	state := a.precompute
 	state.mu.Lock()
 	job := state.current[sessionID]
 	state.mu.Unlock()

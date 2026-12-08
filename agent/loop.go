@@ -654,11 +654,10 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 			attribute.Int64("agent.duration_ms", time.Since(startAt).Milliseconds()),
 		)
 		logger.Info("agent loop finished", fields...)
-		if result != nil {
-			if marker, ok := l.runtime.(interface{ setMeasuredSession(string) }); ok {
-				marker.setMeasuredSession(sessionID)
-			}
-			recordRuntimeUsage(l.runtime, result.Usage, result.LastTTFT)
+		// A provider error or a cancelled context returns before this line.
+		// Only a finished answer refreshes the compact measurement.
+		if result != nil && err == nil && (ctx == nil || ctx.Err() == nil) {
+			recordRuntimeUsage(l.runtime, sessionID, result.Usage, result.LastTTFT, true)
 		}
 	}()
 
