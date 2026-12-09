@@ -64,12 +64,12 @@ func TestCapabilityBasedInvestigateDisablesMutatingTools(t *testing.T) {
 		ParallelSafe: false, Enabled: true,
 	})
 	reg.Register(&tool.Tool{
-		Name: "custom_nonparallel_builtin", Permission: tool.PermAuto, Category: tool.CatBuiltin,
-		ParallelSafe: false, Enabled: true,
+		Name: "custom_external_tool", Permission: tool.PermAuto, Category: tool.CatMCP,
+		ParallelSafe: true, Enabled: true,
 	})
 	reg.Register(&tool.Tool{
 		Name: "file_read", Permission: tool.PermAuto, Category: tool.CatBuiltin,
-		ParallelSafe: true, Enabled: true,
+		ParallelSafe: false, Enabled: true,
 	})
 	a := &Agent{tools: reg}
 	cfg := LoopConfig{}
@@ -79,10 +79,10 @@ func TestCapabilityBasedInvestigateDisablesMutatingTools(t *testing.T) {
 	if !strings.Contains(disabled, "custom_mutator_xyz") {
 		t.Fatalf("expected PermApprove tool disabled by capability, got %v", cfg.DisabledTools)
 	}
-	if !strings.Contains(disabled, "custom_nonparallel_builtin") {
-		t.Fatalf("expected non-ParallelSafe tool disabled by capability, got %v", cfg.DisabledTools)
+	if !strings.Contains(disabled, "custom_external_tool") {
+		t.Fatalf("expected non-builtin tool disabled by capability, got %v", cfg.DisabledTools)
 	}
 	if strings.Contains(disabled, "file_read") {
-		t.Fatalf("expected PermAuto+ParallelSafe builtin file_read allowed, got %v", cfg.DisabledTools)
+		t.Fatalf("expected PermAuto builtin file_read allowed, got %v", cfg.DisabledTools)
 	}
 }

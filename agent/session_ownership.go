@@ -627,14 +627,14 @@ func applyProactiveInvestigateReadOnly(owner *Agent, userInput string, metadata 
 	if owner != nil {
 		if owner.tools != nil {
 			// Enforce capability/permission-based read-only filtering: only
-			// auto-approved, parallel-safe, builtin tools in the minimal
-			// read-only set are permitted; all others are disabled.
+			// auto-approved builtin tools in the minimal read-only set are
+			// permitted; all others are disabled. (Note: file_read and
+			// file_list declare PermAuto+CatBuiltin without ParallelSafe.)
 			for _, item := range owner.tools.ListEnabled() {
 				if item == nil {
 					continue
 				}
 				capableReadOnly := item.Permission == tool.PermAuto &&
-					item.ParallelSafe &&
 					(item.Category == "" || item.Category == tool.CatBuiltin)
 				if !capableReadOnly || !proactiveInvestigateReadOnlyWhitelist[item.Name] {
 					disabled = append(disabled, item.Name)
