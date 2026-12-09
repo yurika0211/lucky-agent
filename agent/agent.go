@@ -45,9 +45,8 @@ import (
 
 // Agent 是 LuckyAgent 的核心 Agent
 type Agent struct {
-	injectedInputs     bool
-	closeResources     func() error
-	closeOnce          sync.Once
+	resources          *RuntimeResources
+	lifecycle          *ResourceOwner
 	closeError         error
 	foregroundActive   sync.Map // session ID -> active caller; removed when the request ends
 	sessionCalls       sync.Map // *sessionCall -> active model/tool request
@@ -1892,88 +1891,135 @@ func (a *Agent) CollabManager() *collab.DelegateManager {
 	return a.collabMgr
 }
 
-// Close 释放资源，保存持久化数据
+// Close delegates to ResourceOwner. Admission stops before cancellation,
+// and owned resources are released only after managed turns leave.
 func (a *Agent) Close() error {
 	if a == nil {
 		return nil
 	}
+	a.ensureLifecycle()
+	return a.lifecycle.Close()
+}
+
+func (a *Agent) ensureLifecycle() {
+	a.loopMu.Lock()
+	defer a.loopMu.Unlock()
+	if a.lifecycle != nil {
+		return
+	}
+	if a.resources == nil {
+		a.resources = &RuntimeResources{}
+		a.registerLegacyReleaseHooks(a.resources)
+	}
+	a.lifecycle = newResourceOwner(a.releaseOwnedResources)
+}
+
+func (a *Agent) registerLegacyReleaseHooks(r *RuntimeResources) {
+	if r == nil {
+		return
+	}
+	r.AddReleaseHook(func() error {
+		if a.toolServices == nil {
+			return nil
+		}
+		if err := a.toolServices.Close(); err != nil {
+			return fmt.Errorf("close tool services: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.autonomy == nil || !a.autonomy.Status().Started {
+			return nil
+		}
+		if err := a.autonomy.Stop(); err != nil {
+			return fmt.Errorf("stop autonomy: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.cronEngine != nil {
+			a.cronEngine.Stop()
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.proactiveRuntime == nil {
+			return nil
+		}
+		if err := a.proactiveRuntime.Stop(); err != nil {
+			return fmt.Errorf("stop proactive runtime: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.memory == nil {
+			return nil
+		}
+		if err := a.memory.Close(); err != nil {
+			return fmt.Errorf("close memory: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.proactiveStore == nil {
+			return nil
+		}
+		if err := a.proactiveStore.Close(); err != nil {
+			return fmt.Errorf("close proactive store: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.computerMgr == nil {
+			return nil
+		}
+		if err := a.computerMgr.Close(); err != nil {
+			return fmt.Errorf("close computer manager: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.mcpClient == nil {
+			return nil
+		}
+		if err := a.mcpClient.Close(); err != nil {
+			return fmt.Errorf("close MCP manager: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.ragManager != nil && a.ragManager.IsSQLite() {
+			if err := a.ragManager.CloseStore(); err != nil {
+				return fmt.Errorf("close sqlite store: %w", err)
+			}
+			return nil
+		}
+		if a.ragPersist != nil && a.ragManager != nil {
+			if err := a.ragPersist.Save(a.ragManager); err != nil {
+				return fmt.Errorf("save RAG index: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// releaseOwnedResources runs common runtime shutdown followed by the release
+// hooks registered at construction time.
+func (a *Agent) releaseOwnedResources() error {
 	a.stopBackgroundTerminalWatchers()
-	a.recaps.close()
-	if a.injectedInputs {
-		a.closeOnce.Do(func() {
-			a.stopAutonomyResultReporter()
-			if a.heartbeatSvc != nil {
-				a.closeError = a.heartbeatSvc.Stop()
-			}
-			if a.closeResources != nil {
-				if err := a.closeResources(); err != nil && a.closeError == nil {
-					a.closeError = err
-				}
-			}
-		})
-		return a.closeError
+	if a.recaps != nil {
+		a.recaps.close()
 	}
-
+	a.stopAutonomyResultReporter()
 	var firstErr error
-
-	if a.toolServices != nil {
-		if err := a.toolServices.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close tool services: %w", err)
-		}
-	}
-
-	if a.autonomy != nil && a.autonomy.Status().Started {
-		a.stopAutonomyResultReporter()
-		if err := a.autonomy.Stop(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("stop autonomy: %w", err)
-		}
-	}
-	if a.cronEngine != nil {
-		a.cronEngine.Stop()
-	}
 	if a.heartbeatSvc != nil {
-		if err := a.heartbeatSvc.Stop(); err != nil && firstErr == nil {
+		if err := a.heartbeatSvc.Stop(); err != nil {
 			firstErr = fmt.Errorf("stop heartbeat: %w", err)
 		}
 	}
-	if a.proactiveRuntime != nil {
-		if err := a.proactiveRuntime.Stop(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("stop proactive runtime: %w", err)
-		}
+	if err := a.resources.Release(); err != nil && firstErr == nil {
+		firstErr = err
 	}
-	if a.memory != nil {
-		if err := a.memory.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close memory: %w", err)
-		}
-	}
-	if a.proactiveStore != nil {
-		if err := a.proactiveStore.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close proactive store: %w", err)
-		}
-	}
-	if a.computerMgr != nil {
-		if err := a.computerMgr.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close computer manager: %w", err)
-		}
-	}
-	if a.mcpClient != nil {
-		if err := a.mcpClient.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close MCP manager: %w", err)
-		}
-	}
-
-	// SQLite 后端自动持久化，只需关闭连接
-	if a.ragManager != nil && a.ragManager.IsSQLite() {
-		if err := a.ragManager.CloseStore(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close sqlite store: %w", err)
-		}
-	} else if a.ragPersist != nil && a.ragManager != nil {
-		// 内存后端：关闭时保存到 JSON
-		if err := a.ragPersist.Save(a.ragManager); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("save RAG index: %w", err)
-		}
-	}
-
 	return firstErr
 }
 

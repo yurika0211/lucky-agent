@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/yurika0211/luckyagent-runtime/bootstrap"
 	"github.com/yurika0211/luckyagent-runtime/config"
@@ -118,70 +122,110 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 	if cacheSize <= 0 {
 		cacheSize = 64
 	}
-	a := &Agent{
-		cfg:                  in.Config,
-		injectedInputs:       true,
-		mcpClient:            in.MCP,
-		soul:                 in.Soul,
-		tmplMgr:              in.Templates,
-		provider:             in.Provider,
-		registry:             in.ProviderRegistry,
-		catalog:              in.ModelCatalog,
-		tokenStore:           in.TokenStore,
-		memory:               in.Memory.Store,
-		shortTerms:           in.Memory.ShortTerm,
-		midTerm:              in.Memory.Summaries,
-		sessions:             in.Sessions,
-		tools:                in.Tools,
-		toolServices:         in.ToolServices,
-		gateway:              in.ToolGateway,
-		hitl:                 newHITLGate(),
-		hooks:                hook.NewRunner(buildHookRuntimeConfig(c)),
-		msgGateway:           in.Gateway,
-		delegate:             in.Delegate,
-		contextWin:           in.ContextWindow,
-		contextEst:           in.TokenEstimator,
-		ragManager:           in.RAG,
-		ragPersist:           in.RAGPersistence,
-		streamIndexer:        in.StreamIndexer,
-		embedderReg:          in.Embedders,
-		collabReg:            in.CollabRegistry,
-		collabMgr:            in.CollabManager,
-		metrics:              in.Metrics,
-		toolMetrics:          newToolDurationMetrics(),
-		proactiveStore:       in.ProactiveStore,
-		proactiveRuntime:     in.ProactiveRuntime,
-		cronEngine:           in.Cron,
-		cronStore:            in.CronStore,
-		cronResults:          in.CronResults,
-		cronResultExecutions: make(map[string]string),
-		cronResultPayloads:   make(map[string]cronNotificationPayload),
-		autonomy:             in.Autonomy,
-		computerMgr:          in.Computer,
-		sandbox:              in.Sandbox,
-		contextCache:         newContextMessageCache(cacheSize),
-		mediaProcessor:       in.MediaProcessor,
-		taskStore:            in.Tasks,
-		autoCompactFailures:  make(map[string]int),
-		activeModel:          c.Model,
-		activeAPIBase:        c.APIBase,
+	resources := &RuntimeResources{
+		Config:           in.Config,
+		Provider:         in.Provider,
+		ProviderRegistry: in.ProviderRegistry,
+		ModelCatalog:     in.ModelCatalog,
+		TokenStore:       in.TokenStore,
+		Soul:             in.Soul,
+		Templates:        in.Templates,
+		Memory:           wrapRecallTimeout(capMemoryStore(in.Memory.Store, DefaultMaxMemoryNoteBytes), DefaultMemoryRecallTimeout),
+		ShortTerms:       in.Memory.ShortTerm,
+		MidTerm:          in.Memory.Summaries,
+		Sessions:         in.Sessions,
+		Tools:            in.Tools,
+		ToolServices:     in.ToolServices,
+		ToolGateway:      in.ToolGateway,
+		Delegate:         in.Delegate,
+		Hooks:            hook.NewRunner(buildHookRuntimeConfig(c)),
+		Gateway:          in.Gateway,
+		MCP:              in.MCP,
+		ContextWindow:    in.ContextWindow,
+		TokenEstimator:   in.TokenEstimator,
+		RAG:              in.RAG,
+		RAGPersistence:   in.RAGPersistence,
+		StreamIndexer:    in.StreamIndexer,
+		Embedders:        in.Embedders,
+		CollabRegistry:   in.CollabRegistry,
+		CollabManager:    in.CollabManager,
+		Metrics:          in.Metrics,
+		MediaProcessor:   in.MediaProcessor,
+		Tasks:            in.Tasks,
+		ProactiveStore:   in.ProactiveStore,
+		ProactiveRuntime: in.ProactiveRuntime,
+		Cron:             in.Cron,
+		CronStore:        in.CronStore,
+		CronResults:      in.CronResults,
+		Autonomy:         in.Autonomy,
+		Computer:         in.Computer,
+		Sandbox:          in.Sandbox,
 	}
-	if a.gateway == nil {
-		a.gateway = tool.NewGateway(a.tools)
+	if resources.ToolGateway == nil {
+		resources.ToolGateway = tool.NewGateway(resources.Tools)
 	}
-	if a.contextWin == nil {
-		a.contextWin = contextx.NewContextWindow(contextx.WindowConfig{
+	if resources.ContextWindow == nil {
+		resources.ContextWindow = contextx.NewContextWindow(contextx.WindowConfig{
 			MaxTokens: bootstrap.ContextTokensFor(c), ReservedTokens: bootstrap.ReservedTokensFor(c), Strategy: contextx.TrimLowPriority,
 		})
 	}
-	if a.contextEst == nil {
-		a.contextEst = contextx.NewTokenEstimator(a.contextWin.Config().MaxTokens)
+	if resources.TokenEstimator == nil {
+		resources.TokenEstimator = contextx.NewTokenEstimator(resources.ContextWindow.Config().MaxTokens)
 	}
-	if a.metrics == nil {
-		a.metrics = metrics.NewMetrics()
+	if resources.Metrics == nil {
+		resources.Metrics = metrics.NewMetrics()
 	}
-	if a.toolMetrics == nil {
-		a.toolMetrics = newToolDurationMetrics()
+	if opts.TakeOwnership {
+		resources.AddReleaseHook(in.CloseResources)
+	}
+
+	a := &Agent{
+		resources:            resources,
+		cfg:                  resources.Config,           // compat-copy
+		mcpClient:            resources.MCP,              // compat-copy
+		soul:                 resources.Soul,             // compat-copy
+		tmplMgr:              resources.Templates,        // compat-copy
+		provider:             resources.Provider,         // compat-copy
+		registry:             resources.ProviderRegistry, // compat-copy
+		catalog:              resources.ModelCatalog,     // compat-copy
+		tokenStore:           resources.TokenStore,       // compat-copy
+		memory:               resources.Memory,           // compat-copy
+		shortTerms:           resources.ShortTerms,       // compat-copy
+		midTerm:              resources.MidTerm,          // compat-copy
+		sessions:             resources.Sessions,         // compat-copy
+		tools:                resources.Tools,            // compat-copy
+		toolServices:         resources.ToolServices,     // compat-copy
+		gateway:              resources.ToolGateway,      // compat-copy
+		hitl:                 newHITLGate(),
+		hooks:                resources.Hooks,            // compat-copy
+		msgGateway:           resources.Gateway,          // compat-copy
+		delegate:             resources.Delegate,         // compat-copy
+		contextWin:           resources.ContextWindow,    // compat-copy
+		contextEst:           resources.TokenEstimator,   // compat-copy
+		ragManager:           resources.RAG,              // compat-copy
+		ragPersist:           resources.RAGPersistence,   // compat-copy
+		streamIndexer:        resources.StreamIndexer,    // compat-copy
+		embedderReg:          resources.Embedders,        // compat-copy
+		collabReg:            resources.CollabRegistry,   // compat-copy
+		collabMgr:            resources.CollabManager,    // compat-copy
+		metrics:              resources.Metrics,          // compat-copy
+		toolMetrics:          newToolDurationMetrics(),
+		proactiveStore:       resources.ProactiveStore,   // compat-copy
+		proactiveRuntime:     resources.ProactiveRuntime, // compat-copy
+		cronEngine:           resources.Cron,             // compat-copy
+		cronStore:            resources.CronStore,        // compat-copy
+		cronResults:          resources.CronResults,      // compat-copy
+		cronResultExecutions: make(map[string]string),
+		cronResultPayloads:   make(map[string]cronNotificationPayload),
+		autonomy:             resources.Autonomy,       // compat-copy
+		computerMgr:          resources.Computer,       // compat-copy
+		sandbox:              resources.Sandbox,        // compat-copy
+		contextCache:         newContextMessageCache(cacheSize),
+		mediaProcessor:       resources.MediaProcessor, // compat-copy
+		taskStore:            resources.Tasks,          // compat-copy
+		autoCompactFailures:  make(map[string]int),
+		activeModel:          c.Model,
+		activeAPIBase:        c.APIBase,
 	}
 
 	if err := a.preparePlugins(); err != nil {
@@ -194,7 +238,6 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 		}
 	}
 
-	a.memory = wrapRecallTimeout(capMemoryStore(in.Memory.Store, DefaultMaxMemoryNoteBytes), DefaultMemoryRecallTimeout)
 	if a.toolServices != nil {
 		if backend, ok := a.memory.(memory.ToolBackend); ok {
 			a.toolServices.Memory = tool.NewMemoryToolService(backend)
@@ -210,9 +253,57 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 
 	a.bindOptionalExecutionServices()
 	a.recaps = newRecapService()
-	if opts.TakeOwnership {
-		a.closeResources = in.CloseResources
+	a.lifecycle = newResourceOwner(a.releaseOwnedResources)
+	sessions := a.sessions
+	home := ""
+	if a.cfg != nil {
+		home = a.cfg.HomeDir()
+	}
+	a.lifecycle.persist = func(ctx context.Context) error {
+		return flushCloseState(ctx, sessions, home)
 	}
 
 	return a, nil
+}
+
+// flushCloseState writes the session store, then reopens each foreground
+// queue file and flushes it. The queue file holds the checkpoint and the
+// operation ledger. Reopen does not claim a task and does not mark a
+// cancelled task Done.
+func flushCloseState(ctx context.Context, sessions *session.Manager, home string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if sessions != nil {
+		if err := sessions.SaveAll(); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir := filepath.Join(home, "runtime", "foreground")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) || home == "" {
+			return nil
+		}
+		return fmt.Errorf("read foreground queue dir: %w", err)
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		q := autonomy.NewTaskQueue(8)
+		if _, err := q.EnablePersistence(filepath.Join(dir, entry.Name())); err != nil {
+			return fmt.Errorf("foreground queue %s: %w", entry.Name(), err)
+		}
+		if err := q.Persist(); err != nil {
+			return fmt.Errorf("foreground queue %s: %w", entry.Name(), err)
+		}
+	}
+	return nil
 }

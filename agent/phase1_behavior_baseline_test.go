@@ -184,6 +184,7 @@ type phase1ToolObservation struct {
 	args    map[string]any
 	exec    tool.ExecutionContext
 	sandbox string
+	root    string
 }
 
 type phase1ToolDouble struct {
@@ -219,12 +220,13 @@ func (d *phase1ToolDouble) register(t *testing.T, registry *tool.Registry, name 
 				case <-d.block:
 				}
 			}
-			mode := ""
+			mode, root := "", ""
 			if exec.Sandbox != nil {
 				mode = string(exec.Sandbox.Mode)
+				root = exec.Sandbox.Root
 			}
 			d.mu.Lock()
-			d.seen = append(d.seen, phase1ToolObservation{order: len(d.seen) + 1, name: name, args: args, exec: exec, sandbox: mode})
+			d.seen = append(d.seen, phase1ToolObservation{order: len(d.seen) + 1, name: name, args: args, exec: exec, sandbox: mode, root: root})
 			d.mu.Unlock()
 			if d.fail != nil {
 				return tool.ToolCallResult{}, d.fail
@@ -1065,22 +1067,20 @@ func TestPhase1ProviderErrorDoesNotWriteAssistant(t *testing.T) {
 }
 
 func TestPhase1CloseDuringForegroundDoesNotWait(t *testing.T) {
-	// Known defect, recorded for Phase 2. Close returns while a foreground
-	// turn is still inside the provider. The expected fix is: cancel the
-	// turn, persist its checkpoint, and wait for the goroutine before Close
-	// returns. This test is a minimal reproduction. It is not a contract that
-	// Close must keep returning early. When Close starts waiting, delete this
-	// assertion and replace it with the cancel-and-checkpoint check.
+	// Phase 2 replaced the early-return defect. Close cancels the foreground
+	// turn and returns only after that turn leaves. The old record is the
+	// comment in docs/agent-phase1-baseline.md. This function keeps its name
+	// so the acceptance map still points at a real test.
 	a, sess, probe := phase1Agent(t)
 	probe.block = make(chan struct{})
 	probe.entered = make(chan struct{})
 	cfg := phase1LoopConfig("native")
 	cfg.Foreground = true
 	cfg.Ephemeral = false
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		_, _ = a.runForeground(context.Background(), sess, TextUserTurnInput("你好"), cfg, a.providerSnapshotForTurn("你好"))
-		close(done)
+		_, err := a.runForeground(context.Background(), sess, TextUserTurnInput("你好"), cfg, a.providerSnapshotForTurn("你好"))
+		done <- err
 	}()
 	select {
 	case <-probe.entered:
@@ -1090,25 +1090,23 @@ func TestPhase1CloseDuringForegroundDoesNotWait(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- a.Close() }()
 	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("foreground turn finished as success while Close cancelled it")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not cancel the foreground turn")
+	}
+	select {
 	case err := <-closed:
 		if err != nil {
 			t.Fatalf("Close returned %v", err)
 		}
-	case <-done:
-		t.Fatal("Close waited for the foreground turn; Phase 2 can delete this defect record")
 	case <-time.After(3 * time.Second):
-		t.Fatal("Close did not return while the foreground turn was blocked")
+		t.Fatal("Close did not return after the foreground turn left")
 	}
-	select {
-	case <-done:
-		t.Fatal("foreground turn ended because Close cancelled it; update the defect record")
-	default:
-	}
-	close(probe.block)
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("foreground turn stayed blocked after the probe was released")
+	if _, err := a.RunLoopWithSession(context.Background(), sess, "你好", phase1LoopConfig("native")); !errors.Is(err, ErrRuntimeClosing) {
+		t.Fatalf("admission after Close = %v", err)
 	}
 }
 

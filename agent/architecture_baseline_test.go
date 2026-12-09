@@ -201,24 +201,42 @@ func TestPhase1ExecutionServiceClosuresDoNotGrow(t *testing.T) {
 
 func TestPhase1CloseOwnershipBranchesDoNotGrow(t *testing.T) {
 	_, methods := parseProductionAgentFiles(t)
-	var fn *ast.FuncDecl
+	var closeFn, releaseFn *ast.FuncDecl
 	for _, method := range methods {
-		if method.Name.Name == "Close" && starRecvName(method) == "Agent" {
-			fn = method
+		if starRecvName(method) != "Agent" {
+			continue
+		}
+		switch method.Name.Name {
+		case "Close":
+			closeFn = method
+		case "releaseOwnedResources":
+			releaseFn = method
 		}
 	}
-	if fn == nil {
+	if closeFn == nil {
 		t.Fatal("Agent.Close was removed")
 	}
-	branches := closeBranchSelectors(fn)
-	allowed := map[string]bool{"injectedInputs": true, "closeResources": true}
-	for _, name := range branches {
-		if !allowed[name] {
-			t.Errorf("Agent.Close selector %s is outside the recorded ownership set %v", name, allowed)
+	// Phase 2: Agent.Close delegates to ResourceOwner and releaseOwnedResources
+	// delegates to RuntimeResources release hooks. Neither may branch on
+	// injectedInputs or closeResources.
+	selectors := map[string]bool{}
+	ast.Inspect(closeFn.Body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if ok {
+			selectors[sel.Sel.Name] = true
 		}
+		return true
+	})
+	if !selectors["Close"] {
+		t.Fatal("Agent.Close no longer delegates to ResourceOwner.Close")
 	}
-	if len(branches) > len(allowed) {
-		t.Fatalf("Close ownership selectors grew: %v", branches)
+	if selectors["injectedInputs"] || selectors["closeResources"] {
+		t.Fatal("Agent.Close still branches on injectedInputs or closeResources")
+	}
+	if releaseFn != nil {
+		for _, selName := range closeBranchSelectors(releaseFn) {
+			t.Fatalf("Agent.releaseOwnedResources still branches on %s", selName)
+		}
 	}
 }
 
@@ -258,7 +276,10 @@ func TestPhase1NoTargetArchitectureTypes(t *testing.T) {
 	// Phase 1 forbids adding these types. Phase 2 is allowed to add the
 	// resource types and must replace this list in that commit. The ban is a
 	// phase gate, not a permanent product rule.
-	banned := []string{"RuntimeResources", "ResourceOwner", "TurnEngine", "SessionService", "TurnContext", "TaskExecutionContext", "ToolExecutor"}
+	// Phase 2 owns RuntimeResources, ResourceOwner, TurnContext, and
+	// TaskExecutionContext. TurnEngine, SessionService, and ToolExecutor stay
+	// banned until their phases.
+	banned := []string{"TurnEngine", "SessionService", "ToolExecutor"}
 	for name, file := range set {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -514,11 +535,15 @@ const (
 )
 
 // phase1PathSelectorCeilings is the selector-plus-ident count inside each
-// method at f525aca. The scan is not a call graph. The count may fall.
+// method. The scan is not a call graph. The count may fall.
+// Phase 2 raised three methods because they now store a TurnContext or a
+// TaskExecutionContext: stream 166 to 176, loop 221 to 235, durable 212 to 217.
+// The loop and stream rose again when execution reads moved onto TurnContext
+// after profile routing, RunID generation, and sandbox preparation.
 var phase1PathSelectorCeilings = map[string]int{
-	"Agent.ChatWithSessionStreamForSession": 166,
-	"Loop.RunWithProviderSnapshot":          221,
-	"Agent.runDurableLoop":                  212,
+	"Agent.ChatWithSessionStreamForSession": 176,
+	"Loop.RunWithProviderSnapshot":          235,
+	"Agent.runDurableLoop":                  217,
 	"Agent.executeDurablePending":           139,
 	"Agent.runForegroundTask":               88,
 	"Agent.processToolCallBatch":            116,
@@ -529,9 +554,8 @@ var phase1PathSelectorCeilings = map[string]int{
 // the struct must leave this slice in the same commit. A new field fails the
 // test until it is added here and the ceiling is reviewed.
 var phase1FieldSnapshot = []string{
-	"injectedInputs",
-	"closeResources",
-	"closeOnce",
+	"resources",
+	"lifecycle",
 	"closeError",
 	"foregroundActive",
 	"sessionCalls",

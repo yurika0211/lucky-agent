@@ -162,6 +162,10 @@ func (a *Agent) resumeForegroundJob(ctx context.Context, job *foregroundResumeJo
 	if job == nil || job.session == nil || job.queue == nil {
 		return
 	}
+	a.ensureLifecycle()
+	if a.lifecycle.State() != LifecycleRunning {
+		return
+	}
 	if _, loaded := a.foregroundActive.LoadOrStore(job.session.ID, struct{}{}); loaded {
 		return
 	}
@@ -199,11 +203,17 @@ func (a *Agent) resumeForegroundJob(ctx context.Context, job *foregroundResumeJo
 		}
 		cfg.Sandbox = snapshot
 		a.applySandboxToolPolicy(&cfg, snapshot)
-		result, err := a.runForegroundTask(ctx, job.session, input, cfg, a.providerSnapshotForTurn(input.RoutingText), job.queue, current)
+		taskCtx, taskDone, taskErr := a.lifecycle.Admit(ctx)
+		if taskErr != nil {
+			snapshot.Close()
+			return
+		}
+		result, err := a.runForegroundTask(taskCtx, job.session, input, cfg, a.providerSnapshotForTurn(input.RoutingText), job.queue, current)
 		snapshot.Close()
 		if err == nil && result != nil {
 			a.finishForegroundMemory(job.session, input, result)
 		}
+		taskDone()
 		if err != nil {
 			logger.Warn("foreground startup recovery stopped", "task_id", current.ID, "error", err)
 		}
