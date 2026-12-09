@@ -613,8 +613,8 @@ func applyProactiveInvestigateReadOnly(owner *Agent, userInput string, metadata 
 	if !isInvestigate {
 		return
 	}
-	if cfg.MaxIterations <= 0 || cfg.MaxIterations > 3 {
-		cfg.MaxIterations = 3
+	if cfg.MaxIterations <= 0 || cfg.MaxIterations > 8 {
+		cfg.MaxIterations = 8
 	}
 	if cfg.RepeatToolCallLimit <= 0 || cfg.RepeatToolCallLimit > 2 {
 		cfg.RepeatToolCallLimit = 2

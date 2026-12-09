@@ -16,8 +16,8 @@ func TestProactiveInvestigateRuntimeReadOnlyBlocksWriteTools(t *testing.T) {
 	cfg := LoopConfig{MaxIterations: 12}
 	applyProactiveInvestigateReadOnly(nil, "Investigate build failure", map[string]string{"proactive_mode": "investigate"}, &cfg)
 
-	if cfg.MaxIterations != 3 {
-		t.Fatalf("expected MaxIterations capped at 3, got %d", cfg.MaxIterations)
+	if cfg.MaxIterations != 8 {
+		t.Fatalf("expected MaxIterations capped at 8, got %d", cfg.MaxIterations)
 	}
 
 	guard := newTurnToolGuard("Investigate build failure", cfg.DisabledTools, cfg.BlockedActions, "none")
