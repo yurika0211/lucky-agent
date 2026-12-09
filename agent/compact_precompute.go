@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
@@ -14,24 +15,24 @@ import (
 // The published runtime ContextConfig cannot carry these keys. They live in
 // config.example.json and are read here with the defaults from #528.
 const (
-	defaultCompactBackground             = true
-	defaultCompactPrecomputeLeadTokens   = 60000
-	defaultCompactPrecomputeMaxFailures  = 2
-	defaultCompactCacheMarginSeconds     = 30
-	defaultCompactKeepTokens             = 15000
-	defaultCompactChunkFallback          = true
-	defaultCompactCacheLifetime          = 5 * time.Minute
-	compactEvidenceBlockHeader           = "Source evidence:"
+	defaultCompactBackground            = true
+	defaultCompactPrecomputeLeadTokens  = 60000
+	defaultCompactPrecomputeMaxFailures = 2
+	defaultCompactCacheMarginSeconds    = 30
+	defaultCompactKeepTokens            = 15000
+	defaultCompactChunkFallback         = true
+	defaultCompactCacheLifetime         = 5 * time.Minute
+	compactEvidenceBlockHeader          = "Source evidence:"
 )
 
 type compactSettings struct {
-	Background       bool
-	LeadTokens       int
-	MaxFailures      int
-	CacheMargin      time.Duration
-	KeepTokens       int
-	ChunkFallback    bool
-	CacheLifetime    time.Duration
+	Background    bool
+	LeadTokens    int
+	MaxFailures   int
+	CacheMargin   time.Duration
+	KeepTokens    int
+	ChunkFallback bool
+	CacheLifetime time.Duration
 }
 
 func (a *Agent) compactSettings() compactSettings {
@@ -45,30 +46,117 @@ func (a *Agent) compactSettings() compactSettings {
 		CacheLifetime: defaultCompactCacheLifetime,
 	}
 	if a == nil || a.cfg == nil {
+		a.logCompactSettings(settings, "no config manager", compactDefaultKeys(), nil)
 		return settings
 	}
 	cfg := a.cfg.Get()
 	if cfg == nil {
+		a.logCompactSettings(settings, "empty config", compactDefaultKeys(), nil)
 		return settings
 	}
+
+	// #531: these six keys are formal config.ContextConfig fields now. Compare
+	// the resolved formal values against DefaultConfig().Context.CompactSettings()
+	// so in-memory Set() calls take effect immediately without requiring Save(),
+	// and legacy Extra["context.compact_*"] still acts as fallback when the formal
+	// field is still at its default.
+	def := config.DefaultConfig().Context.CompactSettings()
+	resolved := cfg.Context.CompactSettings()
+	var fromDefault []string
+	var legacy []string
 	extra := cfg.Extra
-	if !compactExtraBool(extra, "context.compact_background", settings.Background) {
-		settings.Background = false
+
+	if resolved.Background != def.Background {
+		settings.Background = resolved.Background
+	} else if _, ok := extra["context.compact_background"]; ok {
+		settings.Background = compactExtraBool(extra, "context.compact_background", settings.Background)
+		legacy = append(legacy, "compact_background")
+	} else {
+		fromDefault = append(fromDefault, "compact_background")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_precompute_lead_tokens"); ok && n > 0 {
+	if resolved.PrecomputeLeadTokens != def.PrecomputeLeadTokens {
+		settings.LeadTokens = resolved.PrecomputeLeadTokens
+	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_lead_tokens"); ok && n > 0 {
 		settings.LeadTokens = n
+		legacy = append(legacy, "compact_precompute_lead_tokens")
+	} else {
+		fromDefault = append(fromDefault, "compact_precompute_lead_tokens")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_precompute_max_failures"); ok && n > 0 {
+	if resolved.PrecomputeMaxFailures != def.PrecomputeMaxFailures {
+		settings.MaxFailures = resolved.PrecomputeMaxFailures
+	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_max_failures"); ok && n > 0 {
 		settings.MaxFailures = n
+		legacy = append(legacy, "compact_precompute_max_failures")
+	} else {
+		fromDefault = append(fromDefault, "compact_precompute_max_failures")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 {
+	if resolved.CacheMarginSeconds != def.CacheMarginSeconds {
+		settings.CacheMargin = time.Duration(resolved.CacheMarginSeconds) * time.Second
+	} else if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 {
 		settings.CacheMargin = time.Duration(n) * time.Second
+		legacy = append(legacy, "compact_cache_margin_seconds")
+	} else {
+		fromDefault = append(fromDefault, "compact_cache_margin_seconds")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_keep_tokens"); ok && n > 0 {
+	if resolved.KeepTokens != def.KeepTokens {
+		settings.KeepTokens = resolved.KeepTokens
+	} else if n, ok := compactExtraInt(extra, "context.compact_keep_tokens"); ok && n > 0 {
 		settings.KeepTokens = n
+		legacy = append(legacy, "compact_keep_tokens")
+	} else {
+		fromDefault = append(fromDefault, "compact_keep_tokens")
 	}
-	settings.ChunkFallback = compactExtraBool(extra, "context.compact_chunk_fallback", settings.ChunkFallback)
+	if resolved.ChunkFallback != def.ChunkFallback {
+		settings.ChunkFallback = resolved.ChunkFallback
+	} else if _, ok := extra["context.compact_chunk_fallback"]; ok {
+		settings.ChunkFallback = compactExtraBool(extra, "context.compact_chunk_fallback", settings.ChunkFallback)
+		legacy = append(legacy, "compact_chunk_fallback")
+	} else {
+		fromDefault = append(fromDefault, "compact_chunk_fallback")
+	}
+
+	a.logCompactSettings(settings, "", fromDefault, legacy)
 	return settings
+}
+
+// compactDefaultKeys names every knob when there is no config to read.
+func compactDefaultKeys() []string {
+	return []string{
+		"compact_background",
+		"compact_precompute_lead_tokens",
+		"compact_precompute_max_failures",
+		"compact_cache_margin_seconds",
+		"compact_keep_tokens",
+		"compact_chunk_fallback",
+	}
+}
+
+func (a *Agent) logCompactSettings(settings compactSettings, reason string, fromDefault, legacy []string) {
+	emit := func() {
+		fields := []any{
+			"background", settings.Background,
+			"precompute_lead_tokens", settings.LeadTokens,
+			"precompute_max_failures", settings.MaxFailures,
+			"cache_margin_seconds", int(settings.CacheMargin / time.Second),
+			"keep_tokens", settings.KeepTokens,
+			"chunk_fallback", settings.ChunkFallback,
+		}
+		if reason != "" {
+			fields = append(fields, "reason", reason)
+		}
+		if len(fromDefault) > 0 {
+			fields = append(fields, "using_default", strings.Join(fromDefault, ","))
+		}
+		if len(legacy) > 0 {
+			fields = append(fields, "legacy_extra", strings.Join(legacy, ","))
+		}
+		logger.Info("compact config: resolved", fields...)
+	}
+	if a != nil {
+		a.compactPrecompute().logOnce.Do(emit)
+	} else {
+		emit()
+	}
 }
 
 func compactExtraBool(extra map[string]string, key string, fallback bool) bool {
@@ -117,13 +205,16 @@ type precomputedCompact struct {
 }
 
 type compactPrecomputeState struct {
-	mu         sync.Mutex
-	current    map[string]*precomputedCompact
-	failures   map[string]int
-	stopped    map[string]bool
+	mu            sync.Mutex
+	current       map[string]*precomputedCompact
+	failures      map[string]int
+	stopped       map[string]bool
 	generation    map[string]uint64
 	measuredAt    map[string]time.Time
 	cacheLifetime time.Duration
+	// logOnce keeps the resolved-settings line to one per Agent, not one per
+	// process, without adding a field to Agent itself.
+	logOnce sync.Once
 }
 
 // compactPrecomputePublish is nil in production. Tests set it to pause between
