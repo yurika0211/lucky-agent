@@ -349,7 +349,10 @@ func (r *runtimeProactiveExecution) CommitCheckpoint(data []byte, generation int
 }
 
 func (a *Agent) admitProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, estimatedTokens int, save func() error) error {
-	if a == nil || a.autonomy == nil || a.autonomy.Queue() == nil {
+	if a == nil || cfg.Foreground || a.autonomy == nil || a.autonomy.Queue() == nil {
+		return nil
+	}
+	if _, ok := cfg.Execution.(*runtimeProactiveExecution); !ok {
 		return nil
 	}
 	taskSnap, err := cfg.Execution.Snapshot()
@@ -374,7 +377,10 @@ func (a *Agent) admitProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, e
 }
 
 func (a *Agent) finishProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, reservedTokens, actualTokens int, elapsed time.Duration) {
-	if a == nil || a.autonomy == nil || a.autonomy.Queue() == nil {
+	if a == nil || cfg.Foreground || a.autonomy == nil || a.autonomy.Queue() == nil {
+		return
+	}
+	if _, ok := cfg.Execution.(*runtimeProactiveExecution); !ok {
 		return
 	}
 	taskSnap, err := cfg.Execution.Snapshot()
