@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/turn"
+	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-tools/autonomy"
 )
 
@@ -238,4 +239,162 @@ func checkDurablePauseBoundary(ctx context.Context, cfg LoopConfig, save func() 
 		return durableProviderError(ctx, err)
 	}
 	return nil
+}
+
+// SetProactivePauseChecker registers a host-level pause/revocation check
+// evaluated at every durable safe checkpoint before model and tool calls.
+func (a *Agent) SetProactivePauseChecker(fn func(taskID string, generation int64) (string, bool)) {
+	if a == nil {
+		return
+	}
+	a.proactivePauseMu.Lock()
+	a.proactivePauseCheck = fn
+	a.proactivePauseMu.Unlock()
+}
+
+func (a *Agent) checkProactivePause(taskID string, generation int64) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	a.proactivePauseMu.RLock()
+	fn := a.proactivePauseCheck
+	a.proactivePauseMu.RUnlock()
+	if fn != nil {
+		return fn(taskID, generation)
+	}
+	return "", false
+}
+
+func isProactiveTaskID(a *Agent, taskID string) bool {
+	if a == nil || a.autonomy == nil || a.autonomy.Queue() == nil {
+		return false
+	}
+	task, ok := a.autonomy.Queue().Get(taskID)
+	if !ok {
+		return false
+	}
+	if task.IntentSeq > 0 || task.Metadata["proposal_id"] != "" {
+		return true
+	}
+	for _, tag := range task.Tags {
+		if tag == "proactive" {
+			return true
+		}
+	}
+	return false
+}
+
+type runtimeProactiveExecution struct {
+	turn.DurableExecution
+	taskID string
+	agent  *Agent
+}
+
+func (r *runtimeProactiveExecution) ExecutionGeneration() int64 {
+	if r == nil || r.agent == nil || r.agent.autonomy == nil || r.agent.autonomy.Queue() == nil {
+		return 1
+	}
+	if task, ok := r.agent.autonomy.Queue().Get(r.taskID); ok && task.ExecutionGeneration > 0 {
+		return task.ExecutionGeneration
+	}
+	return 1
+}
+
+func (r *runtimeProactiveExecution) ShouldPause() (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	gen := int64(1)
+	if r.agent != nil && r.agent.autonomy != nil && r.agent.autonomy.Queue() == nil {
+		return "", false
+	}
+	if r.agent != nil && r.agent.autonomy != nil && r.agent.autonomy.Queue() != nil {
+		task, ok := r.agent.autonomy.Queue().Get(r.taskID)
+		if !ok {
+			return "task missing", true
+		}
+		if task.ExecutionGeneration > 0 {
+			gen = task.ExecutionGeneration
+		}
+		if task.State == orchautonomy.TaskSuspended {
+			reason := strings.TrimSpace(task.PauseReason)
+			if reason == "" {
+				reason = "task suspended"
+			}
+			return reason, true
+		}
+		if task.State != orchautonomy.TaskInProgress {
+			return "task no longer in progress", true
+		}
+	}
+	if r.agent != nil {
+		if reason, paused := r.agent.checkProactivePause(r.taskID, gen); paused {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+func (r *runtimeProactiveExecution) CommitCheckpoint(data []byte, generation int64) error {
+	if r == nil {
+		return ErrStaleExecutionGeneration
+	}
+	if r.agent != nil && r.agent.autonomy != nil && r.agent.autonomy.Queue() != nil {
+		task, ok := r.agent.autonomy.Queue().Get(r.taskID)
+		if !ok || task.State != orchautonomy.TaskInProgress || (task.ExecutionGeneration > 0 && task.ExecutionGeneration != generation) {
+			return ErrStaleExecutionGeneration
+		}
+	}
+	return r.SaveCheckpoint(data)
+}
+
+func (a *Agent) admitProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, estimatedTokens int, save func() error) error {
+	if a == nil || a.autonomy == nil || a.autonomy.Queue() == nil {
+		return nil
+	}
+	taskSnap, err := cfg.Execution.Snapshot()
+	if err != nil {
+		return nil
+	}
+	task, ok := a.autonomy.Queue().Get(taskSnap.ID)
+	if !ok || task.IntentSeq <= 0 {
+		return nil
+	}
+	gen := cp.ExecutionGeneration
+	if gen <= 0 {
+		gen = 1
+	}
+	if err := a.autonomy.Queue().AdmitProactiveCall(taskSnap.ID, gen, estimatedTokens, time.Now().UTC()); err != nil {
+		if save != nil {
+			_ = save()
+		}
+		return fmt.Errorf("%w: %v", autonomy.ErrBlocked, err)
+	}
+	return nil
+}
+
+func (a *Agent) finishProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, reservedTokens, actualTokens int, elapsed time.Duration) {
+	if a == nil || a.autonomy == nil || a.autonomy.Queue() == nil {
+		return
+	}
+	taskSnap, err := cfg.Execution.Snapshot()
+	if err != nil {
+		return
+	}
+	task, ok := a.autonomy.Queue().Get(taskSnap.ID)
+	if !ok || task.IntentSeq <= 0 {
+		return
+	}
+	gen := cp.ExecutionGeneration
+	if gen <= 0 {
+		gen = 1
+	}
+	_ = a.autonomy.Queue().FinishProactiveCall(taskSnap.ID, gen, reservedTokens, actualTokens, elapsed)
+}
+
+func (a *Agent) recordForegroundUsage(cfg LoopConfig, tokens int) {
+	if a == nil || cfg.Execution != nil || tokens <= 0 || a.autonomy == nil || a.autonomy.Queue() == nil {
+		return
+	}
+	a.autonomy.Queue().RecordForegroundTokens(tokens)
 }

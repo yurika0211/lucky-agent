@@ -304,7 +304,16 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 				}
 			}
 			emitForeground(cfg, ChatEvent{Type: ChatEventThinking, Content: "正在核对原始目标与执行结果。"})
+			if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
+				return result, err
+			}
+			const verifyReserveTokens = 128
+			if err := a.admitProactiveModelCall(cfg, &cp, verifyReserveTokens, save); err != nil {
+				return result, err
+			}
+			verifyStarted := time.Now()
 			verification, tokens, err := a.verifyDurableCandidate(ctx, input.RoutingText, task.AcceptanceCriteria, &cp, cfg, snapshot)
+			a.finishProactiveModelCall(cfg, &cp, verifyReserveTokens, tokens, time.Since(verifyStarted))
 			cp.Tokens += tokens
 			result.TokensUsed += tokens
 			if err != nil {
@@ -347,17 +356,27 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		if err != nil {
 			return result, err
 		}
+		if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
+			return result, err
+		}
+		const modelReserveTokens = 256
+		if err := a.admitProactiveModelCall(cfg, &cp, modelReserveTokens, save); err != nil {
+			return result, err
+		}
 		callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 		durableRoundStarted := time.Now()
 		resp, err := a.foregroundModelCall(callCtx, messages, opts, cfg, snapshot)
 		cancel()
-		cp.LastRoundMS = measuredMillis(time.Since(durableRoundStarted))
+		roundElapsed := time.Since(durableRoundStarted)
+		cp.LastRoundMS = measuredMillis(roundElapsed)
 		if err != nil {
+			a.finishProactiveModelCall(cfg, &cp, modelReserveTokens, 0, roundElapsed)
 			return result, durableProviderError(ctx, err)
 		}
 		if resp == nil {
 			resp = &provider.Response{}
 		}
+		a.finishProactiveModelCall(cfg, &cp, modelReserveTokens, resp.TokensUsed, roundElapsed)
 		cp.Tokens += resp.TokensUsed
 		result.TokensUsed += resp.TokensUsed
 		if resp.Usage != nil || resp.TokensUsed > 0 {

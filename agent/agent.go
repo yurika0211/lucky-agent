@@ -127,6 +127,8 @@ type Agent struct {
 	cronResultExecutions       map[string]string
 	cronResultPayloads         map[string]cronNotificationPayload
 	autonomy                   *autonomy.AutonomyKit // 自主工作套件
+	proactivePauseMu           sync.RWMutex
+	proactivePauseCheck        func(taskID string, generation int64) (string, bool)
 	computerMgr                *computer.Manager
 	sandbox                    *sandbox.Manager
 	autonomyResultsMu          sync.Mutex
@@ -1343,6 +1345,13 @@ func (a *agentExecutorAdapter) RunLoopWithSession(ctx context.Context, sessionID
 	var execution turn.DurableExecution
 	if cfg.Execution != nil {
 		execution = autonomybridge.NewTurnExecution(cfg.Execution)
+		if taskSnap, snapErr := cfg.Execution.Snapshot(); snapErr == nil && isProactiveTaskID(a.owner, taskSnap.ID) {
+			execution = &runtimeProactiveExecution{
+				DurableExecution: execution,
+				taskID:           taskSnap.ID,
+				agent:            a.owner,
+			}
+		}
 	}
 	loopCfg := LoopConfig{
 		Execution:              execution,
