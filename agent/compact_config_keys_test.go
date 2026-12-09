@@ -1,12 +1,14 @@
 package agent
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
+	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
+	"github.com/yurika0211/luckyagent-runtime/contextx"
+	"github.com/yurika0211/luckyagent-runtime/session"
 )
 
 // #531 gap 1: the agent used to read these six keys only from Config.Extra, so
@@ -61,6 +63,8 @@ func TestCompactSettingsKeepsExtraCompatibility(t *testing.T) {
 		cfg.Extra = map[string]string{}
 	}
 	// A config.json written before #531 only has these keys in the catch-all map.
+	// Even after an unrelated Save() writes default formal fields, Extra fallback
+	// must still apply when the formal fields are at their defaults.
 	cfg.Extra["context.compact_keep_tokens"] = "18000"
 	cfg.Extra["context.compact_background"] = "false"
 
@@ -71,22 +75,6 @@ func TestCompactSettingsKeepsExtraCompatibility(t *testing.T) {
 	m.SetConfig(cfg)
 	if err := m.Save(); err != nil {
 		t.Fatalf("Save: %v", err)
-	}
-	raw, err := os.ReadFile(filepath.Join(m.HomeDir(), "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	delete(doc, "context")
-	rewritten, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(m.HomeDir(), "config.json"), rewritten, 0o600); err != nil {
-		t.Fatal(err)
 	}
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
@@ -116,30 +104,6 @@ func TestCompactSettingsPrefersFormalFieldOverExtra(t *testing.T) {
 		t.Fatalf("NewManagerWithDir: %v", err)
 	}
 	m.SetConfig(cfg)
-	if err := m.Save(); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	// Save writes every normalized default. Rewrite the file so only the one
-	// formal knob the user set is present, which is what a source bit means.
-	raw, err := os.ReadFile(filepath.Join(m.HomeDir(), "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	doc["context"] = map[string]any{"compact_keep_tokens": 30000}
-	rewritten, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(m.HomeDir(), "config.json"), rewritten, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Load(); err != nil {
-		t.Fatal(err)
-	}
 
 	a := &Agent{cfg: m}
 	if got := a.compactSettings().KeepTokens; got != 30000 {
@@ -147,36 +111,27 @@ func TestCompactSettingsPrefersFormalFieldOverExtra(t *testing.T) {
 	}
 }
 
-// A formal value equal to the built-in default is still an explicit setting.
-// Leftover Extra must not replace it, and using_default must not list it.
-func TestCompactSettingsExplicitDefaultBeatsExtra(t *testing.T) {
-	home := t.TempDir()
-	raw := []byte(`{"extra":{"context.compact_keep_tokens":"18000","context.compact_background":"false"},"context":{"compact_keep_tokens":15000,"compact_background":true}}`)
-	if err := os.WriteFile(filepath.Join(home, "config.json"), raw, 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	m, err := config.NewManagerWithDir(home)
+// #531: Set() updates in-memory config without Save(); compactSettings() must
+// reflect it immediately without reading config.json from disk.
+func TestCompactSettingsInMemorySetWithoutSave(t *testing.T) {
+	m, err := config.NewManagerWithDir(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManagerWithDir: %v", err)
 	}
-	if err := m.Load(); err != nil {
-		t.Fatalf("Load: %v", err)
+	if err := m.Set("context.compact_keep_tokens", "20000"); err != nil {
+		t.Fatalf("Set: %v", err)
 	}
-	present := compactFieldsPresent(home)
-	if !present.KeepTokens || !present.Background {
-		t.Fatalf("loaded explicit defaults were not marked present: %+v", present)
-	}
-	if present.PrecomputeLeadTokens {
-		t.Fatal("an absent formal field was marked present")
+	if err := m.Set("context.compact_background", "false"); err != nil {
+		t.Fatalf("Set: %v", err)
 	}
 
 	a := &Agent{cfg: m}
 	got := a.compactSettings()
-	if got.KeepTokens != 15000 {
-		t.Fatalf("KeepTokens = %d, want explicit default 15000, Extra must not override it", got.KeepTokens)
+	if got.KeepTokens != 20000 {
+		t.Fatalf("KeepTokens = %d, want 20000 immediately after Set without Save", got.KeepTokens)
 	}
-	if !got.Background {
-		t.Fatal("Background was overridden by Extra false")
+	if got.Background {
+		t.Fatal("Background = true, want false immediately after Set without Save")
 	}
 }
 
@@ -185,5 +140,83 @@ func TestCompactSettingsDefaultsWithoutConfig(t *testing.T) {
 	got := a.compactSettings()
 	if got.KeepTokens != defaultCompactKeepTokens || got.LeadTokens != defaultCompactPrecomputeLeadTokens {
 		t.Fatalf("nil config = %+v, want built-in defaults", got)
+	}
+}
+
+// #531 Acceptance 1: Set("context.compact_keep_tokens", "20000") (both
+// in-memory without Save and after Save/Load) causes compactSession to retain
+// ~20000 tail tokens rather than the default 15000.
+func TestCompactSettingsEndToEndKeepTokens(t *testing.T) {
+	est := contextx.NewTokenEstimator(200000)
+	win := contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 200000, ReservedTokens: 4096})
+	buildSession := func(dir string) *session.Session {
+		sess := session.NewSession("compact-keep-tokens-e2e", dir)
+		// Keep each message below session DefaultBlobThreshold (<= ~2.7KB)
+		// while accumulating ~55k tokens across 40 turns so compaction
+		// genuinely compresses ~35-40k tokens and keeps ~15k vs ~20k tail tokens.
+		pad := strings.Repeat("token budget verification payload ", 80)
+		for i := 0; i < 40; i++ {
+			sess.AddMessage("user", fmt.Sprintf("turn-%02d user request: %s", i, pad))
+			sess.AddMessage("assistant", fmt.Sprintf("turn-%02d assistant reply: %s", i, pad))
+		}
+		return sess
+	}
+
+	// 1. Baseline with default KeepTokens (15000).
+	defaultMgr, err := config.NewManagerWithDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewManagerWithDir: %v", err)
+	}
+	defaultAgent := &Agent{cfg: defaultMgr, contextEst: est, contextWin: win}
+	defaultSess := buildSession(t.TempDir())
+	if _, err := defaultAgent.CompactSessionWithOptions(context.Background(), defaultSess, "manual", CompactSessionOptions{ForceLocal: true}); err != nil {
+		t.Fatalf("default CompactSessionWithOptions: %v", err)
+	}
+	_, defaultTail, _ := session.CompactSegments(defaultSess.GetMessages())
+	defaultTailTokens := estimateProviderMessages(est, defaultTail)
+	if defaultTailTokens > 15500 {
+		t.Fatalf("baseline retained %d tokens, expected <= ~15000", defaultTailTokens)
+	}
+
+	// 2. In-memory Set("context.compact_keep_tokens", "20000") WITHOUT Save().
+	home := t.TempDir()
+	mgr, err := config.NewManagerWithDir(home)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir: %v", err)
+	}
+	if err := mgr.Set("context.compact_keep_tokens", "20000"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	inMemAgent := &Agent{cfg: mgr, contextEst: est, contextWin: win}
+	inMemSess := buildSession(t.TempDir())
+	if _, err := inMemAgent.CompactSessionWithOptions(context.Background(), inMemSess, "manual", CompactSessionOptions{ForceLocal: true}); err != nil {
+		t.Fatalf("in-memory Set CompactSessionWithOptions: %v", err)
+	}
+	_, inMemTail, _ := session.CompactSegments(inMemSess.GetMessages())
+	inMemTailTokens := estimateProviderMessages(est, inMemTail)
+	if inMemTailTokens <= 15500 || inMemTailTokens > 20500 {
+		t.Fatalf("in-memory Set retained %d tokens, want ~20000 (> 15500 and <= 20500)", inMemTailTokens)
+	}
+
+	// 3. After Save() and Load() into a fresh Manager.
+	if err := mgr.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloadedMgr, err := config.NewManagerWithDir(home)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir reload: %v", err)
+	}
+	if err := reloadedMgr.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	reloadedAgent := &Agent{cfg: reloadedMgr, contextEst: est, contextWin: win}
+	reloadedSess := buildSession(t.TempDir())
+	if _, err := reloadedAgent.CompactSessionWithOptions(context.Background(), reloadedSess, "manual", CompactSessionOptions{ForceLocal: true}); err != nil {
+		t.Fatalf("reloaded CompactSessionWithOptions: %v", err)
+	}
+	_, reloadedTail, _ := session.CompactSegments(reloadedSess.GetMessages())
+	reloadedTailTokens := estimateProviderMessages(est, reloadedTail)
+	if reloadedTailTokens <= 15500 || reloadedTailTokens > 20500 {
+		t.Fatalf("reloaded Set retained %d tokens, want ~20000 (> 15500 and <= 20500)", reloadedTailTokens)
 	}
 }

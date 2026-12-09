@@ -2,13 +2,11 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
@@ -17,24 +15,24 @@ import (
 // The published runtime ContextConfig cannot carry these keys. They live in
 // config.example.json and are read here with the defaults from #528.
 const (
-	defaultCompactBackground             = true
-	defaultCompactPrecomputeLeadTokens   = 60000
-	defaultCompactPrecomputeMaxFailures  = 2
-	defaultCompactCacheMarginSeconds     = 30
-	defaultCompactKeepTokens             = 15000
-	defaultCompactChunkFallback          = true
-	defaultCompactCacheLifetime          = 5 * time.Minute
-	compactEvidenceBlockHeader           = "Source evidence:"
+	defaultCompactBackground            = true
+	defaultCompactPrecomputeLeadTokens  = 60000
+	defaultCompactPrecomputeMaxFailures = 2
+	defaultCompactCacheMarginSeconds    = 30
+	defaultCompactKeepTokens            = 15000
+	defaultCompactChunkFallback         = true
+	defaultCompactCacheLifetime         = 5 * time.Minute
+	compactEvidenceBlockHeader          = "Source evidence:"
 )
 
 type compactSettings struct {
-	Background       bool
-	LeadTokens       int
-	MaxFailures      int
-	CacheMargin      time.Duration
-	KeepTokens       int
-	ChunkFallback    bool
-	CacheLifetime    time.Duration
+	Background    bool
+	LeadTokens    int
+	MaxFailures   int
+	CacheMargin   time.Duration
+	KeepTokens    int
+	ChunkFallback bool
+	CacheLifetime time.Duration
 }
 
 func (a *Agent) compactSettings() compactSettings {
@@ -57,17 +55,18 @@ func (a *Agent) compactSettings() compactSettings {
 		return settings
 	}
 
-	// #531: these six keys are formal config.ContextConfig fields now. A loaded
-	// config fills missing ints with the built-in default, so "value equals the
-	// default" is not "the user left the field unset". Source is whether the
-	// field was present in the saved file before that fill.
-	explicit := compactFieldsPresent(a.cfg.HomeDir())
+	// #531: these six keys are formal config.ContextConfig fields now. Compare
+	// the resolved formal values against DefaultConfig().Context.CompactSettings()
+	// so in-memory Set() calls take effect immediately without requiring Save(),
+	// and legacy Extra["context.compact_*"] still acts as fallback when the formal
+	// field is still at its default.
+	def := config.DefaultConfig().Context.CompactSettings()
 	resolved := cfg.Context.CompactSettings()
 	var fromDefault []string
 	var legacy []string
 	extra := cfg.Extra
 
-	if explicit.Background {
+	if resolved.Background != def.Background {
 		settings.Background = resolved.Background
 	} else if _, ok := extra["context.compact_background"]; ok {
 		settings.Background = compactExtraBool(extra, "context.compact_background", settings.Background)
@@ -75,7 +74,7 @@ func (a *Agent) compactSettings() compactSettings {
 	} else {
 		fromDefault = append(fromDefault, "compact_background")
 	}
-	if explicit.PrecomputeLeadTokens {
+	if resolved.PrecomputeLeadTokens != def.PrecomputeLeadTokens {
 		settings.LeadTokens = resolved.PrecomputeLeadTokens
 	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_lead_tokens"); ok && n > 0 {
 		settings.LeadTokens = n
@@ -83,7 +82,7 @@ func (a *Agent) compactSettings() compactSettings {
 	} else {
 		fromDefault = append(fromDefault, "compact_precompute_lead_tokens")
 	}
-	if explicit.PrecomputeMaxFailures {
+	if resolved.PrecomputeMaxFailures != def.PrecomputeMaxFailures {
 		settings.MaxFailures = resolved.PrecomputeMaxFailures
 	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_max_failures"); ok && n > 0 {
 		settings.MaxFailures = n
@@ -91,7 +90,7 @@ func (a *Agent) compactSettings() compactSettings {
 	} else {
 		fromDefault = append(fromDefault, "compact_precompute_max_failures")
 	}
-	if explicit.CacheMarginSeconds {
+	if resolved.CacheMarginSeconds != def.CacheMarginSeconds {
 		settings.CacheMargin = time.Duration(resolved.CacheMarginSeconds) * time.Second
 	} else if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 {
 		settings.CacheMargin = time.Duration(n) * time.Second
@@ -99,7 +98,7 @@ func (a *Agent) compactSettings() compactSettings {
 	} else {
 		fromDefault = append(fromDefault, "compact_cache_margin_seconds")
 	}
-	if explicit.KeepTokens {
+	if resolved.KeepTokens != def.KeepTokens {
 		settings.KeepTokens = resolved.KeepTokens
 	} else if n, ok := compactExtraInt(extra, "context.compact_keep_tokens"); ok && n > 0 {
 		settings.KeepTokens = n
@@ -107,7 +106,7 @@ func (a *Agent) compactSettings() compactSettings {
 	} else {
 		fromDefault = append(fromDefault, "compact_keep_tokens")
 	}
-	if explicit.ChunkFallback {
+	if resolved.ChunkFallback != def.ChunkFallback {
 		settings.ChunkFallback = resolved.ChunkFallback
 	} else if _, ok := extra["context.compact_chunk_fallback"]; ok {
 		settings.ChunkFallback = compactExtraBool(extra, "context.compact_chunk_fallback", settings.ChunkFallback)
@@ -120,49 +119,7 @@ func (a *Agent) compactSettings() compactSettings {
 	return settings
 }
 
-// compactFieldPresence records which formal compaction knobs appeared in
-// config.json. normalizeConfig has already filled missing ints, so this is the
-// only record that an explicit default is not an unset field.
-type compactFieldPresence struct {
-	Background            bool
-	PrecomputeLeadTokens  bool
-	PrecomputeMaxFailures bool
-	CacheMarginSeconds    bool
-	KeepTokens            bool
-	ChunkFallback         bool
-}
-
-// compactFieldsPresent reads the saved config.json. DefaultConfig already fills
-// every knob, and Save writes that fill back out, so an in-memory value cannot
-// say whether the user set it. The file can: a key that is absent was not set,
-// including when the stored value equals the built-in default.
-func compactFieldsPresent(home string) compactFieldPresence {
-	var present compactFieldPresence
-	if strings.TrimSpace(home) == "" {
-		return present
-	}
-	data, err := os.ReadFile(filepath.Join(home, "config.json"))
-	if err != nil || len(data) == 0 {
-		return present
-	}
-	var raw struct {
-		Context map[string]json.RawMessage `json:"context"`
-	}
-	if json.Unmarshal(data, &raw) != nil || raw.Context == nil {
-		return present
-	}
-	_, present.Background = raw.Context["compact_background"]
-	_, present.PrecomputeLeadTokens = raw.Context["compact_precompute_lead_tokens"]
-	_, present.PrecomputeMaxFailures = raw.Context["compact_precompute_max_failures"]
-	_, present.CacheMarginSeconds = raw.Context["compact_cache_margin_seconds"]
-	_, present.KeepTokens = raw.Context["compact_keep_tokens"]
-	_, present.ChunkFallback = raw.Context["compact_chunk_fallback"]
-	return present
-}
-
-// compactDefaultKeys names every knob when there is no config to read. A loaded
-// config uses compactFieldsPresent instead, because a value equal to the
-// built-in default can still be an explicit setting.
+// compactDefaultKeys names every knob when there is no config to read.
 func compactDefaultKeys() []string {
 	return []string{
 		"compact_background",
@@ -174,12 +131,8 @@ func compactDefaultKeys() []string {
 	}
 }
 
-// compactSettingsLogOnce keeps this out of the turn loop but still leaves one
-// line per process saying what compaction actually used.
-var compactSettingsLogOnce sync.Once
-
 func (a *Agent) logCompactSettings(settings compactSettings, reason string, fromDefault, legacy []string) {
-	compactSettingsLogOnce.Do(func() {
+	emit := func() {
 		fields := []any{
 			"background", settings.Background,
 			"precompute_lead_tokens", settings.LeadTokens,
@@ -198,7 +151,12 @@ func (a *Agent) logCompactSettings(settings compactSettings, reason string, from
 			fields = append(fields, "legacy_extra", strings.Join(legacy, ","))
 		}
 		logger.Info("compact config: resolved", fields...)
-	})
+	}
+	if a != nil {
+		a.compactPrecompute().logOnce.Do(emit)
+	} else {
+		emit()
+	}
 }
 
 func compactExtraBool(extra map[string]string, key string, fallback bool) bool {
@@ -247,13 +205,16 @@ type precomputedCompact struct {
 }
 
 type compactPrecomputeState struct {
-	mu         sync.Mutex
-	current    map[string]*precomputedCompact
-	failures   map[string]int
-	stopped    map[string]bool
+	mu            sync.Mutex
+	current       map[string]*precomputedCompact
+	failures      map[string]int
+	stopped       map[string]bool
 	generation    map[string]uint64
 	measuredAt    map[string]time.Time
 	cacheLifetime time.Duration
+	// logOnce keeps the resolved-settings line to one per Agent, not one per
+	// process, without adding a field to Agent itself.
+	logOnce sync.Once
 }
 
 // compactPrecomputePublish is nil in production. Tests set it to pause between
