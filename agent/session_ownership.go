@@ -503,6 +503,13 @@ func buildDurableTurnMessages(
 func finishInvestigateLoop(isInvestigate bool, cp *durableCheckpoint, finish func() (*LoopResult, error), result *LoopResult) (*LoopResult, error) {
 	if isInvestigate {
 		if strings.TrimSpace(cp.Candidate) != "" {
+			if cp.Verification == nil {
+				cp.Verification = &durableVerification{
+					Status:   "complete",
+					Reason:   "Bounded read-only investigation completed",
+					Evidence: []string{cp.Candidate},
+				}
+			}
 			return finish()
 		}
 		return result, fmt.Errorf("%w: investigate exceeded cumulative step limit", autonomy.ErrBlocked)

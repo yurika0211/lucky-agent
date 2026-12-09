@@ -181,8 +181,10 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		createdAt := time.Now().UTC()
 		result.CreatedAt = &createdAt
 		result.LastRound = cp.LastRoundMS
-		result.Verified = true
-		result.Verification = cp.Verification.Reason + "\n" + strings.Join(cp.Verification.Evidence, "\n")
+		if cp.Verification != nil {
+			result.Verified = true
+			result.Verification = cp.Verification.Reason + "\n" + strings.Join(cp.Verification.Evidence, "\n")
+		}
 		if sess != nil {
 			all, err := sess.GetMessagesWithError()
 			if err != nil {
