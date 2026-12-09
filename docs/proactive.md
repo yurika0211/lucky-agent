@@ -221,3 +221,5 @@ la proactive kernels --limit 20
 # 在 luckyagent-app 模块目录运行
 go run ./cmd/la-proactive-bench --events 10000 --rounds 3
 ```
+
+Windows 宿主机 + WSL2 Runtime 跨平台感知与原生通知部署说明见 [windows-wsl-proactive.md](./windows-wsl-proactive.md)。

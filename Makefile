@@ -1,4 +1,4 @@
-.PHONY: build install test clean init run serve chat tg qq napcat weixin
+.PHONY: build build-win-capture build-wsl install install-win-capture test clean init run serve chat tg qq napcat weixin
 
 HOME_DIR := $(CURDIR)/.lh-home
 
@@ -22,8 +22,16 @@ endif
 build:
 	go build -o lh ./cmd/la
 
+build-win-capture:
+	mkdir -p bin && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o bin/lh-capture.exe github.com/yurika0211/luckyagent-runtime/cmd/lh-capture
+
+build-wsl: build build-win-capture
+
 install: build
 	go install ./cmd/la
+
+install-win-capture: build-win-capture
+	mkdir -p "$(HOME)/.local/bin" && cp bin/lh-capture.exe "$(HOME)/.local/bin/lh-capture.exe"
 
 test:
 	cd agent && $(MODULE_TEST_ENV) go test ./...
