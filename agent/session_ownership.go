@@ -446,7 +446,7 @@ func applyProactiveInvestigateReadOnly(owner *Agent, userInput string, metadata 
 		return
 	}
 	isInvestigate := strings.EqualFold(strings.TrimSpace(metadata["proactive_mode"]), "investigate") ||
-		strings.HasPrefix(strings.TrimSpace(userInput), "[MODE: investigate")
+		strings.Contains(userInput, "[MODE: investigate — READ-ONLY]")
 	if !isInvestigate {
 		return
 	}

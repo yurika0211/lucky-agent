@@ -1377,7 +1377,7 @@ func (a *agentExecutorAdapter) RunLoopWithSession(ctx context.Context, sessionID
 				sess.SetCwd(cwd)
 			}
 		}
-		applyProactiveInvestigateReadOnly(a.owner, userInput, task.Metadata, &loopCfg)
+		applyProactiveInvestigateReadOnly(a.owner, userInput+"\n"+task.Description, task.Metadata, &loopCfg)
 	}
 
 	result, err := a.loop.Run(ctx, sess, TextUserTurnInput(userInput), loopCfg)
