@@ -304,11 +304,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 				}
 			}
 			emitForeground(cfg, ChatEvent{Type: ChatEventThinking, Content: "正在核对原始目标与执行结果。"})
-			if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
-				return result, err
-			}
-			const verifyReserveTokens = 128
-			if err := a.admitProactiveModelCall(cfg, &cp, verifyReserveTokens, save); err != nil {
+			verifyReserveTokens := estimateTextReserveTokens(input.RoutingText+cp.Candidate, 128)
+			if err := a.admitDurableCall(ctx, cfg, &cp, verifyReserveTokens, save); err != nil {
 				return result, err
 			}
 			verifyStarted := time.Now()
@@ -356,11 +353,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		if err != nil {
 			return result, err
 		}
-		if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
-			return result, err
-		}
-		const modelReserveTokens = 256
-		if err := a.admitProactiveModelCall(cfg, &cp, modelReserveTokens, save); err != nil {
+		modelReserveTokens := estimateProactiveReserveTokens(messages, 256)
+		if err := a.admitDurableCall(ctx, cfg, &cp, modelReserveTokens, save); err != nil {
 			return result, err
 		}
 		callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -552,7 +546,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			continue
 		}
 		emitForeground(cfg, ChatEvent{Type: ChatEventToolCall, Name: pending.Call.Name, Args: pending.Call.Arguments})
-		if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
+		if err := a.admitDurableCall(ctx, cfg, cp, 0, save); err != nil {
 			return err
 		}
 		op, err := cfg.Execution.BeginOperation(turn.DurableOperation{

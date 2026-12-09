@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/turn"
 	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-tools/autonomy"
@@ -348,6 +349,13 @@ func (r *runtimeProactiveExecution) CommitCheckpoint(data []byte, generation int
 	return r.SaveCheckpoint(data)
 }
 
+func (a *Agent) admitDurableCall(ctx context.Context, cfg LoopConfig, cp *durableCheckpoint, estimatedTokens int, save func() error) error {
+	if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
+		return err
+	}
+	return a.admitProactiveModelCall(cfg, cp, estimatedTokens, save)
+}
+
 func (a *Agent) admitProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, estimatedTokens int, save func() error) error {
 	if a == nil || cfg.Foreground || a.autonomy == nil || a.autonomy.Queue() == nil {
 		return nil
@@ -403,4 +411,24 @@ func (a *Agent) recordForegroundUsage(cfg LoopConfig, tokens int) {
 		return
 	}
 	a.autonomy.Queue().RecordForegroundTokens(tokens)
+}
+
+func estimateTextReserveTokens(text string, outputReserve int) int {
+	est := len(strings.TrimSpace(text))/4 + outputReserve
+	if est < outputReserve {
+		return outputReserve
+	}
+	return est
+}
+
+func estimateProactiveReserveTokens(messages []provider.Message, outputReserve int) int {
+	totalChars := 0
+	for _, m := range messages {
+		totalChars += len(m.Content) + 64
+	}
+	est := totalChars/4 + outputReserve
+	if est < outputReserve {
+		return outputReserve
+	}
+	return est
 }
