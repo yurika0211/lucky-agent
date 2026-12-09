@@ -32,9 +32,10 @@ type durableToolEvidence struct {
 }
 
 type durableCheckpoint struct {
-	ObserveOnlyBatches int                   `json:"observe_only_batches,omitempty"`
-	MemorySynthesis    bool                  `json:"memory_synthesis,omitempty"`
-	Version            int                   `json:"version"`
+	ObserveOnlyBatches  int                   `json:"observe_only_batches,omitempty"`
+	MemorySynthesis     bool                  `json:"memory_synthesis,omitempty"`
+	ExecutionGeneration int64                 `json:"execution_generation,omitempty"`
+	Version             int                   `json:"version"`
 	Messages           []provider.Message    `json:"messages"`
 	Pending            []durablePendingCall  `json:"pending,omitempty"`
 	Batch              int                   `json:"batch"`
@@ -124,12 +125,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		if sess != nil {
 			cp.Shell = &session.ShellContext{Cwd: sess.GetCwd(), Env: sess.GetEnv()}
 		}
-		data, err := journal.encode(&cp)
-		if err == nil {
-			err = cfg.Execution.SaveCheckpoint(data)
-		}
-		if err != nil {
-			return fmt.Errorf("%w: checkpoint persistence failed: %v", autonomy.ErrBlocked, err)
+		if err := saveDurableCheckpointWithGuard(cfg.Execution, &cp, journal.encode); err != nil {
+			return err
 		}
 		if sess != nil {
 			if err := a.saveSession(sess); err != nil {
@@ -515,8 +512,8 @@ func durableProviderError(ctx context.Context, err error) error {
 
 func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session, input UserTurnInput, cfg LoopConfig, cp *durableCheckpoint, guard *toolExecutionGuard, artifacts *artifact.Guard, save func() error) error {
 	for len(cp.Pending) > 0 {
-		if err := ctx.Err(); err != nil {
-			return durableProviderError(ctx, err)
+		if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
+			return err
 		}
 		pending := &cp.Pending[0]
 		sig := toolCallSignature(pending.Call.Name, pending.Call.Arguments)
@@ -536,8 +533,8 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			continue
 		}
 		emitForeground(cfg, ChatEvent{Type: ChatEventToolCall, Name: pending.Call.Name, Args: pending.Call.Arguments})
-		if err := ctx.Err(); err != nil {
-			return durableProviderError(ctx, err)
+		if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
+			return err
 		}
 		op, err := cfg.Execution.BeginOperation(turn.DurableOperation{
 			ID: pending.ID, Name: pending.Call.Name, Arguments: pending.Call.Arguments,
