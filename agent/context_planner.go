@@ -241,7 +241,7 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 	allowCache := !hasStructuredParts && !p.options.ReadOnly && !p.options.OmitUserMessage
 
 	if allowCache {
-		if key, ok := p.cacheKey(sess, routingText); ok && p.agent != nil && p.agent.ContextCache() != nil {
+		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent != nil && p.agent.ContextCache() != nil {
 			if cached, entry, hit := p.agent.ContextCache().Get(key); hit {
 				p.logContextReport("cache_hit", key, entry)
 				return cached
@@ -294,7 +294,7 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 
 	report := p.buildContextReport(messages)
 	if allowCache {
-		if key, ok := p.cacheKey(sess, routingText); ok && p.agent.ContextCache() != nil {
+		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent.ContextCache() != nil {
 			p.agent.ContextCache().Set(key, contextCacheEntry{
 				messages:     messages,
 				totalTokens:  report.totalTokens,
@@ -319,7 +319,7 @@ func (p *contextPlanner) frozenNonHistoryContext(ctx context.Context, sess *sess
 	if p == nil {
 		return nil, nil, provider.Message{}
 	}
-	if system := p.fitSystemPrompt(sess); system.Content != "" {
+	if system := p.fitSystemPrompt(sess, scope.Platform); system.Content != "" {
 		stable = append(stable, system)
 	}
 	if project := p.fitPinnedProjectPrompt(sess); project.Content != "" {
@@ -353,13 +353,14 @@ func (p *contextPlanner) frozenNonHistoryContext(ctx context.Context, sess *sess
 	return stable, evidence, provider.Message{Role: "system", Content: hint}
 }
 
-func (p *contextPlanner) fitSystemPrompt(sess *session.Session) provider.Message {
+func (p *contextPlanner) fitSystemPrompt(sess *session.Session, platform string) provider.Message {
 	if p == nil || p.agent == nil {
 		return provider.Message{}
 	}
 	systemPrompt := p.agent.buildSystemPromptWithOptions(sess, systemPromptOptions{
 		DisabledTools:      p.options.DisabledTools,
 		OmitProjectContext: true,
+		Platform:           platform,
 		turnProvider:       p.turnProvider,
 	})
 	systemParts := []string{p.fitTextToBudget(aOrEmpty(systemPrompt), p.budget.System)}
@@ -631,17 +632,34 @@ func classifyContextBucket(msg provider.Message) string {
 cacheKey 为一次上下文构建请求生成缓存键。
 */
 func (p *contextPlanner) cacheKey(sess *session.Session, userInput string) (uint64, bool) {
+	return p.cacheKeyForPlatform(sess, userInput, "")
+}
+
+func (p *contextPlanner) cacheKeyForScope(sess *session.Session, userInput string, scope TurnScope) (uint64, bool) {
+	return p.cacheKeyForPlatform(sess, userInput, scope.Platform)
+}
+
+func (p *contextPlanner) cacheKeyForPlatform(sess *session.Session, userInput string, platform string) (uint64, bool) {
 	if p.agent == nil {
 		return 0, false
 	}
 
+	normalizedPlatform := strings.ToLower(strings.TrimSpace(platform))
 	payload := map[string]any{
 		"user_input": userInput,
 		"options":    p.options,
 		"budget":     p.budget,
+		"platform":   normalizedPlatform,
 	}
 
-	if soul := p.agent.Soul(); soul != nil {
+	if systemPrompt := p.agent.buildSystemPromptWithOptions(sess, systemPromptOptions{
+		DisabledTools:      p.options.DisabledTools,
+		OmitProjectContext: true,
+		Platform:           normalizedPlatform,
+		turnProvider:       p.turnProvider,
+	}); systemPrompt != "" {
+		payload["system_prompt"] = systemPrompt
+	} else if soul := p.agent.Soul(); soul != nil {
 		payload["system_prompt"] = soul.SystemPrompt()
 	}
 	if source, ok := p.agent.(interface{ buildPinnedProjectPrompt(*session.Session) string }); ok {
