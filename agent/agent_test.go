@@ -182,6 +182,7 @@ func TestNewPrefersConfiguredEmbedderForRAG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	reg := a.EmbedderRegistry()
@@ -1216,6 +1217,7 @@ func TestAgent_SwitchModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	before, ok := a.CurrentModel(config.ModelKindChat)
@@ -1530,6 +1532,7 @@ func TestChatWithSessionStreamPersistsToolContext(t *testing.T) {
 				contextWin: contextx.NewContextWindow(contextx.DefaultWindowConfig()),
 			}
 
+			authorizeTestAgentSandbox(t, a)
 			events, err := a.ChatWithSessionStreamInputWithLoopConfig(context.Background(), sess.ID, TextUserTurnInput("问第一章"), LoopConfig{
 				MaxIterations:          3,
 				Timeout:                time.Second,
@@ -1624,6 +1627,7 @@ func TestChatWithSessionStreamTimeoutProducesFinalAnswer(t *testing.T) {
 				contextWin: contextx.NewContextWindow(contextx.DefaultWindowConfig()),
 			}
 
+			authorizeTestAgentSandbox(t, a)
 			events, err := a.ChatWithSessionStreamInputWithLoopConfig(context.Background(), sess.ID, TextUserTurnInput("check the task status"), LoopConfig{
 				MaxIterations:          2,
 				Timeout:                20 * time.Millisecond,
@@ -1685,6 +1689,7 @@ func TestChatWithSessionStreamRejectsProviderStreamWithoutTerminal(t *testing.T)
 		contextWin: contextx.NewContextWindow(contextx.DefaultWindowConfig()),
 	}
 
+	authorizeTestAgentSandbox(t, a)
 	events, err := a.ChatWithSessionStreamInputWithLoopConfig(context.Background(), sess.ID, TextUserTurnInput("continue"), LoopConfig{
 		MaxIterations: 1,
 		Timeout:       time.Second,
@@ -1738,6 +1743,7 @@ func TestChatWithSessionStreamSynthesizesAfterProviderInterruption(t *testing.T)
 		contextWin: contextx.NewContextWindow(contextx.DefaultWindowConfig()),
 	}
 
+	authorizeTestAgentSandbox(t, a)
 	events, err := a.ChatWithSessionStreamInputWithLoopConfig(context.Background(), sess.ID, TextUserTurnInput("finish the task"), LoopConfig{
 		MaxIterations: 1,
 		Timeout:       time.Second,
@@ -2292,6 +2298,7 @@ func TestAgent_Tools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	tools := a.Tools()
@@ -2311,6 +2318,7 @@ func TestAgent_Catalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	catalog := a.Catalog()
@@ -2330,6 +2338,7 @@ func TestAgent_Registry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	registry := a.Registry()
@@ -2349,6 +2358,7 @@ func TestAgent_MCPAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	client := a.MCPAdmin()
@@ -2368,6 +2378,7 @@ func TestAgent_MemoryStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	stats := a.MemoryStats()
@@ -2387,6 +2398,7 @@ func TestAgent_DecayMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	removed := a.DecayMemory(0.5)
@@ -2406,6 +2418,7 @@ func TestAgent_PromoteMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	err = a.PromoteMemory("nonexistent-id")
@@ -2425,6 +2438,7 @@ func TestAgent_Remember(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	const remembered = "quality-probe medium fact"
@@ -2447,6 +2461,7 @@ func TestAgent_RememberLongTerm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	const remembered = "quality-probe long fact"
@@ -2469,6 +2484,7 @@ func TestAgent_Recall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	// Recall should not panic
@@ -2489,6 +2505,7 @@ func TestAgent_RecallMidTerm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	// RecallMidTerm should not panic
@@ -2509,6 +2526,7 @@ func TestAgent_TemplateManager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	tm := a.TemplateManager()
@@ -2529,6 +2547,7 @@ func TestAgent_Soul(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	soul := a.Soul()
@@ -2626,6 +2645,7 @@ func TestAgentNewWithMinimalConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	if a == nil {
 		t.Fatal("New() returned nil")
@@ -2651,6 +2671,7 @@ func TestAgentNewWithSoulPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	if a.Soul() == nil {
 		t.Error("Soul() returned nil")
@@ -2668,6 +2689,7 @@ func TestAgentGetters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	// Test all getters
@@ -2714,6 +2736,7 @@ func TestAgentSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	sessions := a.Sessions()
@@ -2733,6 +2756,7 @@ func TestAgentTemplateManager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	tm := a.TemplateManager()
@@ -2752,6 +2776,7 @@ func TestAgentSwitchModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	if err := a.SwitchModel("gpt-5.4-mini"); err != nil {
@@ -2781,6 +2806,7 @@ func TestAgentMemoryStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	stats := a.MemoryStats()
@@ -2800,6 +2826,7 @@ func TestAgentBuildMemoryContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	// Build memory context with empty messages
@@ -2821,6 +2848,7 @@ func TestAgentAutoSummarize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	if err := a.Remember("quality-probe summary source", "default"); err != nil {
@@ -2846,6 +2874,7 @@ func TestAgentStartAutonomy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	original := a.Autonomy()
@@ -2887,6 +2916,7 @@ func TestAgentStartAutonomyNowBypassesDisabledConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	if a.Autonomy().Status().Started {
@@ -3063,6 +3093,7 @@ func TestAutonomyWorkerCompletionNotifiesRecentChat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &durableScriptProvider{chat: func(_ context.Context, messages []provider.Message) (*provider.Response, error) {
 		if strings.HasPrefix(messages[0].Content, "Review whether") {
@@ -3112,6 +3143,7 @@ func TestAgentConfiguresAutonomyQueuePersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	want := filepath.Join(tmpDir, "runtime", "autonomy_queue.json")
@@ -3131,6 +3163,7 @@ func TestAgentLoadSkills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	missingDir := filepath.Join(tmpDir, "skills")
@@ -3212,6 +3245,7 @@ func TestAgentHandleSkillRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	handler := tool.NewSkillToolService(a.skills).HandleRead
@@ -3271,6 +3305,7 @@ func TestAgentConnectMCPServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	if err := a.ConnectMCPServer("test", "http://127.0.0.1:1", "test-key"); err == nil {
@@ -3307,6 +3342,7 @@ func TestAgentChatMethodsExist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	// Replace provider with error mock to avoid real API calls
 	a.provider = &errorProvider{}
@@ -3337,6 +3373,7 @@ func TestAgentStreamMethodsExist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	// Replace provider with error mock to avoid real API calls
 	a.provider = &errorProvider{}
@@ -3482,6 +3519,7 @@ func TestRunLoopWithSessionLazyStartsAutonomy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	a.provider = &mockProvider{name: "test-mock"}
@@ -3526,6 +3564,7 @@ func TestRunLoopWithSessionLazyStartsAutonomyFromFormalConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	a.provider = &mockProvider{name: "test-mock"}
@@ -3561,6 +3600,7 @@ func TestNewRegistersOpenAIMultimodalProviderFromDedicatedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	if a.mediaProcessor == nil {
@@ -3692,6 +3732,7 @@ func TestChatWithSessionAppliesAgentLoopConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	toolName := "noop_repeat"
@@ -3741,6 +3782,7 @@ func TestCronToolsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	addResp, err := a.Tools().Call("cron", map[string]any{
@@ -3814,6 +3856,7 @@ func TestCronUnifiedToolLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 
 	addResp, err := a.Tools().Call("cron", map[string]any{
@@ -3860,6 +3903,7 @@ func TestCronAddAgentModeExecutesLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &mockProvider{name: "test-mock"}
 
@@ -3903,6 +3947,7 @@ func TestCronAddAgentModeCanBindExplicitSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &mockProvider{name: "test-mock"}
 
@@ -4016,6 +4061,7 @@ func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = prov
 
@@ -4135,6 +4181,7 @@ func TestCronAgentModeDoesNotPolluteSessionsDirOnDiskOrRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = prov
 	sessionsDir = a.Sessions().Dir()
@@ -4226,6 +4273,7 @@ func TestRunLoopEphemeralSkipsFinalAnswerPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &mockProvider{name: "test-mock"}
 
@@ -4252,6 +4300,7 @@ func TestCronAddAgentModeSendsTelegramNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &mockProvider{name: "test-mock"}
 
@@ -4321,6 +4370,7 @@ func TestCronAgentNotificationFailureReturnsJobError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &mockProvider{name: "test-mock"}
 
@@ -4444,6 +4494,7 @@ func TestCronNotificationFallsBackToRecentTelegramTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &mockProvider{name: "test-mock"}
 
@@ -4603,6 +4654,7 @@ func TestChatStreamUsesAgentEventLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	authorizeTestAgentSandbox(t, a)
 	defer a.Close()
 	a.provider = &staticChatProvider{name: "static-chat", content: "streamed through loop"}
 

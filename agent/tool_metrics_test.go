@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/metrics"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
@@ -112,7 +113,13 @@ func TestExecuteToolRecordsMetricsOnce(t *testing.T) {
 		tools:       registry,
 		gateway:     tool.NewGateway(registry),
 	}
-	out, err := a.executeToolWithSessionDetailedContext(context.Background(), "web_search", `{"q":"x"}`, true, nil, "cli")
+	authorizeTestAgentSandbox(t, a)
+	sbSnap, err := a.sandboxSnapshot(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sbSnap.Close()
+	out, err := a.executeToolWithSessionDetailedContext(sandbox.WithSnapshot(context.Background(), sbSnap), "web_search", `{"q":"x"}`, true, nil, "cli")
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}

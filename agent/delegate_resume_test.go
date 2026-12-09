@@ -332,6 +332,7 @@ func resumeTestAgent(t *testing.T, p provider.Provider, readBody string) (*Agent
 	if err != nil {
 		t.Fatal(err)
 	}
+	authorizeTestAgentSandbox(t, agent)
 	agent.tools.Register(&tool.Tool{
 		Name: "file_read", Enabled: true, Permission: tool.PermAuto,
 		Handler: func(map[string]any) (string, error) { return readBody, nil },

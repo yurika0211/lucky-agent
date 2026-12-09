@@ -15,6 +15,7 @@ import (
 
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-runtime/turn"
@@ -50,6 +51,7 @@ func durableHarness(t *testing.T, cp durableCheckpoint) (*Agent, *session.Sessio
 	sess := mgr.New()
 	r := tool.NewRegistry()
 	a := &Agent{cfg: cfg, tools: r, gateway: tool.NewGateway(r), sessions: mgr}
+	authorizeTestAgentSandbox(t, a)
 	a.provider = &durableScriptProvider{chat: func(_ context.Context, messages []provider.Message) (*provider.Response, error) {
 		if strings.HasPrefix(messages[0].Content, "Review whether") {
 			return &provider.Response{Content: verifiedAssessment}, nil
@@ -349,6 +351,11 @@ func TestDurableStartupResumesQueuedWork(t *testing.T) {
 			}
 			q := autonomy.NewTaskQueue(8)
 			if _, err := q.EnablePersistence(filepath.Join(root, "runtime", "autonomy_queue.json")); err != nil {
+				t.Fatal(err)
+			}
+			if sbMgr, err := sandbox.NewManager(root); err != nil {
+				t.Fatal(err)
+			} else if err := sbMgr.Set(sandbox.ModeDev); err != nil {
 				t.Fatal(err)
 			}
 			task, err := q.AddWithError("Return a short answer", "", autonomy.PriorityNormal, nil)

@@ -239,6 +239,7 @@ func (g *memoryToolGate) incompleteMessage() string {
 }
 
 func (a *Agent) executePreparedMemoryGateToolCalls(
+	ctx context.Context,
 	gate *memoryToolGate,
 	calls []provider.ToolCall,
 	autoApprove bool,
@@ -265,7 +266,10 @@ func (a *Agent) executePreparedMemoryGateToolCalls(
 		}
 		return executed
 	}
-	executed := a.executeToolCallsOrdered(calls, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, allowMixedParallel, sourceOpt...)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	executed := a.executeToolCallsOrderedContext(ctx, calls, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, allowMixedParallel, sourceOpt...)
 	for _, execResult := range executed {
 		gate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 	}
@@ -296,6 +300,7 @@ func (a *Agent) executeMemoryGateForLoop(
 		}
 
 		executed = a.executePreparedMemoryGateToolCalls(
+			loopCfg.eventContext,
 			gate,
 			calls,
 			true,
@@ -365,6 +370,7 @@ func (a *Agent) continueAfterStreamMemoryGate(
 		}
 		emitChatToolCallEvents(events, calls)
 		executed = a.executePreparedMemoryGateToolCalls(
+			ctx,
 			state.memoryGate,
 			calls,
 			true,

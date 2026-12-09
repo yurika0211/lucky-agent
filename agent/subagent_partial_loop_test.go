@@ -97,6 +97,7 @@ func TestDelegatedChildLoopRewritesMaxIterations(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = a.Close() })
+	authorizeTestAgentSandbox(t, a)
 
 	loopCfg := DefaultLoopConfig()
 	loopCfg.Source = "subagent"

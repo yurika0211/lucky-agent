@@ -53,6 +53,7 @@ func TestAgentConfigWatchUsesNewProviderModelForLaterTurns(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer a.Close()
+	authorizeTestAgentSandbox(t, a)
 	stopWatch, err := a.StartConfigWatch(10 * time.Millisecond)
 	if err != nil {
 		t.Fatalf("StartConfigWatch: %v", err)

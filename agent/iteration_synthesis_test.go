@@ -107,6 +107,7 @@ func TestIterationLimitSynthesizesToolResults(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = a.Close() })
+				authorizeTestAgentSandbox(t, a)
 				sess := sessions.New()
 				loopCfg := DefaultLoopConfig()
 				loopCfg.MaxIterations, loopCfg.Timeout, loopCfg.AutoApprove = scenario.limit, 10*time.Second, true

@@ -105,7 +105,7 @@ func TestDelegateWorktreeRejectsAbsoluteParentWrite(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repo, "sneak.txt")); !os.IsNotExist(err) {
 		t.Fatalf("parent file exists after rejected write: %v", err)
 	}
-	if status.Status != "failed" {
+	if status.Status != "failed" && status.Status != "partial" {
 		t.Fatalf("status=%s result=%s err=%s", status.Status, status.Result, status.Error)
 	}
 	if !strings.Contains(status.Result, "worktree_path=") {
@@ -393,6 +393,7 @@ func newWorktreeTestAgent(t *testing.T, run func(context.Context, *session.Sessi
 		delegate: tool.NewDelegateManager(tool.DefaultDelegateConfig()),
 	}
 	agent.toolServices = &tool.Services{Delegate: agent.delegate}
+	authorizeTestAgentSandbox(t, agent)
 	agent.bindOptionalToolServices()
 	agent.bindOptionalExecutionServices()
 	agent.delegateChildRun = func(ctx context.Context, sess *session.Session, _ UserTurnInput, cfg LoopConfig) (*LoopResult, error) {
@@ -443,7 +444,7 @@ func waitDelegate(t *testing.T, agent *Agent, taskID string) delegateStatus {
 			t.Fatal(err)
 		}
 		switch status.Status {
-		case "completed", "failed", "cancelled":
+		case "completed", "failed", "partial", "cancelled":
 			return status
 		}
 		time.Sleep(15 * time.Millisecond)

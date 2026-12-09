@@ -77,6 +77,7 @@ func TestPluginSkillsRemainReadableAcrossLooseReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	authorizeTestAgentSandbox(t, a)
 	loose := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(loose, "local"), 0700); err != nil {
 		t.Fatal(err)
@@ -151,6 +152,7 @@ func newPluginScriptTestAgent(t *testing.T, script string) (*Agent, string, *ses
 	}
 	a := &Agent{cfg: cfg, tools: tool.NewRegistry(), hitl: newHITLGate(), sessions: sessions}
 	a.gateway = tool.NewGateway(a.tools)
+	authorizeTestAgentSandbox(t, a)
 	if err := a.preparePlugins(); err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +294,7 @@ func TestPluginMCPStartupCallReconnectAndApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	authorizeTestAgentSandbox(t, a)
 	name := tool.MCPToolName("fixture.docs", "echo")
 	out, err := a.Tools().CallWithContext(name, nil, tool.ExecutionContext{Context: context.Background(), AutoApprove: true})
 	if err != nil || out != "plugin-mcp-called" {
@@ -354,6 +357,7 @@ func TestPluginAgentInheritsParentPolicyAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	authorizeTestAgentSandbox(t, a)
 	recorder := &pluginRecordingProvider{}
 	a.providerMu.Lock()
 	a.provider = recorder

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"runtime"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/yurika0211/luckyagent-runtime/metrics"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
@@ -207,6 +209,7 @@ func newBackgroundTerminalAgent(t *testing.T) (*Agent, *session.Session) {
 		metrics:     metrics.NewMetrics(),
 	}
 	a.installBackgroundTerminalNotify()
+	authorizeTestAgentSandbox(t, a)
 	t.Cleanup(func() { _ = a.Close() })
 	return a, sess
 }
@@ -217,7 +220,13 @@ func runNamedTool(t *testing.T, a *Agent, sess *session.Session, name string, ar
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := a.executeToolCallsOrdered([]provider.ToolCall{{
+	snap, err := a.sandboxSnapshot(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	ctx := sandbox.WithSnapshot(context.Background(), snap)
+	results := a.executeToolCallsOrderedContext(ctx, []provider.ToolCall{{
 		ID:        name + "-1",
 		Name:      name,
 		Arguments: string(raw),
