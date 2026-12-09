@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-runtime/turn"
 	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-tools/autonomy"
@@ -239,6 +240,11 @@ func checkDurablePauseBoundary(ctx context.Context, cfg LoopConfig, save func() 
 	if err := ctx.Err(); err != nil {
 		return durableProviderError(ctx, err)
 	}
+	if exec, ok := cfg.Execution.(*runtimeProactiveExecution); ok && exec.agent != nil {
+		if err := exec.agent.admitProactiveModelCall(cfg, nil, 0, save); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -365,14 +371,27 @@ func (a *Agent) admitProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, e
 	}
 	taskSnap, err := cfg.Execution.Snapshot()
 	if err != nil {
-		return nil
+		if save != nil {
+			_ = save()
+		}
+		return fmt.Errorf("%w: execution snapshot unavailable: %v", autonomy.ErrBlocked, err)
 	}
 	task, ok := a.autonomy.Queue().Get(taskSnap.ID)
-	if !ok || task.IntentSeq <= 0 {
+	if !ok {
+		if save != nil {
+			_ = save()
+		}
+		return fmt.Errorf("%w: proactive task %s missing from queue", autonomy.ErrBlocked, taskSnap.ID)
+	}
+	if task.IntentSeq <= 0 {
 		return nil
 	}
-	gen := cp.ExecutionGeneration
-	if gen <= 0 {
+	var gen int64
+	if cp != nil && cp.ExecutionGeneration > 0 {
+		gen = cp.ExecutionGeneration
+	} else if task.ExecutionGeneration > 0 {
+		gen = task.ExecutionGeneration
+	} else {
 		gen = 1
 	}
 	if err := a.autonomy.Queue().AdmitProactiveCall(taskSnap.ID, gen, estimatedTokens, time.Now().UTC()); err != nil {
@@ -450,12 +469,30 @@ func applyProactiveInvestigateReadOnly(owner *Agent, userInput string, metadata 
 	if !isInvestigate {
 		return
 	}
-	if cfg.MaxIterations <= 0 || cfg.MaxIterations > 4 {
-		cfg.MaxIterations = 4
+	if cfg.MaxIterations <= 0 || cfg.MaxIterations > 3 {
+		cfg.MaxIterations = 3
+	}
+	if cfg.RepeatToolCallLimit <= 0 || cfg.RepeatToolCallLimit > 2 {
+		cfg.RepeatToolCallLimit = 2
+	}
+	if cfg.DuplicateFetchLimit <= 0 || cfg.DuplicateFetchLimit > 2 {
+		cfg.DuplicateFetchLimit = 2
 	}
 	disabled := append([]string(nil), cfg.DisabledTools...)
 	disabled = append(disabled, proactiveInvestigateWriteTools...)
 	if owner != nil {
+		if owner.tools != nil {
+			// Enforce capability/permission-based read-only filtering: any tool
+			// that is not auto-approved, parallel-safe, and builtin is disabled.
+			for _, item := range owner.tools.ListEnabled() {
+				if item == nil {
+					continue
+				}
+				if item.Permission != tool.PermAuto || !item.ParallelSafe || (item.Category != "" && item.Category != tool.CatBuiltin) {
+					disabled = append(disabled, item.Name)
+				}
+			}
+		}
 		if exploreCfg, err := owner.resolveSubagentRole("explore", "", false); err == nil {
 			disabled = append(disabled, exploreCfg.DisabledTools...)
 			if len(exploreCfg.BlockedActions) > 0 {

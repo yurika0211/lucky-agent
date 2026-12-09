@@ -546,7 +546,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			continue
 		}
 		emitForeground(cfg, ChatEvent{Type: ChatEventToolCall, Name: pending.Call.Name, Args: pending.Call.Arguments})
-		if err := a.admitDurableCall(ctx, cfg, cp, 0, save); err != nil {
+		if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
 			return err
 		}
 		op, err := cfg.Execution.BeginOperation(turn.DurableOperation{
