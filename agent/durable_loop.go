@@ -34,6 +34,8 @@ type durableToolEvidence struct {
 type durableCheckpoint struct {
 	ObserveOnlyBatches  int                   `json:"observe_only_batches,omitempty"`
 	MemorySynthesis     bool                  `json:"memory_synthesis,omitempty"`
+	ProactiveModelCalls int                   `json:"proactive_model_calls,omitempty"`
+	ProactiveToolCalls  int                   `json:"proactive_tool_calls,omitempty"`
 	ExecutionGeneration int64                 `json:"execution_generation,omitempty"`
 	Version             int                   `json:"version"`
 	Messages           []provider.Message    `json:"messages"`
@@ -87,6 +89,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		cfg.Execution = cfg.task.Execution
 	}
 	journal := checkpointWriter{dir: a.checkpointJournalDir(cfg)}
+	isInvestigate := isProactiveInvestigateMode(cfg, input.RoutingText, task.Description)
 	cp := durableCheckpoint{Version: 1}
 	if len(task.Checkpoint) > 0 {
 		loaded, err := loadDurableCheckpoint(task.Checkpoint)
@@ -98,13 +101,10 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		// version 2, so the next save appends instead of rewriting it.
 		journal.adopt(task.Checkpoint, &cp)
 	} else {
-		opts := defaultContextBuildOptions()
-		opts.DisabledTools = cfg.DisabledTools
-		cp.Messages = a.buildContextMessagesForInputWithProvider(ctx, sess, input, opts, snapshot)
-		if sess != nil {
-			if err := sess.AddProviderMessageWithError(input.Message); err != nil {
-				return result, sessionError(err)
-			}
+		var msgErr error
+		cp.Messages, msgErr = buildInitialDurableMessages(ctx, a, sess, input, cfg, snapshot, isInvestigate)
+		if msgErr != nil {
+			return result, msgErr
 		}
 	}
 	cp.migrateResultDigests()
@@ -139,7 +139,10 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		return result, err
 	}
 	guard := configuredTurnToolGuard(input.RoutingText, cfg)
-	memoryGate := a.buildMemoryToolGate(input.RoutingText, input.Scope, cfg.DisabledTools)
+	var memoryGate *memoryToolGate
+	if !isInvestigate {
+		memoryGate = a.buildMemoryToolGate(input.RoutingText, input.Scope, cfg.DisabledTools)
+	}
 	artifactGuard := artifact.NewGuard(input.RoutingText)
 	for _, op := range task.Operations {
 		if op.State == "completed" {
@@ -277,89 +280,29 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			}
 		}
 		if cp.Candidate != "" {
-			// Plain conversation keeps its generation flow. Tasks with tool
-			// observations receive the independent completion review.
-			if cfg.Foreground && cp.Batch == 0 && !a.needsExecutionReview(input.RoutingText, cp.Candidate) {
-				cp.Verification = &durableVerification{Status: "complete", Reason: "Direct response without tool execution", Evidence: []string{cp.Candidate}}
-				if err := save(); err != nil {
-					return result, err
-				}
-				return finish()
-			}
-			current, err := cfg.Execution.Snapshot()
+			done, err := a.runDurableVerifyStep(ctx, input, cfg, snapshot, &cp, result, save)
 			if err != nil {
 				return result, err
 			}
-			// Foreground tasks still require the verifier to prove that a model
-			// response is more than a plan, even when their operation ledger is
-			// otherwise complete. The ledger shortcut is for ordinary tasks with
-			// no independent acceptance criteria.
-			if !cfg.Foreground && len(current.AcceptanceCriteria) == 0 {
-				if verification, complete := completeFromOperationLedger(cp.Candidate, current.Operations); complete {
-					cp.Verification = verification
-					if err := save(); err != nil {
-						return result, err
-					}
-					return finish()
-				}
-			}
-			emitForeground(cfg, ChatEvent{Type: ChatEventThinking, Content: "正在核对原始目标与执行结果。"})
-			verifyReserveTokens := estimateTextReserveTokens(input.RoutingText+cp.Candidate, 128)
-			if err := a.admitDurableCall(ctx, cfg, &cp, verifyReserveTokens, save); err != nil {
-				return result, err
-			}
-			verifyStarted := time.Now()
-			verification, tokens, err := a.verifyDurableCandidate(ctx, input.RoutingText, task.AcceptanceCriteria, &cp, cfg, snapshot)
-			a.finishProactiveModelCall(cfg, &cp, verifyReserveTokens, tokens, time.Since(verifyStarted))
-			cp.Tokens += tokens
-			result.TokensUsed += tokens
-			if err != nil {
-				return result, durableProviderError(ctx, err)
-			}
-			cp.Verification = verification
-			if err := save(); err != nil {
-				return result, err
-			}
-			switch verification.Status {
-			case "complete":
+			if done {
 				return finish()
-			case "blocked":
-				cp.Messages = append(cp.Messages, provider.Message{Role: "user", Content: "Previous completion review was blocked: " + verification.Reason + ". After the prerequisite is resolved, continue the remaining work and collect fresh evidence."})
-				cp.Candidate, cp.Reasoning, cp.Verification = "", "", nil
-				if err := save(); err != nil {
-					return result, err
-				}
-				return result, fmt.Errorf("%w: %s", autonomy.ErrBlocked, verification.Reason)
-			default:
-				cp.Messages = append(cp.Messages,
-					provider.Message{Role: "assistant", Content: cp.Candidate, ReasoningContent: cp.Reasoning},
-					provider.Message{Role: "user", Content: "Completion review requires more work: " + verification.Reason + "\n" + strings.Join(verification.Evidence, "\n")})
-				cp.Candidate, cp.Reasoning, cp.Verification = "", "", nil
-				if err := save(); err != nil {
-					return result, err
-				}
 			}
 			continue
 		}
-		if err := a.compactDurableCheckpoint(ctx, input.RoutingText, &cp, cfg, snapshot, save); err != nil {
-			return result, durableProviderError(ctx, err)
-		}
-		currentTask, err := cfg.Execution.Snapshot()
+		messages, err := buildDurableTurnMessages(ctx, a, input.RoutingText, &cp, cfg, snapshot, save)
 		if err != nil {
 			return result, err
 		}
-		history := append(durableHistory(&cp), durableTaskState(currentTask, &cp))
-		messages, err := a.durableContext(history, input.RoutingText, task.AcceptanceCriteria)
+		callMessages, callOpts, modelReserveTokens, err := prepareProactiveModelStep(ctx, a, cfg, &cp, messages, opts, isInvestigate, save)
 		if err != nil {
-			return result, err
-		}
-		modelReserveTokens := estimateProactiveReserveTokens(messages, 256)
-		if err := a.admitDurableCall(ctx, cfg, &cp, modelReserveTokens, save); err != nil {
+			if isInvestigate && strings.TrimSpace(cp.Candidate) != "" {
+				return finish()
+			}
 			return result, err
 		}
 		callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 		durableRoundStarted := time.Now()
-		resp, err := a.foregroundModelCall(callCtx, messages, opts, cfg, snapshot)
+		resp, err := a.foregroundModelCall(callCtx, callMessages, callOpts, cfg, snapshot)
 		cancel()
 		roundElapsed := time.Since(durableRoundStarted)
 		cp.LastRoundMS = measuredMillis(roundElapsed)
@@ -398,6 +341,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 		if len(resp.ToolCalls) > 0 {
 			cp.Batch++
+			cp.ProactiveToolCalls += len(resp.ToolCalls)
 			cp.ModelStalls = 0
 			cp.Continuation = ""
 			msg := provider.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, ToolCalls: resp.ToolCalls, DurationMS: cp.LastRoundMS}
@@ -454,7 +398,58 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			return result, fmt.Errorf("%w: no new evidence after repeated attempts", autonomy.ErrBlocked)
 		}
 	}
-	return result, autonomy.ErrYield
+	return finishInvestigateLoop(isInvestigate, &cp, finish, result)
+}
+
+func (a *Agent) runDurableVerifyStep(ctx context.Context, input UserTurnInput, cfg LoopConfig, snapshot providerSnapshot, cp *durableCheckpoint, result *LoopResult, save func() error) (bool, error) {
+	if cfg.Foreground && cp.Batch == 0 && !a.needsExecutionReview(input.RoutingText, cp.Candidate) {
+		cp.Verification = &durableVerification{Status: "complete", Reason: "Direct response without tool execution", Evidence: []string{cp.Candidate}}
+		return true, save()
+	}
+	current, err := cfg.Execution.Snapshot()
+	if err != nil {
+		return false, err
+	}
+	if !cfg.Foreground && len(current.AcceptanceCriteria) == 0 {
+		if verification, complete := completeFromOperationLedger(cp.Candidate, current.Operations); complete {
+			cp.Verification = verification
+			return true, save()
+		}
+	}
+	emitForeground(cfg, ChatEvent{Type: ChatEventThinking, Content: "正在核对原始目标与执行结果。"})
+	verifyReserveTokens := estimateTextReserveTokens(input.RoutingText+cp.Candidate, 128)
+	if err := a.admitDurableCall(ctx, cfg, cp, verifyReserveTokens, save); err != nil {
+		return false, err
+	}
+	verifyStarted := time.Now()
+	verification, tokens, err := a.verifyDurableCandidate(ctx, input.RoutingText, current.AcceptanceCriteria, cp, cfg, snapshot)
+	a.finishProactiveModelCall(cfg, cp, verifyReserveTokens, tokens, time.Since(verifyStarted))
+	cp.Tokens += tokens
+	result.TokensUsed += tokens
+	if err != nil {
+		return false, durableProviderError(ctx, err)
+	}
+	cp.Verification = verification
+	if err := save(); err != nil {
+		return false, err
+	}
+	switch verification.Status {
+	case "complete":
+		return true, nil
+	case "blocked":
+		cp.Messages = append(cp.Messages, provider.Message{Role: "user", Content: "Previous completion review was blocked: " + verification.Reason + ". After the prerequisite is resolved, continue the remaining work and collect fresh evidence."})
+		cp.Candidate, cp.Reasoning, cp.Verification = "", "", nil
+		if err := save(); err != nil {
+			return false, err
+		}
+		return false, fmt.Errorf("%w: %s", autonomy.ErrBlocked, verification.Reason)
+	default:
+		cp.Messages = append(cp.Messages,
+			provider.Message{Role: "assistant", Content: cp.Candidate, ReasoningContent: cp.Reasoning},
+			provider.Message{Role: "user", Content: "Completion review requires more work: " + verification.Reason + "\n" + strings.Join(verification.Evidence, "\n")})
+		cp.Candidate, cp.Reasoning, cp.Verification = "", "", nil
+		return false, save()
+	}
 }
 
 // defaultModelStallLimit is used when the repeat limit is not configured.

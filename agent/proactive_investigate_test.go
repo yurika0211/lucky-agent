@@ -68,7 +68,7 @@ func TestCapabilityBasedInvestigateDisablesMutatingTools(t *testing.T) {
 		ParallelSafe: false, Enabled: true,
 	})
 	reg.Register(&tool.Tool{
-		Name: "custom_safe_reader", Permission: tool.PermAuto, Category: tool.CatBuiltin,
+		Name: "file_read", Permission: tool.PermAuto, Category: tool.CatBuiltin,
 		ParallelSafe: true, Enabled: true,
 	})
 	a := &Agent{tools: reg}
@@ -82,7 +82,7 @@ func TestCapabilityBasedInvestigateDisablesMutatingTools(t *testing.T) {
 	if !strings.Contains(disabled, "custom_nonparallel_builtin") {
 		t.Fatalf("expected non-ParallelSafe tool disabled by capability, got %v", cfg.DisabledTools)
 	}
-	if strings.Contains(disabled, "custom_safe_reader") {
-		t.Fatalf("expected PermAuto+ParallelSafe builtin reader allowed, got %v", cfg.DisabledTools)
+	if strings.Contains(disabled, "file_read") {
+		t.Fatalf("expected PermAuto+ParallelSafe builtin file_read allowed, got %v", cfg.DisabledTools)
 	}
 }
