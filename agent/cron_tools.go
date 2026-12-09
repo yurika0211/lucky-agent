@@ -11,6 +11,7 @@ import (
 
 	"github.com/yurika0211/luckyagent-runtime/gateway"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-tools/cron"
 )
@@ -598,11 +599,12 @@ func parseCronToolMode(mode string) (string, error) {
 
 func (a *Agent) buildCronTask(id string, mode cronTaskMode, command string, metadata map[string]string) func() error {
 	runtime := cronTaskRuntime{
-		loop:     a.loopRunner(),
-		sessions: a.sessions,
-		cfg:      a.cfg,
-		gateway:  a.gateway,
-		notify:   a.sendCronNotification,
+		loop:           a.loopRunner(),
+		sessions:       a.sessions,
+		cfg:            a.cfg,
+		gateway:        a.gateway,
+		prepareSandbox: func() (*sandbox.Snapshot, error) { return a.sandboxSnapshot(nil) },
+		notify:         a.sendCronNotification,
 	}
 	return runtime.buildTask(id, mode, command, metadata)
 }

@@ -33,6 +33,7 @@ func TestAddCronJobInitializesFlagBeforeAnImmediateTask(t *testing.T) {
 		return "", nil
 	}})
 	a := &Agent{cronEngine: engine, tools: registry, gateway: tool.NewGateway(registry)}
+	authorizeTestAgentSandbox(t, a)
 	engine.SetEventHandler(func(event cron.Event) {
 		switch event.Type {
 		case cron.EventJobAdded:

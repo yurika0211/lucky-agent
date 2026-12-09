@@ -57,3 +57,17 @@ func TestSandboxModePromptNamesHostShellForDev(t *testing.T) {
 		t.Fatal("standing prompt omitted the default execution boundary")
 	}
 }
+
+func authorizeTestAgentSandbox(t *testing.T, a *Agent) {
+	t.Helper()
+	if a.sandbox == nil {
+		mgr, err := sandbox.NewManager(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.sandbox = mgr
+	}
+	if err := a.sandbox.Set(sandbox.ModeDev); err != nil {
+		t.Fatal(err)
+	}
+}

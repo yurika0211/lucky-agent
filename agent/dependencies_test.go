@@ -55,6 +55,7 @@ func TestInjectedMinimalToolLoopNeedsNoMemoryOrSchedulers(t *testing.T) {
 	if after := treeNames(t, root); !reflect.DeepEqual(before, after) {
 		t.Fatal("minimal binding created files")
 	}
+	authorizeTestAgentSandbox(t, a)
 	if a.memory != nil || a.delegate != nil || a.autonomy != nil || a.toolServices != nil {
 		t.Fatal("constructor created optional backends")
 	}

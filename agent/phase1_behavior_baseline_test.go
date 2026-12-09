@@ -275,6 +275,7 @@ func phase1AgentWithTool(t *testing.T, toolName string, perm tool.PermissionLeve
 		hitl:     newHITLGate(),
 		metrics:  nil,
 	}
+	authorizeTestAgentSandbox(t, a)
 	return a, mgr.New(), probe, double, filepath.Join(root, "sessions")
 }
 
@@ -722,6 +723,7 @@ func TestPhase1DurableLegalProofPersistsAndResumesWithoutReplay(t *testing.T) {
 		return &provider.Response{ToolCalls: []provider.ToolCall{{ID: "call-durable-1", Name: "phase1_probe", Arguments: `{"city":"hangzhou"}`}}, Usage: &provider.UsageDetails{TotalTokens: 3}}, nil
 	}
 	a := &Agent{cfg: cfgMgr, provider: probe, sessions: mgr, tools: registry, gateway: tool.NewGateway(registry), hitl: newHITLGate()}
+	authorizeTestAgentSandbox(t, a)
 	q := autonomy.NewTaskQueue(8)
 	if _, err := q.EnablePersistence(filepath.Join(root, "queue.json")); err != nil {
 		t.Fatal(err)
@@ -858,6 +860,7 @@ func TestPhase1DurableIllegalProofDoesNotComplete(t *testing.T) {
 	probe.reply = &provider.Response{Content: "phase1-answer", Usage: &provider.UsageDetails{TotalTokens: 7}}
 	registry := tool.NewRegistry()
 	a := &Agent{cfg: cfgMgr, provider: probe, sessions: mgr, tools: registry, gateway: tool.NewGateway(registry)}
+	authorizeTestAgentSandbox(t, a)
 	q := autonomy.NewTaskQueue(8)
 	if _, err := q.EnablePersistence(filepath.Join(root, "queue.json")); err != nil {
 		t.Fatal(err)

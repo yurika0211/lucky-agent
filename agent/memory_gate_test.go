@@ -87,6 +87,7 @@ func TestMemoryGateAutoExecutesRequiredToolsBeforeDirectAnswer(t *testing.T) {
 		gateway:  tool.NewGateway(reg),
 		cfg:      cfg,
 	}
+	authorizeTestAgentSandbox(t, a)
 
 	result, err := a.RunLoopWithSessionInput(context.Background(), nil, TextUserTurnInput("今天下午适合和女儿出门吗"), LoopConfig{
 		MaxIterations:          3,

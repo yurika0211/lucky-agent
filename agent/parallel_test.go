@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
@@ -142,9 +143,16 @@ func TestExecuteToolCallsOrderedSerializesNonParallelSafe(t *testing.T) {
 			return "terminal-ok", nil
 		}},
 	)
+	authorizeTestAgentSandbox(t, a)
+	snap, err := a.sandboxSnapshot(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	ctx := sandbox.WithSnapshot(context.Background(), snap)
 	done := make(chan []executedToolCall, 1)
 	go func() {
-		done <- a.executeToolCallsOrdered([]provider.ToolCall{
+		done <- a.executeToolCallsOrderedContext(ctx, []provider.ToolCall{
 			{Name: "web_search", Arguments: "{}"},
 			{Name: "terminal", Arguments: "{}"},
 		}, true, nil, map[string]int{}, map[string]string{}, 1, false)

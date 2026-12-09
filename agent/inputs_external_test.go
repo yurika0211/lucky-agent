@@ -10,6 +10,7 @@ import (
 	"github.com/yurika0211/lucky-agent/agent"
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
@@ -47,6 +48,14 @@ func minimalInputs(t *testing.T) agent.Inputs {
 
 func TestNewWithInputsMinimalChat(t *testing.T) {
 	in := minimalInputs(t)
+	sbMgr, err := sandbox.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sbMgr.Set(sandbox.ModeDev); err != nil {
+		t.Fatal(err)
+	}
+	in.Sandbox = sbMgr
 	instance, err := agent.NewWithInputs(agent.Options{}, &in)
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +65,9 @@ func TestNewWithInputsMinimalChat(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	if err := instance.SetSandboxMode("dev"); err != nil {
+		t.Fatal(err)
+	}
 	sess := in.Sessions.New()
 	reply, err := instance.ChatWithSession(t.Context(), sess.ID, "hello")
 	if err != nil {

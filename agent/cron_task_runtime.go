@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
+	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
@@ -18,11 +19,12 @@ import (
 // cronTaskRuntime owns the execution dependencies of a scheduled task. Result
 // delivery is supplied separately so task closures do not retain the Agent.
 type cronTaskRuntime struct {
-	loop     *Loop
-	sessions *session.Manager
-	cfg      *config.Manager
-	gateway  *tool.Gateway
-	notify   func(map[string]string, cronNotificationPayload) error
+	loop           *Loop
+	sessions       *session.Manager
+	cfg            *config.Manager
+	gateway        *tool.Gateway
+	prepareSandbox func() (*sandbox.Snapshot, error)
+	notify         func(map[string]string, cronNotificationPayload) error
 }
 
 func cronExecutionSessionID(jobID string) string {
@@ -96,10 +98,31 @@ func (r cronTaskRuntime) buildTask(id string, mode cronTaskMode, command string,
 			if r.gateway == nil {
 				return fmt.Errorf("gateway is not initialized")
 			}
-			res, err := r.gateway.Execute("terminal", map[string]any{
+			var sbCtx context.Context = context.Background()
+			if r.prepareSandbox == nil {
+				return fmt.Errorf("%w: sandbox manager is unavailable", sandbox.ErrModeNotAuthorized)
+			}
+			snap, sbErr := r.prepareSandbox()
+			if sbErr != nil {
+				notificationErr := r.notify(metadata, cronNotificationPayload{
+					JobID:     id,
+					Mode:      mode.String(),
+					Command:   command,
+					Outcome:   "failed",
+					RawResult: sbErr.Error(),
+				})
+				return combineCronTaskAndNotificationError(sbErr, notificationErr)
+			}
+			defer snap.Close()
+			sbCtx = sandbox.WithSnapshot(sbCtx, snap)
+			res, err := r.gateway.ExecuteWithContext("terminal", map[string]any{
 				"command": command,
 				"timeout": 300,
-			}, "")
+			}, "", tool.ExecutionContext{
+				Context: sbCtx,
+				Source:  "cron",
+				Sandbox: snap,
+			})
 			if err != nil {
 				notificationErr := r.notify(metadata, cronNotificationPayload{
 					JobID:     id,

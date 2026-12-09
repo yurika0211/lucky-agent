@@ -62,6 +62,7 @@ func foregroundHarness(t *testing.T) (*Agent, *session.Session, LoopConfig) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = a.Close() })
+	authorizeTestAgentSandbox(t, a)
 	cfg := DefaultLoopConfig()
 	ApplyAgentLoopConfig(&cfg, mgr.Get().Agent)
 	cfg.AutoApprove = true
