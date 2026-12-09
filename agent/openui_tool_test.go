@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -39,29 +41,186 @@ func TestPresentUIKeepsTableAndStripsTreeFromModelNote(t *testing.T) {
 	}
 }
 
-func TestPresentUIDescriptionCarriesChartPolicy(t *testing.T) {
-	a := &Agent{tools: tool.NewRegistry()}
+func writeOpenUISkillFixture(t *testing.T, skillsDir string) {
+	t.Helper()
+	openuiDir := filepath.Join(skillsDir, "openui")
+	if err := os.MkdirAll(openuiDir, 0755); err != nil {
+		t.Fatalf("mkdir openui skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(openuiDir, "SKILL.md"), []byte("# openui\n\nOpenUI catalog policy.\n"), 0644); err != nil {
+		t.Fatalf("write openui SKILL.md: %v", err)
+	}
+}
+
+func TestPresentUIDescriptionPointsAtOpenUISkill(t *testing.T) {
+	a := &Agent{
+		tools: tool.NewRegistry(),
+		skills: []*tool.SkillInfo{
+			{Name: "openui", Available: true},
+		},
+	}
 	a.registerPresentUITool()
 	registered, ok := a.tools.Get(presentUIToolName)
 	if !ok {
 		t.Fatal("present_ui was not registered")
 	}
-	if !strings.Contains(registered.Description, "scatter") || !strings.Contains(registered.Description, "window") {
-		t.Fatalf("description missing chart policy: %s", registered.Description)
+	desc := registered.Description
+	for _, want := range []string{"tree", "skill_read", "openui"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("description missing %q: %s", want, desc)
+		}
 	}
-	if !strings.Contains(registered.Description, presentUIPolicy) {
-		t.Fatal("description does not reference presentUIPolicy")
+	for _, absent := range []string{
+		"OpenUI policy:",
+		"Do not invent Box",
+		"values.window",
+		"bar|line|area|pie|scatter",
+	} {
+		if strings.Contains(desc, absent) {
+			t.Fatalf("description still contains policy text %q: %s", absent, desc)
+		}
 	}
-	if !strings.Contains(registered.Description, "series") &&
-		!strings.Contains(registered.Description, "start") &&
-		!strings.Contains(registered.Description, "mix") {
-		t.Fatal("description missing mix, series, or start")
+}
+
+func TestOpenUIPolicyStaysOutOfInjectedContext(t *testing.T) {
+	a := &Agent{
+		tools: tool.NewRegistry(),
+		skills: []*tool.SkillInfo{
+			{Name: "openui", Available: true},
+		},
 	}
-	if !strings.Contains(registered.Description, "again") &&
-		!strings.Contains(registered.Description, "stays") &&
-		!strings.Contains(registered.Description, "keep") {
-		t.Fatal("description missing actions keep-tree language")
+	a.registerPresentUITool()
+	registered, ok := a.tools.Get(presentUIToolName)
+	if !ok {
+		t.Fatal("present_ui was not registered")
 	}
+	policy := a.buildToolPolicyPromptBlock()
+	for _, label := range []struct {
+		name string
+		text string
+	}{
+		{"tool description", registered.Description},
+		{"tool policy", policy},
+	} {
+		for _, absent := range []string{
+			"OpenUI policy:",
+			"Do not invent Box",
+			"bar|line|area|pie|scatter",
+			"values.window",
+			"Table: columns, rows",
+		} {
+			if strings.Contains(label.text, absent) {
+				t.Fatalf("%s still contains policy text %q", label.name, absent)
+			}
+		}
+	}
+	if !strings.Contains(policy, "openui") || !strings.Contains(policy, "present_ui") {
+		t.Fatalf("tool policy should point at the openui skill: %s", policy)
+	}
+}
+
+func assertOpenUIFallbackGuidance(t *testing.T, a *Agent, label string) {
+	t.Helper()
+	registered, ok := a.tools.Get(presentUIToolName)
+	if !ok {
+		t.Fatalf("%s: present_ui was not registered", label)
+	}
+	desc := registered.Description
+	policy := a.buildToolPolicyPromptBlock()
+
+	for _, absent := range []string{"skill_read", "Read the openui skill"} {
+		if strings.Contains(desc, absent) {
+			t.Fatalf("%s: fallback tool description must not contain %q: %s", label, absent, desc)
+		}
+		if strings.Contains(policy, absent) {
+			t.Fatalf("%s: fallback tool policy must not contain %q: %s", label, absent, policy)
+		}
+	}
+	for _, want := range []string{"tree_id", "nodes", "Table", "Chart", "bar|line|area|pie|scatter", "List", "Actions"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("%s: fallback tool description missing %q: %s", label, want, desc)
+		}
+	}
+	for _, want := range []string{"present_ui", "Table", "Chart", "List", "Actions"} {
+		if !strings.Contains(policy, want) {
+			t.Fatalf("%s: fallback tool policy missing %q: %s", label, want, policy)
+		}
+	}
+}
+
+func TestPresentUIFallbackWhenOpenUISkillMissing(t *testing.T) {
+	t.Run("nil skills", func(t *testing.T) {
+		a := &Agent{tools: tool.NewRegistry()}
+		a.registerPresentUITool()
+		assertOpenUIFallbackGuidance(t, a, "nil skills")
+	})
+
+	t.Run("empty skills dir", func(t *testing.T) {
+		emptyDir := t.TempDir()
+		a := &Agent{tools: tool.NewRegistry()}
+		a.registerPresentUITool()
+		if _, err := a.LoadSkills(emptyDir); err != nil {
+			t.Fatalf("LoadSkills(empty): %v", err)
+		}
+		assertOpenUIFallbackGuidance(t, a, "empty skills dir")
+	})
+}
+
+func TestPresentUIFallbackWhenOpenUISkillDisabledOrUnhealthy(t *testing.T) {
+	t.Run("disabled in skill registry", func(t *testing.T) {
+		skillsDir := t.TempDir()
+		writeOpenUISkillFixture(t, skillsDir)
+
+		a := &Agent{tools: tool.NewRegistry()}
+		a.registerPresentUITool()
+		if _, err := a.LoadSkills(skillsDir); err != nil {
+			t.Fatalf("LoadSkills: %v", err)
+		}
+		registered, _ := a.tools.Get(presentUIToolName)
+		if !strings.Contains(registered.Description, "skill_read") {
+			t.Fatalf("expected skill_read guidance when openui skill is enabled, got: %s", registered.Description)
+		}
+
+		if err := a.SkillRegistry().Disable("openui"); err != nil {
+			t.Fatalf("Disable(openui): %v", err)
+		}
+		a.registerPresentUITool()
+		assertOpenUIFallbackGuidance(t, a, "disabled skill")
+	})
+
+	t.Run("unhealthy skill info", func(t *testing.T) {
+		a := &Agent{
+			tools: tool.NewRegistry(),
+			skills: []*tool.SkillInfo{
+				{Name: "openui", Available: false},
+			},
+		}
+		a.registerPresentUITool()
+		assertOpenUIFallbackGuidance(t, a, "unhealthy skill")
+	})
+
+	t.Run("load skills refreshes present_ui description", func(t *testing.T) {
+		withOpenUI := t.TempDir()
+		writeOpenUISkillFixture(t, withOpenUI)
+		withoutOpenUI := t.TempDir()
+
+		a := &Agent{tools: tool.NewRegistry()}
+		a.registerPresentUITool()
+		assertOpenUIFallbackGuidance(t, a, "before LoadSkills")
+
+		if _, err := a.LoadSkills(withOpenUI); err != nil {
+			t.Fatalf("LoadSkills(withOpenUI): %v", err)
+		}
+		registered, _ := a.tools.Get(presentUIToolName)
+		if !strings.Contains(registered.Description, "skill_read") {
+			t.Fatalf("expected LoadSkills to switch present_ui to skill_read, got: %s", registered.Description)
+		}
+
+		if _, err := a.LoadSkills(withoutOpenUI); err != nil {
+			t.Fatalf("LoadSkills(withoutOpenUI): %v", err)
+		}
+		assertOpenUIFallbackGuidance(t, a, "after LoadSkills(withoutOpenUI)")
+	})
 }
 
 func TestPresentUIEmptyTreeStaysMarkdown(t *testing.T) {

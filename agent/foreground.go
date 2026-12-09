@@ -102,10 +102,18 @@ func (a *Agent) openForeground(sess *session.Session) (*autonomy.TaskQueue, erro
 // runForeground owns the entire execution lifetime. The store is deliberately
 // separate from autonomy: no dispatcher ever polls these records.
 func (a *Agent) runForeground(ctx context.Context, sess *session.Session, input UserTurnInput, cfg LoopConfig, snapshot providerSnapshot) (*LoopResult, error) {
+	a.ensureLifecycle()
+	admitted, admitDone, admitErr := a.lifecycle.Admit(ctx)
+	if admitErr != nil {
+		return nil, admitErr
+	}
+	ctx = admitted
 	if _, loaded := a.foregroundActive.LoadOrStore(sess.ID, struct{}{}); loaded {
+		admitDone()
 		return nil, fmt.Errorf("该会话已有前台任务正在运行，请先等待或取消")
 	}
 	defer a.foregroundActive.Delete(sess.ID)
+	defer admitDone()
 	q, err := a.openForeground(sess)
 	if err != nil {
 		return nil, fmt.Errorf("前台恢复记录不可用: %w", err)
@@ -343,11 +351,8 @@ func (a *Agent) finishForegroundMemory(sess *session.Session, input UserTurnInpu
 	if a.metrics != nil && !streamRecordsChatAtEntry(input.Scope.Platform) {
 		a.metrics.RecordChatRequest()
 	}
-	if result != nil {
-		if sess != nil {
-			a.setMeasuredSession(sess.ID)
-		}
-		a.recordUsageAndTTFT(result.Usage, result.LastTTFT)
+	if result != nil && result.State == StateDone {
+		a.recordUsageAndTTFT(sessionIDOf(sess), result.Usage, result.LastTTFT)
 	}
 }
 

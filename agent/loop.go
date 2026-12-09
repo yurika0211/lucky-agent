@@ -142,9 +142,14 @@ type LoopConfig struct {
 	SessionID              string              // 当前回合的会话作用域（临时工具使用）
 	Sandbox                *sandbox.Snapshot   // task-scoped execution boundary
 	RunID                  string              // one user turn, shared by its tool results
-	Profile                RequestProfile      // resource profile selected before tool gating
-	ProfileSource          string              // profile decision source
-	ProfileConfidence      float32             // classifier hint, not a calibrated probability
+	// turn is the admitted slice for this call. Nil on paths that have not
+	// entered ResourceOwner. It is not a second copy of the session.
+	turn *TurnContext
+	// task is set only for a durable or foreground slice. Ordinary chat leaves it nil.
+	task              *TaskExecutionContext
+	Profile           RequestProfile // resource profile selected before tool gating
+	ProfileSource     string         // profile decision source
+	ProfileConfidence float32        // classifier hint, not a calibrated probability
 	// Set by ApplyAgentLoopConfig when agent.max_iterations / timeout_seconds
 	// are copied. Profile caps must not lower those values.
 	maxIterationsFromConfig bool
@@ -533,6 +538,22 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	} else {
 		turnProvider = l.runtime.providerSnapshotForProfile(turnProvider, profile.Profile)
 	}
+	turnSessionID := ""
+	if sess != nil {
+		turnSessionID = sess.ID
+	}
+	if strings.TrimSpace(loopCfg.RunID) == "" {
+		loopCfg.RunID = fmt.Sprintf("run-%d", time.Now().UnixNano())
+	}
+	loopCfg.turn = &TurnContext{
+		RunID:    loopCfg.RunID,
+		Session:  turnSessionID,
+		Provider: turnProvider,
+		Sandbox:  loopCfg.Sandbox,
+		Ctx:      ctx,
+	}
+	turnProvider = loopCfg.turn.Provider
+	ctx = loopCfg.turn.Ctx
 	sessionID := ""
 	if sess != nil {
 		sessionID = sess.ID
@@ -551,12 +572,12 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 
 	if loopCfg.Execution != nil {
 		l.runtime.applyIntentToolGating(&loopCfg, routingText)
-		l.runtime.applyVisionToolPolicy(&loopCfg, turnProvider)
+		l.runtime.applyVisionToolPolicy(&loopCfg, loopCfg.turn.Provider)
 		if l.options.RunDurable == nil {
 			err = fmt.Errorf("durable loop coordinator not initialized")
 			return nil, err
 		}
-		result, err = l.options.RunDurable(ctx, sess, turnInput, loopCfg, turnProvider)
+		result, err = l.options.RunDurable(loopCfg.turn.Ctx, sess, turnInput, loopCfg, loopCfg.turn.Provider)
 		return result, err
 	}
 	if l.options.UseForeground != nil && l.options.UseForeground(sess, loopCfg) {
@@ -564,11 +585,11 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 			err = fmt.Errorf("foreground loop coordinator not initialized")
 			return nil, err
 		}
-		result, err = l.options.RunForeground(ctx, sess, turnInput, loopCfg, turnProvider)
+		result, err = l.options.RunForeground(loopCfg.turn.Ctx, sess, turnInput, loopCfg, loopCfg.turn.Provider)
 		return result, err
 	}
 	l.runtime.applyIntentToolGating(&loopCfg, routingText)
-	l.runtime.applyVisionToolPolicy(&loopCfg, turnProvider)
+	l.runtime.applyVisionToolPolicy(&loopCfg, loopCfg.turn.Provider)
 	l.runtime.applyStoryModePolicy(sess, &loopCfg, routingText)
 	loopCfg.eventContext = withPluginCallPolicy(ctx, loopCfg, turnInput.Scope, routingText)
 
@@ -633,11 +654,10 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 			attribute.Int64("agent.duration_ms", time.Since(startAt).Milliseconds()),
 		)
 		logger.Info("agent loop finished", fields...)
-		if result != nil {
-			if marker, ok := l.runtime.(interface{ setMeasuredSession(string) }); ok {
-				marker.setMeasuredSession(sessionID)
-			}
-			recordRuntimeUsage(l.runtime, result.Usage, result.LastTTFT)
+		// A provider error or a cancelled context returns before this line.
+		// Only a finished answer refreshes the compact measurement.
+		if result != nil && err == nil && (ctx == nil || ctx.Err() == nil) {
+			recordRuntimeUsage(l.runtime, sessionID, result.Usage, result.LastTTFT, true)
 		}
 	}()
 
@@ -649,20 +669,20 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	}
 	finalizer := newLoopFinalizer(l.runtime, l.options.AppendRunningTaskNotice, result, sess, loopCfg, sessionID, routingText)
 	loopState := newLoopRuntimeState()
-	loopState.provider = turnProvider
+	loopState.provider = loopCfg.turn.Provider
 	loopState.toolExecutionGuard = configuredTurnToolGuard(routingText, loopCfg)
 	loopState.artifactGuard = artifact.NewGuard(routingText)
 	memoryGate := l.runtime.buildMemoryToolGate(routingText, turnInput.Scope, loopCfg.DisabledTools)
 
 	// 构建初始消息
-	l.runtime.maybeAutoCompactSessionWithProvider(ctx, sess, routingText, loopCfg.Ephemeral, turnProvider, compactProgressEmitter(loopCfg))
+	l.runtime.maybeAutoCompactSessionWithProvider(loopCfg.turn.Ctx, sess, routingText, loopCfg.Ephemeral, loopCfg.turn.Provider, compactProgressEmitter(loopCfg))
 	buildOpts := contextBuildOptionsForProfileSource(loopCfg.Profile, loopCfg.ProfileSource)
 	buildOpts.DisabledTools = append([]string(nil), loopCfg.DisabledTools...)
 	var messages []provider.Message
 	if prefetch != nil {
-		messages = prefetcher.buildContextMessagesWithPrefetch(ctx, sess, turnInput, buildOpts, turnProvider, prefetch)
+		messages = prefetcher.buildContextMessagesWithPrefetch(loopCfg.turn.Ctx, sess, turnInput, buildOpts, loopCfg.turn.Provider, prefetch)
 	} else {
-		messages = l.runtime.buildContextMessagesForInputWithProvider(ctx, sess, turnInput, buildOpts, turnProvider)
+		messages = l.runtime.buildContextMessagesForInputWithProvider(loopCfg.turn.Ctx, sess, turnInput, buildOpts, loopCfg.turn.Provider)
 	}
 	messages = appendRequestProfileClosingMessage(messages, loopCfg)
 	if sess != nil {

@@ -45,50 +45,49 @@ import (
 
 // Agent 是 LuckyAgent 的核心 Agent
 type Agent struct {
-	injectedInputs   bool
-	closeResources   func() error
-	closeOnce        sync.Once
-	closeError       error
-	foregroundActive sync.Map // session ID -> active caller; removed when the request ends
-	sessionCalls     sync.Map // *sessionCall -> active model/tool request
-	recaps           *recapService
-	loopMu           sync.Mutex
-	loop             *Loop
-	cfg              *config.Manager
-	soul             *soul.Soul
-	tmplMgr          *soul.TemplateManager  // SOUL 模板管理器
-	provider         provider.Provider      // 当前活跃 provider (可能是 FallbackChain)
-	providerMu       sync.RWMutex           // protects the default provider/model selection
-	registry         *provider.Registry     // provider 注册表
-	catalog          *provider.ModelCatalog // 模型目录
-	modelDiscovery   *provider.ModelDiscovery
-	tokenStore       *provider.TokenStore // token 存储
-	memory           memory.RuntimeStore
-	shortTerms       memory.SessionShortTermStore
-	midTerm          memory.MidTermStore // 中期会话摘要存储
-	sessions         *session.Manager
-	tools            *tool.Registry
-	toolServices     *tool.Services
-	gateway          *tool.Gateway           // 统一工具网关
-	hitl             *HITLGate               // 本地工具审批和 ask_user 等待
-	skillInstaller   func(ctx context.Context, name, source string) error
+	resources          *RuntimeResources
+	lifecycle          *ResourceOwner
+	closeError         error
+	foregroundActive   sync.Map // session ID -> active caller; removed when the request ends
+	sessionCalls       sync.Map // *sessionCall -> active model/tool request
+	recaps             *recapService
+	loopMu             sync.Mutex
+	loop               *Loop
+	cfg                *config.Manager
+	soul               *soul.Soul
+	tmplMgr            *soul.TemplateManager  // SOUL 模板管理器
+	provider           provider.Provider      // 当前活跃 provider (可能是 FallbackChain)
+	providerMu         sync.RWMutex           // protects the default provider/model selection
+	registry           *provider.Registry     // provider 注册表
+	catalog            *provider.ModelCatalog // 模型目录
+	modelDiscovery     *provider.ModelDiscovery
+	tokenStore         *provider.TokenStore // token 存储
+	memory             memory.RuntimeStore
+	shortTerms         memory.SessionShortTermStore
+	midTerm            memory.MidTermStore // 中期会话摘要存储
+	sessions           *session.Manager
+	tools              *tool.Registry
+	toolServices       *tool.Services
+	gateway            *tool.Gateway // 统一工具网关
+	hitl               *HITLGate     // 本地工具审批和 ask_user 等待
+	skillInstaller     func(ctx context.Context, name, source string) error
 	comparisonMeter    *skillComparisonMeter
 	collaborationModel func(context.Context, string, string, providerSnapshot) (string, error)
 	delegatePaused     sync.Map // task id -> paused after a no-progress review
 	delegateCleanupErr error
-	hooks            *hook.Runner            // 工具执行前后的 hook 运行器
-	msgGateway       *gateway.GatewayManager // 消息平台网关
-	sessionEvents    func(sessionID, content string)
-	mcpClient        *mcpclient.Manager      // Runtime-owned MCP connections
-	delegate         *tool.DelegateManager   // 子代理委派管理器
-	contextWin       *contextx.ContextWindow // 上下文窗口管理器
-	contextEst       *contextx.TokenEstimator
-	ragManager       *rag.RAGManager         // RAG 知识库管理器
-	ragPersist       *rag.Persistence        // RAG 持久化
-	streamIndexer    *rag.StreamIndexer      // 流式索引器
-	embedderReg      *embedder.Registry      // 嵌入模型注册表
-	collabReg        *collab.Registry        // Agent 协作注册表
-	collabMgr        *collab.DelegateManager // 协作任务管理器
+	hooks              *hook.Runner            // 工具执行前后的 hook 运行器
+	msgGateway         *gateway.GatewayManager // 消息平台网关
+	sessionEvents      func(sessionID, content string)
+	mcpClient          *mcpclient.Manager      // Runtime-owned MCP connections
+	delegate           *tool.DelegateManager   // 子代理委派管理器
+	contextWin         *contextx.ContextWindow // 上下文窗口管理器
+	contextEst         *contextx.TokenEstimator
+	ragManager         *rag.RAGManager         // RAG 知识库管理器
+	ragPersist         *rag.Persistence        // RAG 持久化
+	streamIndexer      *rag.StreamIndexer      // 流式索引器
+	embedderReg        *embedder.Registry      // 嵌入模型注册表
+	collabReg          *collab.Registry        // Agent 协作注册表
+	collabMgr          *collab.DelegateManager // 协作任务管理器
 	// skillMu guards the published skill fields below. It is a plain data guard:
 	// never call into SkillRegistry or tool.Registry while holding it, or you
 	// introduce a lock order that nothing else in the process observes.
@@ -145,7 +144,6 @@ type Agent struct {
 	autoCompactFailures        map[string]int
 	precompute                 *compactPrecomputeState
 	precomputeMu               sync.RWMutex
-	measuredSessionID          string
 	autoCompactNoBenefitUntil  map[string]time.Time
 	activeModel                string
 	activeAPIBase              string
@@ -614,8 +612,9 @@ func (a *Agent) chatWithSessionInput(ctx context.Context, sess *session.Session,
 	if !streamRecordsChatAtEntry(input.Scope.Platform) && a.metrics != nil {
 		a.metrics.RecordChatRequest()
 	}
-	a.setMeasuredSession(sess.ID)
-	a.recordUsageAndTTFT(result.Usage, result.LastTTFT)
+	if err == nil && (ctx == nil || ctx.Err() == nil) {
+		a.recordUsageAndTTFT(sessionIDOf(sess), result.Usage, result.LastTTFT)
+	}
 	a.recordProactiveChatEvent(sess, input, response, len(result.ToolCalls), nil)
 
 	return response, nil
@@ -1241,15 +1240,6 @@ func (a *Agent) SwitchModel(modelID string) error {
 	return a.SwitchModelKind(config.ModelKindChat, modelID, SwitchModelOptions{})
 }
 
-// MCPClient is retained for in-process compatibility. Hosts should inject the
-// narrower MCPAdmin management port into command handlers.
-func (a *Agent) MCPClient() *mcpclient.Manager {
-	if a == nil {
-		return nil
-	}
-	return a.mcpClient
-}
-
 func (a *Agent) MCPAdmin() mcpclient.Admin {
 	if a == nil || a.mcpClient == nil {
 		return nil
@@ -1540,6 +1530,10 @@ func (a *Agent) LoadSkills(skillsDir string) (int, error) {
 	a.skills = skills
 	a.skillsDir = skillsDir
 	a.skillMu.Unlock()
+
+	if _, ok := a.tools.Get(presentUIToolName); ok {
+		a.registerPresentUITool()
+	}
 
 	return len(skills), nil
 }
@@ -1901,88 +1895,135 @@ func (a *Agent) CollabManager() *collab.DelegateManager {
 	return a.collabMgr
 }
 
-// Close 释放资源，保存持久化数据
+// Close delegates to ResourceOwner. Admission stops before cancellation,
+// and owned resources are released only after managed turns leave.
 func (a *Agent) Close() error {
 	if a == nil {
 		return nil
 	}
+	a.ensureLifecycle()
+	return a.lifecycle.Close()
+}
+
+func (a *Agent) ensureLifecycle() {
+	a.loopMu.Lock()
+	defer a.loopMu.Unlock()
+	if a.lifecycle != nil {
+		return
+	}
+	if a.resources == nil {
+		a.resources = &RuntimeResources{}
+		a.registerLegacyReleaseHooks(a.resources)
+	}
+	a.lifecycle = newResourceOwner(a.releaseOwnedResources)
+}
+
+func (a *Agent) registerLegacyReleaseHooks(r *RuntimeResources) {
+	if r == nil {
+		return
+	}
+	r.AddReleaseHook(func() error {
+		if a.toolServices == nil {
+			return nil
+		}
+		if err := a.toolServices.Close(); err != nil {
+			return fmt.Errorf("close tool services: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.autonomy == nil || !a.autonomy.Status().Started {
+			return nil
+		}
+		if err := a.autonomy.Stop(); err != nil {
+			return fmt.Errorf("stop autonomy: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.cronEngine != nil {
+			a.cronEngine.Stop()
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.proactiveRuntime == nil {
+			return nil
+		}
+		if err := a.proactiveRuntime.Stop(); err != nil {
+			return fmt.Errorf("stop proactive runtime: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.memory == nil {
+			return nil
+		}
+		if err := a.memory.Close(); err != nil {
+			return fmt.Errorf("close memory: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.proactiveStore == nil {
+			return nil
+		}
+		if err := a.proactiveStore.Close(); err != nil {
+			return fmt.Errorf("close proactive store: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.computerMgr == nil {
+			return nil
+		}
+		if err := a.computerMgr.Close(); err != nil {
+			return fmt.Errorf("close computer manager: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.mcpClient == nil {
+			return nil
+		}
+		if err := a.mcpClient.Close(); err != nil {
+			return fmt.Errorf("close MCP manager: %w", err)
+		}
+		return nil
+	})
+	r.AddReleaseHook(func() error {
+		if a.ragManager != nil && a.ragManager.IsSQLite() {
+			if err := a.ragManager.CloseStore(); err != nil {
+				return fmt.Errorf("close sqlite store: %w", err)
+			}
+			return nil
+		}
+		if a.ragPersist != nil && a.ragManager != nil {
+			if err := a.ragPersist.Save(a.ragManager); err != nil {
+				return fmt.Errorf("save RAG index: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// releaseOwnedResources runs common runtime shutdown followed by the release
+// hooks registered at construction time.
+func (a *Agent) releaseOwnedResources() error {
 	a.stopBackgroundTerminalWatchers()
-	a.recaps.close()
-	if a.injectedInputs {
-		a.closeOnce.Do(func() {
-			a.stopAutonomyResultReporter()
-			if a.heartbeatSvc != nil {
-				a.closeError = a.heartbeatSvc.Stop()
-			}
-			if a.closeResources != nil {
-				if err := a.closeResources(); err != nil && a.closeError == nil {
-					a.closeError = err
-				}
-			}
-		})
-		return a.closeError
+	if a.recaps != nil {
+		a.recaps.close()
 	}
-
+	a.stopAutonomyResultReporter()
 	var firstErr error
-
-	if a.toolServices != nil {
-		if err := a.toolServices.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close tool services: %w", err)
-		}
-	}
-
-	if a.autonomy != nil && a.autonomy.Status().Started {
-		a.stopAutonomyResultReporter()
-		if err := a.autonomy.Stop(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("stop autonomy: %w", err)
-		}
-	}
-	if a.cronEngine != nil {
-		a.cronEngine.Stop()
-	}
 	if a.heartbeatSvc != nil {
-		if err := a.heartbeatSvc.Stop(); err != nil && firstErr == nil {
+		if err := a.heartbeatSvc.Stop(); err != nil {
 			firstErr = fmt.Errorf("stop heartbeat: %w", err)
 		}
 	}
-	if a.proactiveRuntime != nil {
-		if err := a.proactiveRuntime.Stop(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("stop proactive runtime: %w", err)
-		}
+	if err := a.resources.Release(); err != nil && firstErr == nil {
+		firstErr = err
 	}
-	if a.memory != nil {
-		if err := a.memory.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close memory: %w", err)
-		}
-	}
-	if a.proactiveStore != nil {
-		if err := a.proactiveStore.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close proactive store: %w", err)
-		}
-	}
-	if a.computerMgr != nil {
-		if err := a.computerMgr.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close computer manager: %w", err)
-		}
-	}
-	if a.mcpClient != nil {
-		if err := a.mcpClient.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close MCP manager: %w", err)
-		}
-	}
-
-	// SQLite 后端自动持久化，只需关闭连接
-	if a.ragManager != nil && a.ragManager.IsSQLite() {
-		if err := a.ragManager.CloseStore(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("close sqlite store: %w", err)
-		}
-	} else if a.ragPersist != nil && a.ragManager != nil {
-		// 内存后端：关闭时保存到 JSON
-		if err := a.ragPersist.Save(a.ragManager); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("save RAG index: %w", err)
-		}
-	}
-
 	return firstErr
 }
 

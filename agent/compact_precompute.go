@@ -6,31 +6,33 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/session"
 )
 
 // The published runtime ContextConfig cannot carry these keys. They live in
 // config.example.json and are read here with the defaults from #528.
 const (
-	defaultCompactBackground             = true
-	defaultCompactPrecomputeLeadTokens   = 60000
-	defaultCompactPrecomputeMaxFailures  = 2
-	defaultCompactCacheMarginSeconds     = 30
-	defaultCompactKeepTokens             = 15000
-	defaultCompactChunkFallback          = true
-	defaultCompactCacheLifetime          = 5 * time.Minute
-	compactEvidenceBlockHeader           = "Source evidence:"
+	defaultCompactBackground            = true
+	defaultCompactPrecomputeLeadTokens  = 60000
+	defaultCompactPrecomputeMaxFailures = 2
+	defaultCompactCacheMarginSeconds    = 30
+	defaultCompactKeepTokens            = 15000
+	defaultCompactChunkFallback         = true
+	defaultCompactCacheLifetime         = 5 * time.Minute
+	compactEvidenceBlockHeader          = "Source evidence:"
 )
 
 type compactSettings struct {
-	Background       bool
-	LeadTokens       int
-	MaxFailures      int
-	CacheMargin      time.Duration
-	KeepTokens       int
-	ChunkFallback    bool
-	CacheLifetime    time.Duration
+	Background    bool
+	LeadTokens    int
+	MaxFailures   int
+	CacheMargin   time.Duration
+	KeepTokens    int
+	ChunkFallback bool
+	CacheLifetime time.Duration
 }
 
 func (a *Agent) compactSettings() compactSettings {
@@ -44,30 +46,117 @@ func (a *Agent) compactSettings() compactSettings {
 		CacheLifetime: defaultCompactCacheLifetime,
 	}
 	if a == nil || a.cfg == nil {
+		a.logCompactSettings(settings, "no config manager", compactDefaultKeys(), nil)
 		return settings
 	}
 	cfg := a.cfg.Get()
 	if cfg == nil {
+		a.logCompactSettings(settings, "empty config", compactDefaultKeys(), nil)
 		return settings
 	}
+
+	// #531: these six keys are formal config.ContextConfig fields now. Compare
+	// the resolved formal values against DefaultConfig().Context.CompactSettings()
+	// so in-memory Set() calls take effect immediately without requiring Save(),
+	// and legacy Extra["context.compact_*"] still acts as fallback when the formal
+	// field is still at its default.
+	def := config.DefaultConfig().Context.CompactSettings()
+	resolved := cfg.Context.CompactSettings()
+	var fromDefault []string
+	var legacy []string
 	extra := cfg.Extra
-	if !compactExtraBool(extra, "context.compact_background", settings.Background) {
-		settings.Background = false
+
+	if resolved.Background != def.Background {
+		settings.Background = resolved.Background
+	} else if _, ok := extra["context.compact_background"]; ok {
+		settings.Background = compactExtraBool(extra, "context.compact_background", settings.Background)
+		legacy = append(legacy, "compact_background")
+	} else {
+		fromDefault = append(fromDefault, "compact_background")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_precompute_lead_tokens"); ok && n > 0 {
+	if resolved.PrecomputeLeadTokens != def.PrecomputeLeadTokens {
+		settings.LeadTokens = resolved.PrecomputeLeadTokens
+	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_lead_tokens"); ok && n > 0 {
 		settings.LeadTokens = n
+		legacy = append(legacy, "compact_precompute_lead_tokens")
+	} else {
+		fromDefault = append(fromDefault, "compact_precompute_lead_tokens")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_precompute_max_failures"); ok && n > 0 {
+	if resolved.PrecomputeMaxFailures != def.PrecomputeMaxFailures {
+		settings.MaxFailures = resolved.PrecomputeMaxFailures
+	} else if n, ok := compactExtraInt(extra, "context.compact_precompute_max_failures"); ok && n > 0 {
 		settings.MaxFailures = n
+		legacy = append(legacy, "compact_precompute_max_failures")
+	} else {
+		fromDefault = append(fromDefault, "compact_precompute_max_failures")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 {
+	if resolved.CacheMarginSeconds != def.CacheMarginSeconds {
+		settings.CacheMargin = time.Duration(resolved.CacheMarginSeconds) * time.Second
+	} else if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 {
 		settings.CacheMargin = time.Duration(n) * time.Second
+		legacy = append(legacy, "compact_cache_margin_seconds")
+	} else {
+		fromDefault = append(fromDefault, "compact_cache_margin_seconds")
 	}
-	if n, ok := compactExtraInt(extra, "context.compact_keep_tokens"); ok && n > 0 {
+	if resolved.KeepTokens != def.KeepTokens {
+		settings.KeepTokens = resolved.KeepTokens
+	} else if n, ok := compactExtraInt(extra, "context.compact_keep_tokens"); ok && n > 0 {
 		settings.KeepTokens = n
+		legacy = append(legacy, "compact_keep_tokens")
+	} else {
+		fromDefault = append(fromDefault, "compact_keep_tokens")
 	}
-	settings.ChunkFallback = compactExtraBool(extra, "context.compact_chunk_fallback", settings.ChunkFallback)
+	if resolved.ChunkFallback != def.ChunkFallback {
+		settings.ChunkFallback = resolved.ChunkFallback
+	} else if _, ok := extra["context.compact_chunk_fallback"]; ok {
+		settings.ChunkFallback = compactExtraBool(extra, "context.compact_chunk_fallback", settings.ChunkFallback)
+		legacy = append(legacy, "compact_chunk_fallback")
+	} else {
+		fromDefault = append(fromDefault, "compact_chunk_fallback")
+	}
+
+	a.logCompactSettings(settings, "", fromDefault, legacy)
 	return settings
+}
+
+// compactDefaultKeys names every knob when there is no config to read.
+func compactDefaultKeys() []string {
+	return []string{
+		"compact_background",
+		"compact_precompute_lead_tokens",
+		"compact_precompute_max_failures",
+		"compact_cache_margin_seconds",
+		"compact_keep_tokens",
+		"compact_chunk_fallback",
+	}
+}
+
+func (a *Agent) logCompactSettings(settings compactSettings, reason string, fromDefault, legacy []string) {
+	emit := func() {
+		fields := []any{
+			"background", settings.Background,
+			"precompute_lead_tokens", settings.LeadTokens,
+			"precompute_max_failures", settings.MaxFailures,
+			"cache_margin_seconds", int(settings.CacheMargin / time.Second),
+			"keep_tokens", settings.KeepTokens,
+			"chunk_fallback", settings.ChunkFallback,
+		}
+		if reason != "" {
+			fields = append(fields, "reason", reason)
+		}
+		if len(fromDefault) > 0 {
+			fields = append(fields, "using_default", strings.Join(fromDefault, ","))
+		}
+		if len(legacy) > 0 {
+			fields = append(fields, "legacy_extra", strings.Join(legacy, ","))
+		}
+		logger.Info("compact config: resolved", fields...)
+	}
+	if a != nil {
+		a.compactPrecompute().logOnce.Do(emit)
+	} else {
+		emit()
+	}
 }
 
 func compactExtraBool(extra map[string]string, key string, fallback bool) bool {
@@ -116,17 +205,33 @@ type precomputedCompact struct {
 }
 
 type compactPrecomputeState struct {
-	mu         sync.Mutex
-	current    map[string]*precomputedCompact
-	failures   map[string]int
-	stopped    map[string]bool
+	mu            sync.Mutex
+	current       map[string]*precomputedCompact
+	failures      map[string]int
+	stopped       map[string]bool
 	generation    map[string]uint64
 	measuredAt    map[string]time.Time
 	cacheLifetime time.Duration
+	// logOnce keeps the resolved-settings line to one per Agent, not one per
+	// process, without adding a field to Agent itself.
+	logOnce sync.Once
 }
 
+// compactPrecomputePublish is nil in production. Tests set it to pause between
+// observing a nil a.precompute and writing the new state, so a lost update is
+// deterministic. The hook runs only on the first publish, while precomputeMu
+// is held, and must not touch that lock.
+var compactPrecomputePublish func()
+
 func (a *Agent) compactPrecompute() *compactPrecomputeState {
+	// precomputeMu publishes the pointer. An unsynchronized nil check races
+	// with the first write when two goroutines record the first measurement.
+	a.precomputeMu.Lock()
+	defer a.precomputeMu.Unlock()
 	if a.precompute == nil {
+		if compactPrecomputePublish != nil {
+			compactPrecomputePublish()
+		}
 		a.precompute = &compactPrecomputeState{
 			current:    map[string]*precomputedCompact{},
 			failures:   map[string]int{},
@@ -136,6 +241,16 @@ func (a *Agent) compactPrecompute() *compactPrecomputeState {
 		}
 	}
 	return a.precompute
+}
+
+func (a *Agent) peekCompactPrecompute() *compactPrecomputeState {
+	if a == nil {
+		return nil
+	}
+	a.precomputeMu.RLock()
+	state := a.precompute
+	a.precomputeMu.RUnlock()
+	return state
 }
 
 func (a *Agent) noteMeasuredPrompt(sessionID string, at time.Time) {
@@ -148,16 +263,21 @@ func (a *Agent) noteMeasuredPrompt(sessionID string, at time.Time) {
 	state.mu.Unlock()
 }
 
-// recordMeasuredPromptUsage stores the time of a provider response that
-// reported prompt tokens. recordUsageAndTTFT is the only caller. A response
-// with no prompt tokens is not a measurement.
+// recordMeasuredPromptUsage stores the wall-clock time a provider round
+// completed for this session. recordUsageAndTTFT is the only caller. The loop
+// calls it only after a finished answer, and the stream skips it when the
+// round ended in cancellation or timeout.
+//
+// The stored value is a completion timestamp, not a token measurement and not
+// an estimate. usage is ignored on purpose: cache warmth is decided by when
+// the last response finished, and some providers stream without usage.
+// Requiring usage here made the precompute gate impossible to satisfy for
+// those providers. An empty sessionID is ignored.
 func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.TokenUsage) {
-	if a == nil || sessionID == "" || usage == nil {
+	if a == nil || sessionID == "" {
 		return
 	}
-	if usage.InputTokens <= 0 && usage.TotalTokens <= 0 {
-		return
-	}
+	_ = usage
 	a.noteMeasuredPrompt(sessionID, time.Now())
 	if ttl := a.modelCacheLifetime(); ttl > 0 {
 		state := a.compactPrecompute()
@@ -167,23 +287,13 @@ func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.Toke
 	}
 }
 
-func (a *Agent) activeCompactSessionID() string {
-	if a == nil {
+// sessionIDOf is the nil-safe session id used by every caller that records a
+// provider round. Measurement is keyed by this id, never by shared state.
+func sessionIDOf(sess *session.Session) string {
+	if sess == nil {
 		return ""
 	}
-	a.precomputeMu.RLock()
-	id := a.measuredSessionID
-	a.precomputeMu.RUnlock()
-	return id
-}
-
-func (a *Agent) setMeasuredSession(sessionID string) {
-	if a == nil {
-		return
-	}
-	a.precomputeMu.Lock()
-	a.measuredSessionID = sessionID
-	a.precomputeMu.Unlock()
+	return strings.TrimSpace(sess.ID)
 }
 
 func (a *Agent) modelCacheLifetime() time.Duration {
@@ -204,7 +314,10 @@ func (a *Agent) invalidatePrecomputedCompact(sessionID, reason string) {
 	if a == nil || sessionID == "" {
 		return
 	}
-	state := a.compactPrecompute()
+	state := a.peekCompactPrecompute()
+	if state == nil {
+		return
+	}
 	state.mu.Lock()
 	delete(state.current, sessionID)
 	state.generation[sessionID]++
@@ -238,16 +351,16 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 		return
 	}
 	measured, measuredOK := state.measuredAt[sessionID]
-	state.mu.Unlock()
 	if !measuredOK || measured.IsZero() {
+		state.mu.Unlock()
 		logger.Info("compact precompute skipped: no measurement", "session_id", sessionID, "reason", "no measurement")
 		return
 	}
 	if time.Since(measured) > settings.CacheLifetime-settings.CacheMargin {
+		state.mu.Unlock()
 		logger.Info("compact precompute skipped: cache expired", "session_id", sessionID, "reason", "measured prompt response is older than cache lifetime minus margin")
 		return
 	}
-	state.mu.Lock()
 	lead := settings.LeadTokens
 	cycle := ceiling
 	if cycle < 0 {
@@ -295,10 +408,10 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 // takePrecomputedCompact returns a ready summary only when the anchor, model,
 // and tail still match. A miss leaves the caller on the synchronous path.
 func (a *Agent) takePrecomputedCompact(sessionID, anchor, model string, tailTokens, tailLimit int) (summary, evidence, source string, ok bool) {
-	if a == nil || a.precompute == nil {
+	state := a.peekCompactPrecompute()
+	if state == nil {
 		return "", "", "", false
 	}
-	state := a.precompute
 	state.mu.Lock()
 	job := state.current[sessionID]
 	state.mu.Unlock()

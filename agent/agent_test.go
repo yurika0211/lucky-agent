@@ -1131,7 +1131,7 @@ func TestAgent_Getters(t *testing.T) {
 		{"TemplateManager", a.TemplateManager()},
 		{"Tools", a.Tools()},
 		{"Catalog", a.Catalog()},
-		{"MCPClient", a.MCPClient()},
+		{"MCPAdmin", a.MCPAdmin()},
 		{"Delegate", a.Delegate()},
 		{"Gateway", a.Gateway()},
 		{"Skills", a.Skills()},
@@ -2338,7 +2338,7 @@ func TestAgent_Registry(t *testing.T) {
 	}
 }
 
-func TestAgent_MCPClient(t *testing.T) {
+func TestAgent_MCPAdmin(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg, _ := config.NewManagerWithDir(tmpDir)
 	cfg.Set("provider", "openai")
@@ -2351,9 +2351,9 @@ func TestAgent_MCPClient(t *testing.T) {
 	}
 	defer a.Close()
 
-	client := a.MCPClient()
+	client := a.MCPAdmin()
 	if client == nil {
-		t.Error("MCPClient() returned nil")
+		t.Error("MCPAdmin() returned nil")
 	}
 }
 
@@ -2686,8 +2686,8 @@ func TestAgentGetters(t *testing.T) {
 	if a.Registry() == nil {
 		t.Error("Registry() returned nil")
 	}
-	if a.MCPClient() == nil {
-		t.Error("MCPClient() returned nil")
+	if a.MCPAdmin() == nil {
+		t.Error("MCPAdmin() returned nil")
 	}
 	if a.Delegate() == nil {
 		t.Error("Delegate() returned nil")
@@ -3402,8 +3402,8 @@ func TestAgent_GetterMethods(t *testing.T) {
 	if a.Registry() == nil {
 		t.Error("Registry() should not be nil")
 	}
-	if a.MCPClient() != nil {
-		t.Error("MCPClient() should be nil")
+	if a.MCPAdmin() != nil {
+		t.Error("MCPAdmin() should be nil")
 	}
 	if a.Delegate() != nil {
 		t.Error("Delegate() should be nil")
@@ -3925,11 +3925,293 @@ func TestCronAddAgentModeCanBindExplicitSession(t *testing.T) {
 	if got := job.Metadata["session_id"]; got != sess.ID {
 		t.Fatalf("expected explicit session_id %q, got %q", sess.ID, got)
 	}
+	before := sess.MessageCount()
 	if err := job.Task(); err != nil {
 		t.Fatalf("bound agent cron task error = %v", err)
 	}
-	if got := sess.MessageCount(); got == 0 {
-		t.Fatal("expected bound cron task to append messages to explicit session")
+	// An empty platform delivers the notification into the bound chat. That
+	// notice is separate from the agent run, which must not land here.
+	if got := sess.MessageCount(); got != before+1 {
+		t.Fatalf("bound session messages = %d, want notification only (%d)", got, before+1)
+	}
+	notice := sess.GetMessages()[sess.MessageCount()-1]
+	if notice.Role != "assistant" || strings.Contains(notice.Content, "say hello from bound cron agent") {
+		t.Fatalf("bound session received execution history: %#v", notice)
+	}
+}
+
+// recordingCronProvider keeps every Chat request so a test can see what the
+// model received on each trigger.
+type recordingCronProvider struct {
+	mu       sync.Mutex
+	calls    [][]provider.Message
+	replyFor func(call int, messages []provider.Message) string
+}
+
+func (p *recordingCronProvider) Name() string { return "recording-cron" }
+func (p *recordingCronProvider) Chat(_ context.Context, messages []provider.Message) (*provider.Response, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	copied := append([]provider.Message(nil), messages...)
+	// Profile routing, recap, and notification copy also call Chat and may
+	// quote the command. The agent loop is the request whose user turn is
+	// exactly the scheduled command.
+	record := false
+	for _, message := range copied {
+		content := strings.TrimSpace(message.Content)
+		if message.Role == "user" && (content == "cron-command-first-unique" || content == "cron-command-second-unique") {
+			record = true
+			break
+		}
+	}
+	reply := "mock"
+	if record {
+		call := len(p.calls)
+		p.calls = append(p.calls, copied)
+		if p.replyFor != nil {
+			reply = p.replyFor(call, copied)
+		}
+	}
+	return &provider.Response{Content: reply}, nil
+}
+func (p *recordingCronProvider) ChatStream(context.Context, []provider.Message) (<-chan provider.StreamChunk, error) {
+	ch := make(chan provider.StreamChunk)
+	close(ch)
+	return ch, nil
+}
+func (p *recordingCronProvider) Validate() error { return nil }
+
+func (p *recordingCronProvider) snapshot() [][]provider.Message {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([][]provider.Message, len(p.calls))
+	for i, call := range p.calls {
+		out[i] = append([]provider.Message(nil), call...)
+	}
+	return out
+}
+
+func TestCronAgentModeSessionDoesNotInheritPreviousRun(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg, err := config.NewManagerWithDir(tmpDir)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir() error = %v", err)
+	}
+	if err := cfg.Set("provider", "openai"); err != nil {
+		t.Fatalf("set provider: %v", err)
+	}
+	if err := cfg.Set("api_key", "sk-test"); err != nil {
+		t.Fatalf("set api_key: %v", err)
+	}
+	if err := cfg.Set("model", "gpt-3.5-turbo"); err != nil {
+		t.Fatalf("set model: %v", err)
+	}
+
+	prov := &recordingCronProvider{
+		replyFor: func(call int, _ []provider.Message) string {
+			return fmt.Sprintf("cron-reply-%d", call+1)
+		},
+	}
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer a.Close()
+	a.provider = prov
+
+	sess := a.Sessions().NewWithTitle("user chat")
+	// The scheduler stores one task closure at add time and calls that same
+	// function on every due run. The command cannot change between those calls.
+	const command = "cron-command-first-unique"
+	const firstReply = "cron-reply-1"
+	const jobID = "agent-job-isolated"
+	if _, err := a.Tools().Call("cron", map[string]any{
+		"action":     "add",
+		"id":         jobID,
+		"schedule":   "每小时",
+		"mode":       "agent",
+		"command":    command,
+		"session_id": sess.ID,
+	}); err != nil {
+		t.Fatalf("cron_add(%s) error = %v", jobID, err)
+	}
+	job, ok := a.CronEngine().GetJob(jobID)
+	if !ok {
+		t.Fatal("expected agent-job-isolated to exist")
+	}
+	if got := job.Metadata["session_id"]; got != sess.ID {
+		t.Fatalf("session_id = %q, want %q", got, sess.ID)
+	}
+	if got := job.Metadata["command"]; got != command {
+		t.Fatalf("command = %q, want %q", got, command)
+	}
+
+	before := append([]provider.Message(nil), sess.GetMessages()...)
+	task := job.Task
+	if err := task(); err != nil {
+		t.Fatalf("first trigger error = %v", err)
+	}
+	if err := task(); err != nil {
+		t.Fatalf("second trigger error = %v", err)
+	}
+
+	calls := prov.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(calls))
+	}
+	second := providerMessagesContent(calls[1])
+	// The closure repeats the same command, so that text is this turn's user
+	// message. It does not contain the first reply, so the reply must be
+	// absent. One more copy would be the previous turn coming back as history.
+	if strings.Count(second, command) != 1 {
+		t.Fatalf("second request should carry the command once, got %d: %s", strings.Count(second, command), second)
+	}
+	if strings.Count(second, firstReply) != 0 {
+		t.Fatalf("second request repeated the first reply, got %d: %s", strings.Count(second, firstReply), second)
+	}
+	for _, message := range calls[1] {
+		if message.Role == "assistant" && strings.Contains(message.Content, firstReply) {
+			t.Fatalf("second request kept the first reply as assistant history: %#v", message)
+		}
+		if message.Role == "user" && strings.TrimSpace(message.Content) != command && strings.Contains(message.Content, command) {
+			t.Fatalf("second request repeated the command outside the current user turn: %#v", message)
+		}
+	}
+	// Each successful run also posts one notification into the bound chat.
+	// That notice is delivery, not the execution transcript.
+	got := sess.GetMessages()
+	if len(got) != len(before)+2 {
+		t.Fatalf("user session messages = %d, want %d notifications", len(got), len(before)+2)
+	}
+	for _, message := range got[len(before):] {
+		if message.Role != "assistant" {
+			t.Fatalf("execution history reached the user session: %#v", message)
+		}
+		if strings.Contains(message.Content, command) {
+			t.Fatalf("notification stored the scheduled command: %q", message.Content)
+		}
+	}
+}
+
+func TestCronAgentModeDoesNotPolluteSessionsDirOnDiskOrRestart(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg, err := config.NewManagerWithDir(tmpDir)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir() error = %v", err)
+	}
+	if err := cfg.Set("provider", "openai"); err != nil {
+		t.Fatalf("set provider: %v", err)
+	}
+	if err := cfg.Set("api_key", "sk-test"); err != nil {
+		t.Fatalf("set api_key: %v", err)
+	}
+	if err := cfg.Set("model", "gpt-3.5-turbo"); err != nil {
+		t.Fatalf("set model: %v", err)
+	}
+
+	assertNoCronExecEntries := func(stage, dir string) {
+		t.Helper()
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			t.Fatalf("%s: ReadDir(%s) error = %v", stage, dir, readErr)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "cron-exec-") {
+				t.Fatalf("%s: found unexpected cron-exec entry %q in sessions dir %s", stage, entry.Name(), dir)
+			}
+		}
+	}
+
+	var sessionsDir string
+	prov := &recordingCronProvider{
+		replyFor: func(call int, _ []provider.Message) string {
+			if sessionsDir != "" {
+				assertNoCronExecEntries(fmt.Sprintf("during-call-%d", call+1), sessionsDir)
+			}
+			return fmt.Sprintf("cron-reply-%d", call+1)
+		},
+	}
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer a.Close()
+	a.provider = prov
+	sessionsDir = a.Sessions().Dir()
+
+	// Seed an existing user session with persisted history.
+	userSess := a.Sessions().NewWithTitle("existing user chat")
+	if err := userSess.AddProviderMessageWithError(provider.Message{Role: "user", Content: "hello history"}); err != nil {
+		t.Fatalf("AddProviderMessageWithError(user) error = %v", err)
+	}
+	if err := userSess.AddProviderMessageWithError(provider.Message{Role: "assistant", Content: "hi there"}); err != nil {
+		t.Fatalf("AddProviderMessageWithError(assistant) error = %v", err)
+	}
+	if err := userSess.Save(); err != nil {
+		t.Fatalf("Save() user session error = %v", err)
+	}
+
+	const command = "cron-command-first-unique"
+	const jobID = "agent-job-disk-isolation"
+	if _, err := a.Tools().Call("cron", map[string]any{
+		"action":     "add",
+		"id":         jobID,
+		"schedule":   "每小时",
+		"mode":       "agent",
+		"command":    command,
+		"session_id": userSess.ID,
+	}); err != nil {
+		t.Fatalf("cron_add(%s) error = %v", jobID, err)
+	}
+	job, ok := a.CronEngine().GetJob(jobID)
+	if !ok {
+		t.Fatalf("expected %s to exist", jobID)
+	}
+
+	if err := job.Task(); err != nil {
+		t.Fatalf("first trigger error = %v", err)
+	}
+	if err := job.Task(); err != nil {
+		t.Fatalf("second trigger error = %v", err)
+	}
+
+	// Repeated triggers must not inherit previous run messages.
+	calls := prov.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(calls))
+	}
+	second := providerMessagesContent(calls[1])
+	if strings.Contains(second, "cron-reply-1") {
+		t.Fatalf("second trigger inherited first reply: %s", second)
+	}
+
+	// Sessions dir must have no cron-exec-* files or directories after execution.
+	assertNoCronExecEntries("after-execution", sessionsDir)
+
+	// Ephemeral=true must also skip final_answers persistence.
+	finalAnswersDir := filepath.Join(cfg.HomeDir(), "knowledge", "final_answers")
+	if _, statErr := os.Stat(finalAnswersDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected cron ephemeral run not to write final answer documents, stat err=%v", statErr)
+	}
+
+	// Restarting session.NewManager(sessionsDir) must not load any cron-exec-*
+	// session and must preserve existing user session history.
+	restarted, err := session.NewManager(sessionsDir)
+	if err != nil {
+		t.Fatalf("session.NewManager() restart error = %v", err)
+	}
+	for _, info := range restarted.ListInfo() {
+		if strings.HasPrefix(info.ID, "cron-exec-") {
+			t.Fatalf("restarted session manager loaded cron-exec session %q", info.ID)
+		}
+	}
+	loadedUserSess, ok := restarted.Get(userSess.ID)
+	if !ok {
+		t.Fatalf("restarted session manager missing user session %q", userSess.ID)
+	}
+	msgs := loadedUserSess.GetMessages()
+	if len(msgs) < 2 || msgs[0].Content != "hello history" || msgs[1].Content != "hi there" {
+		t.Fatalf("user session history corrupted after restart: %#v", msgs)
 	}
 }
 
