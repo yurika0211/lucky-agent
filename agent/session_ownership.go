@@ -432,3 +432,41 @@ func estimateProactiveReserveTokens(messages []provider.Message, outputReserve i
 	}
 	return est
 }
+
+var proactiveInvestigateWriteTools = []string{
+	"file_write", "file_patch", "file_edit", "file_delete",
+	"write_file", "edit_file", "patch_file", "delete_file",
+	"terminal", "shell", "bash", "exec", "run_command",
+	"autonomy", "delegate_task", "delegate_parallel", "plugin_agent", "subagent",
+	"skill_install", "memory_write", "cron", "git_commit", "git_push",
+}
+
+func applyProactiveInvestigateReadOnly(owner *Agent, userInput string, metadata map[string]string, cfg *LoopConfig) {
+	if cfg == nil {
+		return
+	}
+	isInvestigate := strings.EqualFold(strings.TrimSpace(metadata["proactive_mode"]), "investigate") ||
+		strings.HasPrefix(strings.TrimSpace(userInput), "[MODE: investigate")
+	if !isInvestigate {
+		return
+	}
+	if cfg.MaxIterations <= 0 || cfg.MaxIterations > 4 {
+		cfg.MaxIterations = 4
+	}
+	disabled := append([]string(nil), cfg.DisabledTools...)
+	disabled = append(disabled, proactiveInvestigateWriteTools...)
+	if owner != nil {
+		if exploreCfg, err := owner.resolveSubagentRole("explore", "", false); err == nil {
+			disabled = append(disabled, exploreCfg.DisabledTools...)
+			if len(exploreCfg.BlockedActions) > 0 {
+				if cfg.BlockedActions == nil {
+					cfg.BlockedActions = make(map[string][]string, len(exploreCfg.BlockedActions))
+				}
+				for k, v := range exploreCfg.BlockedActions {
+					cfg.BlockedActions[k] = append([]string(nil), v...)
+				}
+			}
+		}
+	}
+	cfg.DisabledTools = normalizeToolNameList(disabled)
+}
