@@ -127,8 +127,6 @@ type Agent struct {
 	cronResultExecutions       map[string]string
 	cronResultPayloads         map[string]cronNotificationPayload
 	autonomy                   *autonomy.AutonomyKit // 自主工作套件
-	proactivePauseMu           sync.RWMutex
-	proactivePauseCheck        func(taskID string, generation int64) (string, bool)
 	computerMgr                *computer.Manager
 	sandbox                    *sandbox.Manager
 	autonomyResultsMu          sync.Mutex
@@ -1377,6 +1375,7 @@ func (a *agentExecutorAdapter) RunLoopWithSession(ctx context.Context, sessionID
 				sess.SetCwd(cwd)
 			}
 		}
+		applyProactiveInvestigateReadOnly(a.owner, userInput+"\n"+task.Description, task.Metadata, &loopCfg)
 	}
 
 	result, err := a.loop.Run(ctx, sess, TextUserTurnInput(userInput), loopCfg)

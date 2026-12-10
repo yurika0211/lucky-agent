@@ -8,6 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/session"
+	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-runtime/turn"
 	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-tools/autonomy"
@@ -238,8 +241,15 @@ func checkDurablePauseBoundary(ctx context.Context, cfg LoopConfig, save func() 
 	if err := ctx.Err(); err != nil {
 		return durableProviderError(ctx, err)
 	}
+	if exec, ok := cfg.Execution.(*runtimeProactiveExecution); ok && exec.agent != nil {
+		if err := exec.agent.admitProactiveModelCall(cfg, nil, 0, save); err != nil {
+			return err
+		}
+	}
 	return nil
 }
+
+var proactivePauseCheckers sync.Map
 
 // SetProactivePauseChecker registers a host-level pause/revocation check
 // evaluated at every durable safe checkpoint before model and tool calls.
@@ -247,20 +257,21 @@ func (a *Agent) SetProactivePauseChecker(fn func(taskID string, generation int64
 	if a == nil {
 		return
 	}
-	a.proactivePauseMu.Lock()
-	a.proactivePauseCheck = fn
-	a.proactivePauseMu.Unlock()
+	if fn == nil {
+		proactivePauseCheckers.Delete(a)
+		return
+	}
+	proactivePauseCheckers.Store(a, fn)
 }
 
 func (a *Agent) checkProactivePause(taskID string, generation int64) (string, bool) {
 	if a == nil {
 		return "", false
 	}
-	a.proactivePauseMu.RLock()
-	fn := a.proactivePauseCheck
-	a.proactivePauseMu.RUnlock()
-	if fn != nil {
-		return fn(taskID, generation)
+	if raw, ok := proactivePauseCheckers.Load(a); ok {
+		if fn, ok := raw.(func(string, int64) (string, bool)); ok && fn != nil {
+			return fn(taskID, generation)
+		}
 	}
 	return "", false
 }
@@ -348,6 +359,13 @@ func (r *runtimeProactiveExecution) CommitCheckpoint(data []byte, generation int
 	return r.SaveCheckpoint(data)
 }
 
+func (a *Agent) admitDurableCall(ctx context.Context, cfg LoopConfig, cp *durableCheckpoint, estimatedTokens int, save func() error) error {
+	if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
+		return err
+	}
+	return a.admitProactiveModelCall(cfg, cp, estimatedTokens, save)
+}
+
 func (a *Agent) admitProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, estimatedTokens int, save func() error) error {
 	if a == nil || cfg.Foreground || a.autonomy == nil || a.autonomy.Queue() == nil {
 		return nil
@@ -357,14 +375,27 @@ func (a *Agent) admitProactiveModelCall(cfg LoopConfig, cp *durableCheckpoint, e
 	}
 	taskSnap, err := cfg.Execution.Snapshot()
 	if err != nil {
-		return nil
+		if save != nil {
+			_ = save()
+		}
+		return fmt.Errorf("%w: execution snapshot unavailable: %v", autonomy.ErrBlocked, err)
 	}
 	task, ok := a.autonomy.Queue().Get(taskSnap.ID)
-	if !ok || task.IntentSeq <= 0 {
+	if !ok {
+		if save != nil {
+			_ = save()
+		}
+		return fmt.Errorf("%w: proactive task %s missing from queue", autonomy.ErrBlocked, taskSnap.ID)
+	}
+	if task.IntentSeq <= 0 {
 		return nil
 	}
-	gen := cp.ExecutionGeneration
-	if gen <= 0 {
+	var gen int64
+	if cp != nil && cp.ExecutionGeneration > 0 {
+		gen = cp.ExecutionGeneration
+	} else if task.ExecutionGeneration > 0 {
+		gen = task.ExecutionGeneration
+	} else {
 		gen = 1
 	}
 	if err := a.autonomy.Queue().AdmitProactiveCall(taskSnap.ID, gen, estimatedTokens, time.Now().UTC()); err != nil {
@@ -403,4 +434,224 @@ func (a *Agent) recordForegroundUsage(cfg LoopConfig, tokens int) {
 		return
 	}
 	a.autonomy.Queue().RecordForegroundTokens(tokens)
+}
+
+func estimateTextReserveTokens(text string, outputReserve int) int {
+	est := len(strings.TrimSpace(text))/4 + outputReserve
+	if est < outputReserve {
+		return outputReserve
+	}
+	return est
+}
+
+func estimateProactiveRequestTokens(messages []provider.Message, toolCount int, outputReserve int) int {
+	totalChars := 0
+	for _, m := range messages {
+		totalChars += len(m.Content) + 64
+	}
+	// Each tool schema definition contributes roughly ~160 tokens on average.
+	toolTokens := toolCount * 160
+	est := totalChars/4 + toolTokens + outputReserve
+	if est < outputReserve+toolTokens {
+		return outputReserve + toolTokens
+	}
+	return est
+}
+
+const (
+	investigateMaxTotalModelCalls     = 4
+	investigateMaxTotalToolCalls      = 4
+	investigateSynthesisReserveTokens = 3000
+	investigateOutputReserveTokens    = 512
+)
+
+var proactiveInvestigateReadOnlyWhitelist = map[string]bool{
+	"file_read":   true,
+	"file_list":   true,
+	"grep_search": true,
+	"rag_search":  true,
+}
+
+func isProactiveInvestigateMode(cfg LoopConfig, routingText, taskDesc string) bool {
+	if _, ok := cfg.Execution.(*runtimeProactiveExecution); !ok {
+		return false
+	}
+	return strings.Contains(routingText, "[MODE: investigate — READ-ONLY]") ||
+		strings.Contains(taskDesc, "[MODE: investigate — READ-ONLY]")
+}
+
+func buildDurableTurnMessages(
+	ctx context.Context,
+	a *Agent,
+	routingText string,
+	cp *durableCheckpoint,
+	cfg LoopConfig,
+	snapshot providerSnapshot,
+	save func() error,
+) ([]provider.Message, error) {
+	if err := a.compactDurableCheckpoint(ctx, routingText, cp, cfg, snapshot, save); err != nil {
+		return nil, durableProviderError(ctx, err)
+	}
+	currentTask, err := cfg.Execution.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	history := append(durableHistory(cp), durableTaskState(currentTask, cp))
+	return a.durableContext(history, routingText, currentTask.AcceptanceCriteria)
+}
+
+func finishInvestigateLoop(isInvestigate bool, cp *durableCheckpoint, finish func() (*LoopResult, error), result *LoopResult) (*LoopResult, error) {
+	if isInvestigate {
+		if strings.TrimSpace(cp.Candidate) != "" {
+			if cp.Verification == nil {
+				cp.Verification = &durableVerification{
+					Status:   "complete",
+					Reason:   "Bounded read-only investigation completed",
+					Evidence: []string{cp.Candidate},
+				}
+			}
+			return finish()
+		}
+		return result, fmt.Errorf("%w: investigate exceeded cumulative step limit", autonomy.ErrBlocked)
+	}
+	return result, autonomy.ErrYield
+}
+
+func buildInitialDurableMessages(
+	ctx context.Context,
+	a *Agent,
+	sess *session.Session,
+	input UserTurnInput,
+	cfg LoopConfig,
+	snapshot providerSnapshot,
+	isInvestigate bool,
+) ([]provider.Message, error) {
+	var msgs []provider.Message
+	if isInvestigate {
+		msgs = []provider.Message{
+			{Role: "system", Content: "You are a concise read-only investigator. Inspect only the target files/queries with 1-3 read-only tool calls (file_read, grep_search, file_list, rag_search) and immediately report a crisp 1-2 sentence actionable finding with concrete file/line evidence."},
+			input.Message,
+		}
+	} else {
+		opts := defaultContextBuildOptions()
+		opts.DisabledTools = cfg.DisabledTools
+		msgs = a.buildContextMessagesForInputWithProvider(ctx, sess, input, opts, snapshot)
+	}
+	if sess != nil {
+		if err := sess.AddProviderMessageWithError(input.Message); err != nil {
+			return nil, sessionError(err)
+		}
+	}
+	return msgs, nil
+}
+
+func prepareProactiveModelStep(
+	ctx context.Context,
+	a *Agent,
+	cfg LoopConfig,
+	cp *durableCheckpoint,
+	messages []provider.Message,
+	opts provider.CallOptions,
+	isInvestigate bool,
+	save func() error,
+) ([]provider.Message, provider.CallOptions, int, error) {
+	if isInvestigate && cp.ProactiveModelCalls >= investigateMaxTotalModelCalls {
+		return nil, opts, 0, fmt.Errorf("%w: investigate cumulative model call limit (%d) reached", autonomy.ErrBlocked, investigateMaxTotalModelCalls)
+	}
+	callOpts := opts
+	callMessages := messages
+	reserve := estimateProactiveRequestTokens(callMessages, len(callOpts.Tools), investigateOutputReserveTokens)
+	if isInvestigate && shouldWrapUpInvestigate(a, cfg, cp, reserve) {
+		callOpts.Tools = nil
+		callMessages = append(append([]provider.Message(nil), messages...), provider.Message{
+			Role:    "user",
+			Content: "Budget or tool-call limit reached. Summarize your concrete read-only findings now without calling any tools.",
+		})
+		reserve = estimateProactiveRequestTokens(callMessages, 0, investigateOutputReserveTokens)
+	}
+	if err := a.admitDurableCall(ctx, cfg, cp, reserve, save); err != nil {
+		return nil, opts, 0, err
+	}
+	cp.ProactiveModelCalls++
+	return callMessages, callOpts, reserve, nil
+}
+
+func shouldWrapUpInvestigate(a *Agent, cfg LoopConfig, cp *durableCheckpoint, estTokens int) bool {
+	if cp == nil {
+		return false
+	}
+	if cp.ProactiveToolCalls >= investigateMaxTotalToolCalls || cp.ProactiveModelCalls >= investigateMaxTotalModelCalls-1 {
+		return true
+	}
+	if a != nil && a.autonomy != nil && a.autonomy.Queue() != nil && cfg.Execution != nil {
+		if snap, err := cfg.Execution.Snapshot(); err == nil {
+			if task, ok := a.autonomy.Queue().Get(snap.ID); ok && task.MaxTokens > 0 {
+				remaining := task.MaxTokens - task.TokensUsed
+				if remaining <= estTokens+investigateSynthesisReserveTokens {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+var proactiveInvestigateWriteTools = []string{
+	"file_write", "file_patch", "file_edit", "file_delete",
+	"write_file", "edit_file", "patch_file", "delete_file",
+	"terminal", "shell", "bash", "exec", "run_command",
+	"autonomy", "delegate_task", "delegate_parallel", "plugin_agent", "subagent",
+	"skill_install", "memory_write", "cron", "git_commit", "git_push",
+}
+
+func applyProactiveInvestigateReadOnly(owner *Agent, userInput string, metadata map[string]string, cfg *LoopConfig) {
+	if cfg == nil {
+		return
+	}
+	isInvestigate := strings.EqualFold(strings.TrimSpace(metadata["proactive_mode"]), "investigate") ||
+		strings.Contains(userInput, "[MODE: investigate — READ-ONLY]")
+	if !isInvestigate {
+		return
+	}
+	if cfg.MaxIterations <= 0 || cfg.MaxIterations > 8 {
+		cfg.MaxIterations = 8
+	}
+	if cfg.RepeatToolCallLimit <= 0 || cfg.RepeatToolCallLimit > 2 {
+		cfg.RepeatToolCallLimit = 2
+	}
+	if cfg.DuplicateFetchLimit <= 0 || cfg.DuplicateFetchLimit > 2 {
+		cfg.DuplicateFetchLimit = 2
+	}
+	disabled := append([]string(nil), cfg.DisabledTools...)
+	disabled = append(disabled, proactiveInvestigateWriteTools...)
+	if owner != nil {
+		if owner.tools != nil {
+			// Enforce capability/permission-based read-only filtering: only
+			// auto-approved builtin tools in the minimal read-only set are
+			// permitted; all others are disabled. (Note: file_read and
+			// file_list declare PermAuto+CatBuiltin without ParallelSafe.)
+			for _, item := range owner.tools.ListEnabled() {
+				if item == nil {
+					continue
+				}
+				capableReadOnly := item.Permission == tool.PermAuto &&
+					(item.Category == "" || item.Category == tool.CatBuiltin)
+				if !capableReadOnly || !proactiveInvestigateReadOnlyWhitelist[item.Name] {
+					disabled = append(disabled, item.Name)
+				}
+			}
+		}
+		if exploreCfg, err := owner.resolveSubagentRole("explore", "", false); err == nil {
+			disabled = append(disabled, exploreCfg.DisabledTools...)
+			if len(exploreCfg.BlockedActions) > 0 {
+				if cfg.BlockedActions == nil {
+					cfg.BlockedActions = make(map[string][]string, len(exploreCfg.BlockedActions))
+				}
+				for k, v := range exploreCfg.BlockedActions {
+					cfg.BlockedActions[k] = append([]string(nil), v...)
+				}
+			}
+		}
+	}
+	cfg.DisabledTools = normalizeToolNameList(disabled)
 }
