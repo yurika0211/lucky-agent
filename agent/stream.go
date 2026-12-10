@@ -861,6 +861,9 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 	var reasoning strings.Builder
 	emittedContentBytes := 0
 	emittedReasoningBytes := 0
+	safeToRetryAttempt := func() bool {
+		return emittedContentBytes == 0 && emittedReasoningBytes == 0
+	}
 	streamFinishReason := ""
 	streamTerminal := false
 	var iterationUsage *provider.UsageDetails
@@ -888,7 +891,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 				"round", round,
 				"error", streamErr,
 			)
-			if retryOnce(streamErr, emittedContentBytes == 0) {
+			if retryOnce(streamErr, safeToRetryAttempt()) {
 				return
 			}
 			if a.finalizeStreamAfterInterruption(ctx, events, messages, callOpts, sess, turnInput, state, streamErr, content.String()) {
@@ -962,7 +965,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 			"round", round,
 			"error", streamErr,
 		)
-		if retryOnce(streamErr, emittedContentBytes == 0) {
+		if retryOnce(streamErr, safeToRetryAttempt()) {
 			return
 		}
 		if a.finalizeStreamAfterInterruption(ctx, events, messages, callOpts, sess, turnInput, state, streamErr, content.String()) {
