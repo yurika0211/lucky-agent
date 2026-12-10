@@ -370,6 +370,19 @@
       "prefer_lightweight_tasks"
     ]
   },
+  "behavior": {
+    "enabled": false,
+    "scope_id": "default",
+    "upload_enabled": false,
+    "local_capture": false,
+    "capture_interval_seconds": 5,
+    "listen_addr": "127.0.0.1:8766",
+    "token": "",
+    "batch_size": 4,
+    "event_ttl_seconds": 86400,
+    "max_output_tokens": 512,
+    "daily_token_limit": 50000
+  },
   "tools": {
     "filesystem": {
       "allowed_read_roots": [
