@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/contextx"
@@ -303,8 +305,11 @@ func TestStandingSystemPromptStaysUnderBudget(t *testing.T) {
 	if tokens > 3000 {
 		t.Fatalf("standing system prompt is %d tokens, want <= 3000\n%s", tokens, prompt)
 	}
-	if !strings.Contains(prompt, "You are Custom Lucky.") || !strings.Contains(prompt, "You are LuckyAgent") {
-		t.Fatalf("SOUL or core missing:\n%s", prompt)
+	if !strings.Contains(prompt, "You are Custom Lucky.") {
+		t.Fatalf("SOUL missing:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "You are LuckyAgent") {
+		t.Fatalf("default core identity should not override custom SOUL:\n%s", prompt)
 	}
 	for _, absent := range []string{
 		"Computer-use execution protocol",
@@ -461,5 +466,151 @@ func TestFindAgentsFileIgnoresMissingEnvOverride(t *testing.T) {
 	t.Setenv("LUCKYAGENT_AGENTS_FILE", override)
 	if got := findAgentsFile(dir); got != override {
 		t.Fatalf("existing override ignored: got %q", got)
+	}
+}
+
+func TestBuildSystemPromptDecouplesCustomSoulIdentity(t *testing.T) {
+	withSoul := (&Agent{soul: &soul.Soul{Content: "You are Custom Persona."}}).buildSystemPrompt(nil)
+	if !strings.Contains(withSoul, "You are Custom Persona.") {
+		t.Fatalf("expected custom soul content, got %q", withSoul)
+	}
+	if strings.Contains(withSoul, "You are LuckyAgent") {
+		t.Fatalf("did not expect default identity override when custom soul is set, got %q", withSoul)
+	}
+
+	withoutSoul := (&Agent{}).buildSystemPrompt(nil)
+	if !strings.Contains(withoutSoul, "You are LuckyAgent, a research-oriented tool-using agent.") {
+		t.Fatalf("expected fallback default identity when soul is empty, got %q", withoutSoul)
+	}
+}
+
+func TestBuildSystemPromptRoutesScopePlatformAndAndroidHint(t *testing.T) {
+	tmpDir := t.TempDir()
+	mgr, err := config.NewManagerWithDir(filepath.Join(tmpDir, ".luckyagent"))
+	if err != nil {
+		t.Fatalf("NewManagerWithDir: %v", err)
+	}
+	if err := mgr.Set("msg_gateway.platform", "cli"); err != nil {
+		t.Fatalf("set platform: %v", err)
+	}
+
+	a := &Agent{
+		cfg:          mgr,
+		soul:         &soul.Soul{Content: "You are a concise assistant."},
+		contextCache: newContextMessageCache(8),
+	}
+	planner := newContextPlanner(a, defaultContextBuildOptions())
+	sess := session.NewSession("platform-route", tmpDir)
+
+	androidMsgs := planner.BuildInput(context.Background(), sess, TextUserTurnInput("hello").WithScope(TurnScope{Platform: "android"}))
+	if len(androidMsgs) == 0 || !strings.Contains(androidMsgs[0].Content, "On Android:") || !strings.Contains(androidMsgs[0].Content, "data-color") {
+		t.Fatalf("expected Android platform hint in system prompt, got %#v", androidMsgs)
+	}
+	if strings.Contains(androidMsgs[0].Content, "On CLI:") {
+		t.Fatalf("did not expect CLI fallback when TurnScope.Platform=android, got %q", androidMsgs[0].Content)
+	}
+
+	qqMsgs := planner.BuildInput(context.Background(), sess, TextUserTurnInput("hello").WithScope(TurnScope{Platform: "qqofficial"}))
+	if len(qqMsgs) == 0 || !strings.Contains(qqMsgs[0].Content, "plain chat text only") {
+		t.Fatalf("expected QQ platform hint on same session when scope switches, got %#v", qqMsgs)
+	}
+}
+
+func TestBuildSystemPromptPrunesToolPolicyByVisibleTools(t *testing.T) {
+	reg := tool.NewRegistry()
+	reg.Register(&tool.Tool{Name: "remember", Enabled: true, Description: "Persist memory"})
+
+	a := &Agent{
+		soul:  soul.Default(),
+		tools: reg,
+	}
+	prompt := a.buildSystemPrompt(nil)
+	for _, want := range []string{
+		"Tool-use policy:",
+		"Memory for durable user facts.",
+		"Memory write discipline:",
+		"state_key",
+		"upsert_state",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("expected %q in prompt:\n%s", want, prompt)
+		}
+	}
+	for _, notWant := range []string{
+		"opencli",
+		"terminal_output",
+		"computer_observe",
+		"present_ui",
+		"Autonomy",
+		"subagent",
+	} {
+		if strings.Contains(prompt, notWant) {
+			t.Fatalf("did not expect hidden tool guidance %q in prompt:\n%s", notWant, prompt)
+		}
+	}
+}
+
+func TestBuildSystemPromptUsesHomeDirPromptLoaderAndDeduplicatesManual(t *testing.T) {
+	tmpDir := t.TempDir()
+	homeDir := filepath.Join(tmpDir, ".luckyagent")
+	promptsDir := filepath.Join(homeDir, "memory", "prompts")
+	if err := os.MkdirAll(filepath.Join(promptsDir, "platform"), 0o755); err != nil {
+		t.Fatalf("mkdir prompts: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(promptsDir, "core.md"), []byte("HOME_SCOPED_CORE_RULE"), 0o644); err != nil {
+		t.Fatalf("write core.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(promptsDir, "platform", "customchat.md"), []byte("CUSTOM_PLATFORM_RULE"), 0o644); err != nil {
+		t.Fatalf("write customchat.md: %v", err)
+	}
+	agentsFile := filepath.Join(promptsDir, "AGENTS.md")
+	if err := os.WriteFile(agentsFile, []byte("UNIQUE_MANUAL_BODY"), 0o644); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+
+	mgr, err := config.NewManagerWithDir(homeDir)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir: %v", err)
+	}
+	sess := session.NewSession("dedupe", promptsDir)
+	sess.SetCwd(promptsDir)
+
+	a := &Agent{cfg: mgr, soul: soul.Default()}
+	prompt := a.buildSystemPromptWithOptions(sess, systemPromptOptions{Platform: "customchat"})
+	if !strings.Contains(prompt, "HOME_SCOPED_CORE_RULE") {
+		t.Fatalf("expected core.md loaded from HomeDir, got %q", prompt)
+	}
+	if !strings.Contains(prompt, "CUSTOM_PLATFORM_RULE") {
+		t.Fatalf("expected custom platform file loaded from HomeDir, got %q", prompt)
+	}
+	if strings.Count(prompt, "UNIQUE_MANUAL_BODY") != 1 {
+		t.Fatalf("expected identical AGENTS.md to appear once, got %d in %q", strings.Count(prompt, "UNIQUE_MANUAL_BODY"), prompt)
+	}
+}
+
+func TestBuildSystemPromptReloadsUpdatedSoulFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	soulPath := filepath.Join(tmpDir, "SOUL.md")
+	if err := os.WriteFile(soulPath, []byte("Persona v1"), 0o644); err != nil {
+		t.Fatalf("write soul v1: %v", err)
+	}
+	loaded, err := soul.Load(soulPath)
+	if err != nil {
+		t.Fatalf("soul.Load: %v", err)
+	}
+	a := &Agent{soul: loaded}
+	if got := a.buildSystemPrompt(nil); !strings.Contains(got, "Persona v1") {
+		t.Fatalf("expected v1 soul, got %q", got)
+	}
+
+	if err := os.WriteFile(soulPath, []byte("Persona v2 updated"), 0o644); err != nil {
+		t.Fatalf("write soul v2: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(soulPath, future, future); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if got := a.buildSystemPrompt(nil); !strings.Contains(got, "Persona v2 updated") {
+		t.Fatalf("expected reloaded v2 soul, got %q", got)
 	}
 }
