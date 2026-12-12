@@ -166,6 +166,10 @@ type Agent struct {
 	intentCacheValue *intentDecisionCache
 
 	intentFallbackStreak atomic.Int64
+
+	// proactivePauseChecker is the host-registered pause/revocation check.
+	// It is cleared on Close so the host closure is released with the Agent.
+	proactivePauseChecker atomic.Pointer[proactivePauseCheckFunc]
 }
 
 func buildDelegateChildLoopConfig(delegateCfg tool.DelegateConfig, allowRecursive bool) LoopConfig {
@@ -2032,6 +2036,9 @@ func (a *Agent) releaseOwnedResources() error {
 	if err := a.resources.Release(); err != nil && firstErr == nil {
 		firstErr = err
 	}
+	// Drop the host checker only after the autonomy workers have stopped, so
+	// it stays in force for any proactive checkpoint reached during shutdown.
+	a.SetProactivePauseChecker(nil)
 	return firstErr
 }
 
