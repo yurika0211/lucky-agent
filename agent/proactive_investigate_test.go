@@ -86,3 +86,55 @@ func TestCapabilityBasedInvestigateDisablesMutatingTools(t *testing.T) {
 		t.Fatalf("expected PermAuto builtin file_read allowed, got %v", cfg.DisabledTools)
 	}
 }
+
+func TestProactiveInvestigateWhitelistOmitsUnknownGrepSearch(t *testing.T) {
+	for _, name := range []string{"file_read", "file_list", "rag_search"} {
+		if !proactiveInvestigateReadOnlyWhitelist[name] {
+			t.Fatalf("expected %s in the investigate read-only whitelist", name)
+		}
+	}
+	if proactiveInvestigateReadOnlyWhitelist["grep_search"] {
+		t.Fatal("grep_search is not a real tool and must stay out of the whitelist")
+	}
+	if len(proactiveInvestigateReadOnlyWhitelist) != 3 {
+		t.Fatalf("whitelist = %#v, want only file_read, file_list, rag_search", proactiveInvestigateReadOnlyWhitelist)
+	}
+
+	reg := tool.NewRegistry()
+	for _, name := range []string{"file_read", "file_list", "rag_search", "grep_search"} {
+		reg.Register(&tool.Tool{
+			Name: name, Permission: tool.PermAuto, Category: tool.CatBuiltin, Enabled: true,
+		})
+	}
+	a := &Agent{tools: reg}
+	cfg := LoopConfig{}
+	applyProactiveInvestigateReadOnly(a, "[MODE: investigate — READ-ONLY] check", nil, &cfg)
+	disabled := "," + strings.Join(cfg.DisabledTools, ",") + ","
+	for _, name := range []string{"file_read", "file_list", "rag_search"} {
+		if strings.Contains(disabled, ","+name+",") {
+			t.Fatalf("expected %s to stay enabled, disabled=%v", name, cfg.DisabledTools)
+		}
+	}
+	if !strings.Contains(disabled, ",grep_search,") {
+		t.Fatalf("expected unknown grep_search to be disabled, got %v", cfg.DisabledTools)
+	}
+
+	msgs, err := buildInitialDurableMessages(t.Context(), a, nil, UserTurnInput{
+		Message: provider.Message{Role: "user", Content: "[MODE: investigate — READ-ONLY] check"},
+	}, LoopConfig{}, providerSnapshot{}, true)
+	if err != nil {
+		t.Fatalf("buildInitialDurableMessages: %v", err)
+	}
+	if len(msgs) == 0 || msgs[0].Role != "system" {
+		t.Fatalf("expected investigate system prompt, got %#v", msgs)
+	}
+	prompt := msgs[0].Content
+	if strings.Contains(prompt, "grep_search") {
+		t.Fatalf("investigate prompt still names grep_search: %s", prompt)
+	}
+	for _, name := range []string{"file_read", "file_list", "rag_search"} {
+		if !strings.Contains(prompt, name) {
+			t.Fatalf("investigate prompt missing %s: %s", name, prompt)
+		}
+	}
+}

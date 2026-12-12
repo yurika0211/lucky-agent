@@ -466,10 +466,9 @@ const (
 )
 
 var proactiveInvestigateReadOnlyWhitelist = map[string]bool{
-	"file_read":   true,
-	"file_list":   true,
-	"grep_search": true,
-	"rag_search":  true,
+	"file_read":  true,
+	"file_list":  true,
+	"rag_search": true,
 }
 
 func isProactiveInvestigateMode(cfg LoopConfig, routingText, taskDesc string) bool {
@@ -529,7 +528,7 @@ func buildInitialDurableMessages(
 	var msgs []provider.Message
 	if isInvestigate {
 		msgs = []provider.Message{
-			{Role: "system", Content: "You are a concise read-only investigator. Inspect only the target files/queries with 1-3 read-only tool calls (file_read, grep_search, file_list, rag_search) and immediately report a crisp 1-2 sentence actionable finding with concrete file/line evidence."},
+			{Role: "system", Content: "You are a concise read-only investigator. Inspect only the target files/queries with 1-3 read-only tool calls (file_read, file_list, rag_search) and immediately report a crisp 1-2 sentence actionable finding with concrete file/line evidence."},
 			input.Message,
 		}
 	} else {
