@@ -56,7 +56,7 @@ type Agent struct {
 	cfg                *config.Manager
 	soulMu             sync.RWMutex
 	soul               *soul.Soul
-	soulFile           bootstrap.SoulFile
+	soulFile           soulStamp
 	tmplMgr            *soul.TemplateManager  // SOUL 模板管理器
 	provider           provider.Provider      // 当前活跃 provider (可能是 FallbackChain)
 	providerMu         sync.RWMutex           // protects the default provider/model selection
@@ -98,7 +98,8 @@ type Agent struct {
 	skillRegistry *tool.SkillRegistry
 	skillsDir     string
 	pluginSkills  []*tool.SkillInfo // immutable namespaced plugin workflows
-	plugins       *pluginRuntime    // constructed before New returns; changes require restart
+	pluginMu      sync.RWMutex
+	plugins       *pluginRuntime // published generation; a running turn keeps its own pointer
 	// skillLoadMu serializes whole LoadSkills bodies so two concurrent reloads
 	// cannot interleave "retire the previous generation" with "register the new
 	// one" and leave the tool Registry holding a mix of both.
@@ -244,7 +245,9 @@ func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 	// the same stop function so those entries reload a settled skills directory
 	// without a separate app call.
 	stopSkills := a.StartSkillWatch(interval)
+	stopPlugins := a.StartPluginWatch(interval)
 	return func() {
+		stopPlugins()
 		stopSkills()
 		w.Stop()
 	}, nil
@@ -314,13 +317,8 @@ func (a *Agent) ApplyRuntimeConfig(c *config.Config) error {
 	a.reloadMediaRuntime(c)
 	a.ReloadHooks(c)
 	a.reloadSoul(c)
-	if a.mcpClient != nil && c != nil {
-		// Reconcile dials only added, edited, removed, or disabled servers.
-		// A failed dial restores the previous catalog and leaves the last
-		// good session of that name in place.
-		if err := a.mcpClient.Reconcile(context.Background(), c.MCP); err != nil {
-			logger.Warn("MCP reload kept the previous catalog", "error", err)
-		}
+	if c != nil {
+		a.reloadMCP(c.MCP)
 	}
 	return nil
 }
@@ -333,7 +331,7 @@ func (a *Agent) reloadSoul(c *config.Config) {
 	current := a.soul
 	seen := a.soulFile
 	a.soulMu.RUnlock()
-	next, stamp, changed := bootstrap.ReloadSoul(current, seen, c)
+	next, stamp, changed := reloadSoulFile(current, seen, c)
 	if !changed && stamp == seen {
 		return
 	}

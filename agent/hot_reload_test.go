@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/yurika0211/luckyagent-runtime/bootstrap"
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/mcpclient"
 	"github.com/yurika0211/luckyagent-runtime/soul"
@@ -27,7 +26,11 @@ func TestApplyRuntimeConfigReloadsChangedSoul(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := bootstrap.SoulSnapshot(loaded)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := soulStamp{path: path, modTime: info.ModTime(), size: info.Size(), exists: true}
 	home := t.TempDir()
 	cfg, err := config.NewManagerWithDir(home)
 	if err != nil {
