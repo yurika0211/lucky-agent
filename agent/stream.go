@@ -1147,6 +1147,9 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		events <- ChatEvent{Type: ChatEventContent, Content: response[emittedContentBytes:]}
 	}
 	clean := strings.TrimSpace(response)
+	if body, _ := splitInlineThinking(response); body != response {
+		clean = strings.TrimSpace(body)
+	}
 
 	// 空回复恢复
 	if clean == "" {
@@ -1384,13 +1387,13 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		return
 	}
 
-	// 纯文本回复，模拟流式推送
-	response := resp.Content
+	// 纯文本回复，模拟流式推送。先剥离闭合 thinking，再分块，避免标签进入客户端事件。
+	response, inlineReasoning := detachInlineThinking(resp.Content, resp.ReasoningContent)
 	clean := strings.TrimSpace(response)
 	if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 		return
 	}
-	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, resp.ReasoningContent) {
+	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, inlineReasoning) {
 		return
 	}
 
@@ -1398,7 +1401,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 	if clean == "" {
 		if state.emptyResponseRetries < maxEmptyResponseRetries && remaining > 1 {
 			state.emptyResponseRetries++
-			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: resp.ReasoningContent})
+			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: inlineReasoning})
 			messages = append(messages, provider.Message{Role: "user", Content: emptyResponseRecoveryPrompt})
 			messages = a.fitContextWindow(messages)
 			nextRound := round + 1
@@ -1412,10 +1415,13 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 	state.emptyResponseRetries = 0
 
 	finalResponse := response
-	finalReasoning := resp.ReasoningContent
+	finalReasoning := inlineReasoning
+	if _, inline := splitInlineThinking(resp.Content); inline != "" {
+		events <- ChatEvent{Type: ChatEventReasoningContent, Content: inline, Round: round}
+	}
 	if msg, blocked := state.artifactGuard.BlockMessage(finalResponse); blocked {
 		if remaining > 1 {
-			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: resp.ReasoningContent})
+			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: inlineReasoning})
 			messages = append(messages, provider.Message{Role: "user", Content: msg})
 			messages = a.fitContextWindow(messages)
 			nextRound := round + 1
@@ -1454,6 +1460,7 @@ func (a *Agent) finalizeStreamWithRecap(events chan<- ChatEvent, sess *session.S
 func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *session.Session, turnInput UserTurnInput, response string, reasoningContent string, usage *provider.TokenUsage, generateRecap bool, durationMS, ttftMS int64, state *streamConvergenceState, citationLogs ...[]toolCallLog) {
 	turnInput = turnInput.Normalize()
 	routingText := turnInput.RoutingText
+	response, reasoningContent = detachInlineThinking(response, reasoningContent)
 	if strings.TrimSpace(response) == "" {
 		response = emptyFinalResponseMessage
 	}

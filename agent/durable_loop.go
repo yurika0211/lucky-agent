@@ -176,6 +176,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		if message, blocked := artifactGuard.BlockMessage(cp.Candidate); blocked {
 			return result, fmt.Errorf("%w: %s", autonomy.ErrBlocked, message)
 		}
+		cp.Candidate, cp.Reasoning = detachInlineThinking(cp.Candidate, cp.Reasoning)
 		result.Response = a.appendNaturalCitationsIfEnabled(cp.Candidate, result.ToolCalls)
 		result.State = StateDone
 		createdAt := time.Now().UTC()
@@ -190,7 +191,11 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			if err != nil {
 				return result, sessionError(err)
 			}
-			if len(all) == 0 || all[len(all)-1].Role != "assistant" || all[len(all)-1].Content != result.Response {
+			// Compare against the stripped body and reasoning. Session storage
+			// sanitizes assistant content, and an earlier writer may have saved
+			// the body before inline thinking was attached to reasoning.
+			lastMatches := len(all) > 0 && all[len(all)-1].Role == "assistant" && all[len(all)-1].Content == result.Response && all[len(all)-1].ReasoningContent == cp.Reasoning
+			if !lastMatches {
 				msg := provider.Message{Role: "assistant", Content: result.Response, ReasoningContent: cp.Reasoning, CreatedAt: result.CreatedAt, DurationMS: result.LastRound}
 				if result.Usage != nil {
 					usage := *result.Usage
@@ -338,8 +343,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			}
 			return result, fmt.Errorf("%w: %s", autonomy.ErrBlocked, computerObservationLoopMessage)
 		}
-		if cfg.emit != nil && a.getStreamMode() != StreamModeNative && resp.Content != "" {
-			emitForeground(cfg, ChatEvent{Type: ChatEventContent, Content: resp.Content})
+		if cfg.emit != nil && a.getStreamMode() != StreamModeNative {
+			emitDurableVisibleContent(cfg, resp)
 		}
 		if len(resp.ToolCalls) > 0 {
 			cp.Batch++
@@ -364,26 +369,30 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		} else if strings.EqualFold(resp.FinishReason, "length") {
 			// A truncated reply is a stalled model turn, not a finished answer. Keep
 			// the partial text and ask for the rest instead of handing it to the
-			// completion review, which can only reject it.
-			cp.Continuation += resp.Content
+			// completion review, which can only reject it. Closed thinking blocks
+			// are not part of that partial answer.
+			continued, continuedReasoning := detachInlineThinking(resp.Content, resp.ReasoningContent)
+			cp.Continuation += continued
 			cp.ModelStalls++
 			cp.Messages = append(cp.Messages,
-				provider.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent},
+				provider.Message{Role: "assistant", Content: continued, ReasoningContent: continuedReasoning},
 				provider.Message{Role: "user", Content: lengthRecoveryPrompt})
-		} else if strings.TrimSpace(resp.Content) == "" {
+		} else if strings.TrimSpace(inlineThinkingBody(resp.Content)) == "" {
 			// A prior partial answer is not proof that the model finished.
 			// Keep it for a real continuation, never promote it on an empty reply.
+			// A closed thinking block with no surrounding answer is the same case.
 			cp.ModelStalls++
 			cp.Messages = append(cp.Messages, provider.Message{Role: "user", Content: emptyResponseRecoveryPrompt})
 		} else {
 			answer := strings.TrimSpace(cp.Continuation + resp.Content)
 			cp.Continuation = ""
+			answer, reasoning := detachInlineThinking(answer, resp.ReasoningContent)
 			if msg, blocked := artifactGuard.BlockMessage(answer); blocked {
-				cp.Messages = append(cp.Messages, provider.Message{Role: "assistant", Content: answer},
+				cp.Messages = append(cp.Messages, provider.Message{Role: "assistant", Content: answer, ReasoningContent: reasoning},
 					provider.Message{Role: "user", Content: msg})
 				cp.NoProgress++
 			} else {
-				cp.Candidate, cp.Reasoning = answer, resp.ReasoningContent
+				cp.Candidate, cp.Reasoning = answer, reasoning
 				cp.ModelStalls = 0
 			}
 		}
@@ -405,7 +414,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 
 func (a *Agent) runDurableVerifyStep(ctx context.Context, input UserTurnInput, cfg LoopConfig, snapshot providerSnapshot, cp *durableCheckpoint, result *LoopResult, save func() error) (bool, error) {
 	if cfg.Foreground && cp.Batch == 0 && !a.needsExecutionReview(input.RoutingText, cp.Candidate) {
-		cp.Verification = &durableVerification{Status: "complete", Reason: "Direct response without tool execution", Evidence: []string{cp.Candidate}}
+		cp.Verification = &durableVerification{Status: "complete", Reason: "Direct response without tool execution", Evidence: []string{inlineThinkingBody(cp.Candidate)}}
 		return true, save()
 	}
 	current, err := cfg.Execution.Snapshot()
