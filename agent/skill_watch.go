@@ -65,6 +65,15 @@ func joinLines(parts []string) string {
 	return out
 }
 
+// reloadSkillsForWatch is nil in production. Tests set it to count reloads
+// without parsing a skill on every burst.
+func (a *Agent) reloadWatchedSkills() (int, error) {
+	if a != nil && a.reloadSkillsForWatch != nil {
+		return a.reloadSkillsForWatch()
+	}
+	return a.ReloadSkills()
+}
+
 // StartSkillWatch polls the configured skills directory. A settled change
 // reloads through ReloadSkills. A failed reload keeps the previous generation
 // and logs the error. The returned function stops the poll.
@@ -132,7 +141,7 @@ func (a *Agent) pollSkills(interval time.Duration, stop <-chan struct{}) {
 			if now.Before(deadline) {
 				continue
 			}
-			if _, err := a.ReloadSkills(); err != nil {
+			if _, err := a.reloadWatchedSkills(); err != nil {
 				logger.Warn("skill reload rejected; keeping previous generation", "dir", dir, "error", err)
 				last = current
 				lastDir = dir

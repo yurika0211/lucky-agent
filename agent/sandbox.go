@@ -40,6 +40,8 @@ func snapshotMode(snapshot *sandbox.Snapshot) sandbox.Mode {
 
 // SetSandboxMode changes the global mode for new turns and new background
 // tasks. Existing tasks keep the snapshot captured when they started.
+// Config reload must not call this. A trust upgrade or a wider sandbox root
+// stays in security_mode.json until an explicit command applies it.
 func (a *Agent) SetSandboxMode(raw string) error {
 	if a == nil || a.sandbox == nil {
 		return fmt.Errorf("sandbox manager is unavailable")

@@ -149,9 +149,11 @@ func getPromptLoader() *prompt.Loader {
 
 func (a *Agent) buildCorePromptBlock() string {
 	parts := make([]string, 0, 3)
-	if a != nil && a.soul != nil {
-		if soulPrompt := strings.TrimSpace(a.soul.SystemPrompt()); soulPrompt != "" {
-			parts = append(parts, soulPrompt)
+	if a != nil {
+		if current := a.Soul(); current != nil {
+			if soulPrompt := strings.TrimSpace(current.SystemPrompt()); soulPrompt != "" {
+				parts = append(parts, soulPrompt)
+			}
 		}
 	}
 
