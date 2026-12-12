@@ -40,8 +40,12 @@ lh config set models.endpoints.chat.prompt_cache_key ""
 Chat Completions / Responses 协议、流式 / 非流式请求都会传递该值。
 `fallbacks[].prompt_cache_key` 为降级节点独立配置，空值不继承主节点。
 
-降级链按配置顺序尝试。需要在最后一层关闭模型 thinking 时，可在该节点设置
-`"reasoning_effort": "none"`；例如：
+降级链按配置顺序尝试。只有当前端点允许关闭思考时，才在该节点设置
+`"reasoning_effort": "none"`。官方 DeepSeek 接受 `none`。部分网关
+（例如只收 `low` / `high` / `max` 的 `deepseek-v4-flash`）会返回
+`400 Model does not support disabling thinking`。遇到这条拒绝时，Chat
+Completions 与 Responses 会把本次请求改成 `low` 再发一次；已经是 `low`
+或更高档则不再改。未设置思考强度时省略该字段。例如：
 
 ```json
 {
@@ -54,8 +58,8 @@ Chat Completions / Responses 协议、流式 / 非流式请求都会传递该值
 
 普通回合在工具门控前用当前聊天 provider 做一次意图分发；该调用不带工具，
 失败时沿用规则分发。`model_router.enable` 只负责切换模型，`fallbacks` 不阻止
-意图分发。分发同样走当前 provider 的 `fallbacks`，因此最后一个
-`reasoning_effort: "none"` 节点就是意图分发的最终兜底。
+意图分发。分发同样走当前 provider 的 `fallbacks`。不要把 `none` 写成所有
+降级节点的默认兜底。
 旧 `llm_provider.prompt_cache_key` 可读取，并迁移到 models 配置。
 
 key 由配置明确指定，不从用户文本或系统提示词自动计算。工具列表按名称排序，
