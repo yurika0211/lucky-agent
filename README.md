@@ -104,6 +104,13 @@ go run ./cmd/la config set models.endpoints.chat.credential_ref openai-main
 go run ./cmd/la config set agent.enable_citations true
 ```
 
+首次对话前先授权 sandbox 模式。新 home 没有默认模式，未授权时所有对话都会被拒绝（`sandbox mode is not authorized`），`init` 不会代为授权。进入 REPL 后输入一次 `/set dev`（终端命令在宿主执行）。`workspace-write` 和 `iso` 需要会话有明确的工作目录，用法见 [sandbox 模式](docs/sandbox-modes.md)：
+
+```bash
+go run ./cmd/la chat
+# 在 REPL 中输入：/set dev
+```
+
 开始一次本地对话：
 
 ```bash

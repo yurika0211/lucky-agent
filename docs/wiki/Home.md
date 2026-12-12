@@ -41,6 +41,7 @@ go run ./cmd/la config set model gpt-5.4-mini
 go run ./cmd/la credential add openai-main --kind llm_api_key
 go run ./cmd/la config set models.endpoints.chat.credential_ref openai-main
 go run ./cmd/la chat
+# 首次进入 REPL 先输入 /set dev 授权 sandbox 模式（其他模式见 docs/sandbox-modes.md）
 ```
 
 启动 HTTP API：

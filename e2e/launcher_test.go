@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -92,6 +93,7 @@ func TestSyncChatPersistsAssistantText(t *testing.T) {
 	srv := startServe(t, home)
 	defer srv.stop(t)
 	defer dumpServer(t, srv)
+	authorizeSandbox(t, srv, "dev")
 
 	resp := postJSON(t, srv.baseURL()+"/api/v1/chat/sync", map[string]any{
 		"message":      "say the fixed answer",
@@ -145,6 +147,7 @@ func TestToolResultCarriesObservation(t *testing.T) {
 	writeConfig(t, home, chatConfig(upstream.URL+"/v1", "sk-e2e"))
 	srv := startServe(t, home)
 	defer srv.stop(t)
+	authorizeSandbox(t, srv, "dev")
 
 	resp := postJSON(t, srv.baseURL()+"/api/v1/chat/sync", map[string]any{
 		"message":      "read the note",
@@ -173,17 +176,20 @@ func TestToolResultCarriesObservation(t *testing.T) {
 }
 
 func TestProviderUnauthorizedStartsAndRejectsChat(t *testing.T) {
+	var upstreamCalls atomic.Int32
 	upstream := serveModel(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
 		}
+		upstreamCalls.Add(1)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	})
 	home := t.TempDir()
 	writeConfig(t, home, chatConfig(upstream.URL+"/v1", "sk-rejected"))
 	srv := startServe(t, home)
 	defer srv.stop(t)
+	authorizeSandbox(t, srv, "dev")
 
 	health := getJSON(t, srv.baseURL()+"/api/v1/health/live")
 	if health["status"] != "healthy" {
@@ -194,6 +200,11 @@ func TestProviderUnauthorizedStartsAndRejectsChat(t *testing.T) {
 	})
 	if status != http.StatusInternalServerError || !bytes.Contains(body, []byte("chat failed")) {
 		t.Fatalf("chat with rejected provider status=%d body=%s", status, body)
+	}
+	// Any failure before the model call also returns "chat failed"; make sure
+	// this test is rejecting on the provider's 401 and not on something earlier.
+	if upstreamCalls.Load() == 0 {
+		t.Fatalf("chat failed before reaching the provider: body=%s", body)
 	}
 	sessions, err := filepath.Glob(filepath.Join(home, ".luckyagent", "sessions", "*", "messages.jsonl"))
 	if err != nil {
@@ -207,6 +218,47 @@ func TestProviderUnauthorizedStartsAndRejectsChat(t *testing.T) {
 		if bytes.Contains(data, []byte(`"role":"assistant"`)) {
 			t.Fatalf("assistant message persisted after failed chat: %s", data)
 		}
+	}
+}
+
+// TestChatWithoutSandboxAuthorizationFailsClosed pins the fresh-home contract:
+// with no runtime/security_mode.json the launcher must not guess a sandbox
+// mode, so a chat is refused before any model or tool call.
+func TestChatWithoutSandboxAuthorizationFailsClosed(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	upstream := serveModel(t, func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		writeCompletion(w, "must not be reached")
+	})
+	home := t.TempDir()
+	writeConfig(t, home, chatConfig(upstream.URL+"/v1", "sk-e2e"))
+	srv := startServe(t, home)
+	defer srv.stop(t)
+	defer dumpServer(t, srv)
+
+	status, body := postJSONStatus(t, srv.baseURL()+"/api/v1/chat/sync", map[string]any{
+		"message":      "hello",
+		"auto_approve": true,
+	})
+	if status == http.StatusOK || !bytes.Contains(body, []byte("sandbox mode is not authorized")) {
+		t.Fatalf("chat without sandbox authorization status=%d body=%s", status, body)
+	}
+	// The stream route has already sent 200 headers, so the refusal arrives
+	// as an error frame and the run must never complete.
+	sseStatus, sseBody := postSSE(t, srv.baseURL()+"/api/v1/chat", map[string]any{
+		"message":      "hello",
+		"auto_approve": true,
+	})
+	if !bytes.Contains(sseBody, []byte("sandbox mode is not authorized")) ||
+		!bytes.Contains(sseBody, []byte(`"type":"error"`)) ||
+		bytes.Contains(sseBody, []byte(`"type":"complete"`)) {
+		t.Fatalf("SSE chat without sandbox authorization status=%d body=%s", sseStatus, sseBody)
+	}
+	if n := upstreamCalls.Load(); n != 0 {
+		t.Fatalf("unauthorized chat reached the provider %d time(s)", n)
+	}
+	if _, err := os.Stat(sandboxModePath(home)); !os.IsNotExist(err) {
+		t.Fatalf("refused chat created %s: err=%v", sandboxModePath(home), err)
 	}
 }
 
@@ -259,33 +311,11 @@ func TestSSEChatStreamsComplete(t *testing.T) {
 	srv := startServe(t, home)
 	defer srv.stop(t)
 	defer dumpServer(t, srv)
+	authorizeSandbox(t, srv, "dev")
 
-	payload, err := json.Marshal(map[string]any{"message": "say the stream answer", "auto_approve": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequest(http.MethodPost, srv.baseURL()+"/api/v1/chat", bytes.NewReader(payload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	client := &http.Client{Timeout: 45 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("SSE chat: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("SSE status=%d body=%s", resp.StatusCode, body)
-	}
-	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("content-type = %q", resp.Header.Get("Content-Type"))
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
+	status, body := postSSE(t, srv.baseURL()+"/api/v1/chat", map[string]any{"message": "say the stream answer", "auto_approve": true})
+	if status != http.StatusOK {
+		t.Fatalf("SSE status=%d body=%s", status, body)
 	}
 	if !bytes.Contains(body, []byte(`"type":"content"`)) && !bytes.Contains(body, []byte(`"type":"done"`)) {
 		t.Fatalf("missing content/done frame: %s", body)
@@ -324,6 +354,7 @@ func TestShutdownEndsInFlightChat(t *testing.T) {
 		_ = syscall.Kill(-srv.cmd.Process.Pid, syscall.SIGKILL)
 		_ = srv.cmd.Wait()
 	})
+	authorizeSandbox(t, srv, "dev")
 
 	payload, err := json.Marshal(map[string]any{"message": "hang please", "auto_approve": true})
 	if err != nil {
@@ -491,6 +522,57 @@ func writeConfig(t *testing.T, home string, values map[string]any) {
 	}
 	if err := os.WriteFile(filepath.Join(home, "config.json"), body, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// postSSE posts a chat request that asks for an event stream and returns the
+// status with the whole body. A 200 response must be text/event-stream.
+func postSSE(t *testing.T, url string, payload any) (int, []byte) {
+	t.Helper()
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	client := &http.Client{Timeout: 45 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("SSE chat: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read SSE body: %v", err)
+	}
+	if resp.StatusCode == http.StatusOK && !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("content-type = %q", resp.Header.Get("Content-Type"))
+	}
+	return resp.StatusCode, body
+}
+
+func sandboxModePath(home string) string {
+	return filepath.Join(home, ".luckyagent", "runtime", "security_mode.json")
+}
+
+// authorizeSandbox grants a sandbox mode through the operator command, the
+// same step a fresh install needs before its first turn. Without it the
+// launcher fails closed (luckyagent-tools v0.2.9+, see docs/sandbox-modes.md).
+func authorizeSandbox(t *testing.T, srv *runningServer, mode string) {
+	t.Helper()
+	status, body := postJSONStatus(t, srv.baseURL()+"/api/v1/commands", map[string]any{
+		"command": "set",
+		"args":    mode,
+	})
+	var resp map[string]any
+	_ = json.Unmarshal(body, &resp)
+	out, _ := resp["output"].(string)
+	if status != http.StatusOK || resp["ok"] != true || !strings.Contains(out, "`"+mode+"`") {
+		t.Fatalf("/set %s status=%d body=%s\nserver output:\n%s", mode, status, body, srv.out.String())
 	}
 }
 
