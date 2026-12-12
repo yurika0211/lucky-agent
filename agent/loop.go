@@ -415,6 +415,7 @@ func (a *Agent) RunLoopWithSession(ctx context.Context, sess *session.Session, u
 
 // RunLoopWithSessionInput 执行 Agent Loop（带结构化多模态输入）。
 func (a *Agent) RunLoopWithSessionInput(ctx context.Context, sess *session.Session, turnInput UserTurnInput, loopCfg LoopConfig) (result *LoopResult, err error) {
+	ctx = withPluginGeneration(ctx, a.currentPlugins())
 	turnInput = a.expandPluginCommand(turnInput)
 	return a.runLoopWithProviderSnapshot(ctx, sess, turnInput, loopCfg, a.providerSnapshotForTurn(turnInput.RoutingText))
 }

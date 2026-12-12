@@ -96,7 +96,8 @@ type Agent struct {
 	skillRegistry *tool.SkillRegistry
 	skillsDir     string
 	pluginSkills  []*tool.SkillInfo // immutable namespaced plugin workflows
-	plugins       *pluginRuntime    // constructed before New returns; changes require restart
+	pluginMu      sync.RWMutex
+	plugins       *pluginRuntime // published generation; a running turn keeps its own pointer
 	// skillLoadMu serializes whole LoadSkills bodies so two concurrent reloads
 	// cannot interleave "retire the previous generation" with "register the new
 	// one" and leave the tool Registry holding a mix of both.
@@ -235,7 +236,11 @@ func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 	if err := w.Start(); err != nil {
 		return func() {}, err
 	}
-	return w.Stop, nil
+	stopPlugins := a.StartPluginWatch(interval)
+	return func() {
+		stopPlugins()
+		w.Stop()
+	}, nil
 }
 
 func (a *Agent) ValidateRuntimeConfig(c *config.Config) error {
