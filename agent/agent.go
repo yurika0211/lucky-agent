@@ -245,9 +245,7 @@ func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 	// the same stop function so those entries reload a settled skills directory
 	// without a separate app call.
 	stopSkills := a.StartSkillWatch(interval)
-	stopPlugins := a.StartPluginWatch(interval)
 	return func() {
-		stopPlugins()
 		stopSkills()
 		w.Stop()
 	}, nil
