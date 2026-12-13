@@ -658,4 +658,7 @@ var phase1FieldSnapshot = []string{
 	"intentCacheOnce",
 	"intentCacheValue",
 	"intentFallbackStreak",
+	// lucky-agent#587 moved the pause checker off a package-level map keyed
+	// by *Agent so Close releases it with the Agent.
+	"proactivePauseChecker",
 }

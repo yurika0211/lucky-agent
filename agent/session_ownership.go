@@ -249,29 +249,31 @@ func checkDurablePauseBoundary(ctx context.Context, cfg LoopConfig, save func() 
 	return nil
 }
 
-var proactivePauseCheckers sync.Map
+// proactivePauseCheckFunc reports whether a proactive task must pause at the
+// next safe checkpoint and, if so, why.
+type proactivePauseCheckFunc func(taskID string, generation int64) (string, bool)
 
 // SetProactivePauseChecker registers a host-level pause/revocation check
 // evaluated at every durable safe checkpoint before model and tool calls.
+// Passing nil removes the checker. Close also removes it.
 func (a *Agent) SetProactivePauseChecker(fn func(taskID string, generation int64) (string, bool)) {
 	if a == nil {
 		return
 	}
 	if fn == nil {
-		proactivePauseCheckers.Delete(a)
+		a.proactivePauseChecker.Store(nil)
 		return
 	}
-	proactivePauseCheckers.Store(a, fn)
+	check := proactivePauseCheckFunc(fn)
+	a.proactivePauseChecker.Store(&check)
 }
 
 func (a *Agent) checkProactivePause(taskID string, generation int64) (string, bool) {
 	if a == nil {
 		return "", false
 	}
-	if raw, ok := proactivePauseCheckers.Load(a); ok {
-		if fn, ok := raw.(func(string, int64) (string, bool)); ok && fn != nil {
-			return fn(taskID, generation)
-		}
+	if check := a.proactivePauseChecker.Load(); check != nil && *check != nil {
+		return (*check)(taskID, generation)
 	}
 	return "", false
 }
