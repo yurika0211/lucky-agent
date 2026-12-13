@@ -75,3 +75,26 @@ func TestClosedAgentWithPauseCheckerIsCollectable(t *testing.T) {
 		t.Fatal("host state captured by the pause checker is still reachable after GC")
 	}
 }
+
+// TestCloseKeepsPauseCheckerUntilResourcesReleased locks the shutdown order:
+// a proactive checkpoint reached while autonomy workers are being released
+// must still see the host checker.
+func TestCloseKeepsPauseCheckerUntilResourcesReleased(t *testing.T) {
+	a := &Agent{resources: &RuntimeResources{}}
+	a.SetProactivePauseChecker(func(string, int64) (string, bool) { return "revoked", true })
+	var sawReason string
+	var sawPause bool
+	a.resources.AddReleaseHook(func() error {
+		sawReason, sawPause = a.checkProactivePause("task-1", 1)
+		return nil
+	})
+	if err := a.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if !sawPause || sawReason != "revoked" {
+		t.Fatalf("checkpoint during release = (%q, %v), want (\"revoked\", true)", sawReason, sawPause)
+	}
+	if _, paused := a.checkProactivePause("task-1", 1); paused {
+		t.Fatal("checker survived Close")
+	}
+}
