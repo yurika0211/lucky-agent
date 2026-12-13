@@ -62,11 +62,20 @@ func mcpDiff(current, next map[string]mcpclient.ServerConfig) (connect, disconne
 	return connect, disconnect
 }
 
-func (a *Agent) reloadMCP(next mcpclient.Config) {
+// desiredMCPCatalog is the catalog the Manager should hold after a config
+// reload: the host servers from config plus the servers contributed by the
+// current plugin runtime. A host server wins a name collision, as at startup.
+// Plugin servers live only in Manager.Configured(), never in config.json, so
+// reconciling against host config alone would disconnect them.
+func (a *Agent) desiredMCPCatalog(host mcpclient.Config) mcpclient.Config {
+	return a.pluginMCPConfig(host)
+}
+
+func (a *Agent) reloadMCP(host mcpclient.Config) {
 	if a == nil || a.mcpClient == nil {
 		return
 	}
-	if err := reconcileMCP(a.mcpClient, next); err != nil {
+	if err := reconcileMCP(a.mcpClient, a.desiredMCPCatalog(host)); err != nil {
 		logger.Warn("MCP reload kept the previous catalog", "error", err)
 	}
 }

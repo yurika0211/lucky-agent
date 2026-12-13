@@ -134,6 +134,7 @@ type RuntimeResources struct {
 	Computer         *computer.Manager
 	Sandbox          *sandbox.Manager
 
+	hookMu       sync.Mutex // guards releaseHooks; hooks may be added after construction
 	releaseHooks []func() error
 }
 
@@ -143,6 +144,8 @@ func (r *RuntimeResources) AddReleaseHook(fn func() error) {
 	if r == nil || fn == nil {
 		return
 	}
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
 	r.releaseHooks = append(r.releaseHooks, fn)
 }
 
@@ -152,8 +155,11 @@ func (r *RuntimeResources) Release() error {
 	if r == nil {
 		return nil
 	}
+	r.hookMu.Lock()
+	hooks := append([]func() error(nil), r.releaseHooks...)
+	r.hookMu.Unlock()
 	var firstErr error
-	for _, fn := range r.releaseHooks {
+	for _, fn := range hooks {
 		if err := fn(); err != nil && firstErr == nil {
 			firstErr = err
 		}

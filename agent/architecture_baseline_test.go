@@ -526,7 +526,7 @@ func missingFieldNames(want, got []string) string {
 // may fall when a field moves out. It must not rise without a reviewed change
 // to this ceiling. Order is not part of the contract.
 const (
-	phase1FieldCeiling                    = 105
+	phase1FieldCeiling                    = 104
 	phase1LoopRuntimeMethodCeiling        = 24
 	phase1ForwarderCeiling                = 36
 	phase1ContextFreeExecuteCeiling       = 8
@@ -603,9 +603,9 @@ var phase1FieldSnapshot = []string{
 	"skills",
 	"skillRegistry",
 	"skillsDir",
+	"skillsCfgDir",
 	"pluginSkills",
 	"plugins",
-	"pluginMu",
 	"skillLoadMu",
 	"skillInstall",
 	"metrics",
@@ -655,7 +655,6 @@ var phase1FieldSnapshot = []string{
 	"parentMessagesOnce",
 	"parentMessagesBox",
 	"delegateChildRun",
-	"reloadSkillsForWatch",
 	"intentCacheOnce",
 	"intentCacheValue",
 	"intentFallbackStreak",

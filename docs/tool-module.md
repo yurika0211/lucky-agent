@@ -28,3 +28,31 @@ then verify `GOWORK=off go build -o lh ./cmd/la` in the launcher repository.
 
 The migration adds no tool name or runtime configuration key. Existing JSON and
 wire fields remain unchanged. See [Agent core and launcher modules](core-modules.md).
+
+## Hot reload of skills, SOUL and MCP
+
+`Agent.StartConfigWatch` (called by `lh serve` and `lh msg-gateway start`) also
+starts `Agent.StartSkillWatch`; neither depends on the other starting. The poll
+is owned by the Agent: `Close` stops it and waits for a reload in flight.
+
+- Skills: the baseline is taken when the watch starts. A change under the
+  skills directory (symlinked roots are followed) reloads once the fingerprint
+  has stayed the same for one poll interval, so it applies within about two
+  intervals (10 seconds with the 5 second default). A changed `skills.dir` or
+  `skills.auto_enable` reloads on the next poll, and `ReloadSkills` follows the
+  new `skills.dir` instead of the directory loaded before. A directory that
+  fails parsing or validation leaves the previous generation registered and logs
+  a warning; it is retried only after the files change again. A tool call the
+  model emitted before a reload that removed the tool fails with tool not
+  found; a handler already looked up keeps running.
+- SOUL: the file named by `soul_path` is re-read when its mtime or size changes,
+  at the poll interval and on config reload. `AGENTS.md` is still read by
+  mtime and size when the prompt is built.
+- MCP: config reload reconciles `mcp.servers` with the connected set (host
+  servers plus the current plugin runtime's trusted servers, host wins on a name
+  collision) without redialing unchanged servers.
+
+Plugin install, enable, update and trust changes still require a restart. The
+published runtime classifies `skills`, `mcp` and `soul_path` as
+`runtime_services` / restart required, so reload responses still list them; see
+[API](API.md#post-apiv1configreload). This adds no configuration key.

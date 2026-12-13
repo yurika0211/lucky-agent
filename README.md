@@ -233,6 +233,8 @@ Agent 的行为 prompt 位于：
 
 常见文件包括 `SOUL.md`、`AGENTS.md`、`core.md`、`tool_policy.md`、`skill_policy.md` 和 `memory_policy.md`。修改 prompt 后，后续请求会使用新的内容，通常不需要重新编译程序。
 
+在 `lh serve` 和 `lh msg-gateway start` 中，Agent 每隔配置轮询间隔（5 秒）检查 `soul_path` 指向的 SOUL 文件，修改时间或大小变化后用于后续轮次；`AGENTS.md` 在构造提示词时按修改时间和大小读取。`skills.dir` 下的技能增删改在目录稳定一个轮询间隔后重新加载，`skills.dir` 和 `skills.auto_enable` 的变化在下一次轮询重新加载；新目录解析失败时保留上一代技能。新一代加载前已经发出的、指向被移除技能工具的调用会返回找不到工具。插件的安装、启用和信任变化仍需重启。
+
 本地开发或测试时，可以隔离运行目录：
 
 ```bash
