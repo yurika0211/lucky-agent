@@ -669,6 +669,12 @@ response lists configuration groups applied to later requests and groups that
 still require a process restart. Invalid or unsupported provider configuration
 is rejected and the previous configuration remains active.
 
+The Agent applies `soul_path`, `skills` and `mcp` changes to later requests, but
+the published runtime classification still reports them under
+`restart_required` as `runtime_services`. Treat that entry as informational for
+those three paths until the runtime classification is updated. Plugin changes
+still need a restart.
+
 Sensitive values, including API keys, are never returned.
 
 ## Tools, Stats, Soul, Health

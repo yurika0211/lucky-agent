@@ -135,3 +135,32 @@ func mcpDiff(current, next map[string]mcpclient.ServerConfig) (connect, disconne
 	}
 	return connect, disconnect
 }
+
+// reloadMCP reconciles the MCP manager after a config change: the host
+// servers from config plus the published plugin generation's servers, merged
+// by mergePluginMCP so plugin servers stay connected. It shares the plugin
+// reload lock, lifecycle admission and timeout, so a config reload and a
+// plugin reload cannot overwrite each other's catalog. A failed reconcile
+// keeps the previous catalog.
+func (a *Agent) reloadMCP(host mcpclient.Config) {
+	if a == nil || a.mcpClient == nil {
+		return
+	}
+	a.ensureLifecycle()
+	ctx, done, err := a.lifecycle.Admit(context.Background())
+	if err != nil {
+		return
+	}
+	defer done()
+	ctx, cancel := context.WithTimeout(ctx, pluginReloadTimeout)
+	defer cancel()
+	a.resources.pluginReload.Lock()
+	defer a.resources.pluginReload.Unlock()
+	generation := a.currentPlugins()
+	desired, contributed := mergePluginMCP(host, generation)
+	if err := reconcileMCP(ctx, a.mcpClient, desired); err != nil {
+		logger.Warn("MCP reload kept the previous catalog", "error", err)
+		return
+	}
+	a.recordPluginMCP(generation, contributed)
+}

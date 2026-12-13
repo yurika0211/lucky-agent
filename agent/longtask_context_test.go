@@ -41,7 +41,9 @@ func contextTestAgent(t *testing.T) (*Agent, *session.Session) {
 
 func TestLongtaskProjectRulesSurviveLongSoul(t *testing.T) {
 	a, sess := contextTestAgent(t)
+	a.soulMu.Lock()
 	a.soul = &soul.Soul{Content: strings.Repeat("Runtime identity background. ", 2000)}
+	a.soulMu.Unlock()
 	const rule = "PROJECT_ACCEPTANCE_SENTINEL"
 	if err := os.WriteFile(filepath.Join(sess.GetCwd(), "AGENTS.md"), []byte("Keep source evidence.\n"+strings.Repeat("project detail\n", 400)+rule), 0600); err != nil {
 		t.Fatal(err)

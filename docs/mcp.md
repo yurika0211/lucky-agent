@@ -35,7 +35,11 @@ LuckyAgent 的 MCP 客户端位于 `luckyagent-runtime/mcpclient`，独立管理
 
 stdio 使用可执行文件和参数数组启动，不经过 shell；继承宿主环境，再应用 `env` 覆盖值。环境值会按原样保存，秘密建议由宿主环境或服务自身的凭据管理提供。HTTP 使用 `credential_ref` 从已有本地加密凭据库按请求解析 Bearer token，不将 token 写入配置。连接不跟随 HTTP 重定向。
 
-配置中的服务在运行时启动时恢复。单个服务失败会记录失败状态，其他服务继续启动。修改 `mcp.servers` 后需要重启运行时；配置重载会标记 `runtime_services` 需要重启。工具默认使用已有的 `approve` 权限流程。
+配置中的服务在运行时启动时恢复。单个服务失败会记录失败状态，其他服务继续启动。工具默认使用已有的 `approve` 权限流程。
+
+运行中的 `lh serve` 和 `lh msg-gateway start` 会在配置文件变化后（或 `POST /api/v1/config/reload`）按服务名对账 `mcp.servers`：只对新增、修改、禁用或删除的服务连接或断开，未变化的服务不重新拨号，会话保持。目标目录是配置中的服务加上当前已信任插件带来的 MCP 服务，重名时以配置为准。某个服务拨号失败时恢复上一份目录，该名字上一次成功的会话保留。一次性 CLI 命令不监听配置。插件本身的安装、启用和信任变化仍需重启。
+
+注意：已发布的 runtime 仍把 `mcp`、`skills`、`soul_path` 的变化归入 `runtime_services`，配置重载响应的 `restart_required` 会继续列出它。对这几项，Agent 已经在后续请求中应用，该字段只表示 runtime 的分类，不表示需要重启。
 
 ## 管理命令
 

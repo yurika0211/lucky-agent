@@ -525,9 +525,13 @@ func missingFieldNames(want, got []string) string {
 // phase1FieldCeiling is the field count at origin/master 6dda0c3, lowered when
 // fields leave the struct. It must not rise without a reviewed change to this
 // ceiling. Order is not part of the contract. #579 sets it to the live count
-// of 101 after proactivePauseMu and proactivePauseCheck left Agent.
+// of 101 after proactivePauseMu and proactivePauseCheck left Agent. It then
+// rises to 106: proactivePauseChecker (#587, the checker is owned by *Agent and
+// released with it), pluginMu (#592, guards the published plugin generation),
+// and skillsCfgDir, soulFile and soulMu (#588, follow a moved skills directory
+// and reload SOUL.md without a restart).
 const (
-	phase1FieldCeiling                    = 101
+	phase1FieldCeiling                    = 106
 	phase1LoopRuntimeMethodCeiling        = 24
 	phase1ForwarderCeiling                = 36
 	phase1ContextFreeExecuteCeiling       = 8
@@ -543,10 +547,12 @@ const (
 // after profile routing, RunID generation, and sandbox preparation.
 // #579 lowers runDurableLoop from 217 to the live AST name count of 214.
 // The count was 222 while proactivePauseMu and proactivePauseCheck were fields.
+// #589 raises runDurableLoop to 217: the durable path strips inline thinking
+// tags from model output and keeps them as reasoning instead of content.
 var phase1PathSelectorCeilings = map[string]int{
 	"Agent.ChatWithSessionStreamForSession": 176,
 	"Loop.RunWithProviderSnapshot":          235,
-	"Agent.runDurableLoop":                  214,
+	"Agent.runDurableLoop":                  217,
 	"Agent.executeDurablePending":           139,
 	"Agent.runForegroundTask":               88,
 	"Agent.processToolCallBatch":            116,
@@ -567,6 +573,8 @@ var phase1FieldSnapshot = []string{
 	"loop",
 	"cfg",
 	"soul",
+	"soulMu",
+	"soulFile",
 	"tmplMgr",
 	"provider",
 	"providerMu",
@@ -604,6 +612,7 @@ var phase1FieldSnapshot = []string{
 	"skills",
 	"skillRegistry",
 	"skillsDir",
+	"skillsCfgDir",
 	"pluginSkills",
 	"pluginMu",
 	"plugins",

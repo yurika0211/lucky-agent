@@ -54,7 +54,9 @@ type Agent struct {
 	loopMu             sync.Mutex
 	loop               *Loop
 	cfg                *config.Manager
+	soulMu             sync.RWMutex
 	soul               *soul.Soul
+	soulFile           soulStamp
 	tmplMgr            *soul.TemplateManager  // SOUL 模板管理器
 	provider           provider.Provider      // 当前活跃 provider (可能是 FallbackChain)
 	providerMu         sync.RWMutex           // protects the default provider/model selection
@@ -95,9 +97,12 @@ type Agent struct {
 	skills        []*tool.SkillInfo // 已加载的 skill 列表
 	skillRegistry *tool.SkillRegistry
 	skillsDir     string
-	pluginSkills  []*tool.SkillInfo // immutable namespaced plugin workflows
-	pluginMu      sync.RWMutex
-	plugins       *pluginRuntime // published generation; see pluginRuntime for what a turn's pin guarantees
+	// skillsCfgDir is the configured skills directory seen by the last load. A
+	// ReloadSkills that finds the configured directory moved follows it.
+	skillsCfgDir string
+	pluginSkills []*tool.SkillInfo // immutable namespaced plugin workflows
+	pluginMu     sync.RWMutex
+	plugins      *pluginRuntime // published generation; see pluginRuntime for what a turn's pin guarantees
 	// skillLoadMu serializes whole LoadSkills bodies so two concurrent reloads
 	// cannot interleave "retire the previous generation" with "register the new
 	// one" and leave the tool Registry holding a mix of both.
@@ -206,19 +211,26 @@ func (a *Agent) ReloadHooks(c *config.Config) {
 }
 
 // StartConfigWatch polls the agent's config file and live-applies the changes
-// that are safe to reload without a restart (currently: hooks), and starts the
-// plugin watch (StartPluginWatch). It returns a stop function (always non-nil,
-// safe to defer) that also waits for the plugin poller to exit; Close stops the
-// plugin poller too. Intended for long-running
-// entry points such as `lh serve` and `lh msg-gateway start`; one-shot CLI
-// commands need not call it.
+// that are safe to reload without a restart. It also starts StartSkillWatch,
+// so a settled skills directory and an edited SOUL.md reload without a config
+// change, and, once the config watcher is running, the plugin watch
+// (StartPluginWatch). It returns a stop function (always non-nil, safe to
+// defer) that also waits for the skill and plugin pollers to exit. Intended
+// for long-running entry points such as `lh serve` and `lh msg-gateway start`;
+// one-shot CLI commands need not call it.
+//
+// The skill and soul poll does not depend on the config watcher: when the
+// config watcher fails to start the error is returned, and the returned stop
+// still ends the poll that is already running. Callers that discard the error
+// therefore keep skill and soul reload. Agent.Close also stops both pollers.
 func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 	if a == nil || a.cfg == nil {
 		return func() {}, nil
 	}
+	stopSkills := a.StartSkillWatch(interval)
 	w, err := a.cfg.WatchConfig(interval)
 	if err != nil {
-		return func() {}, err
+		return stopSkills, err
 	}
 	w.OnValidate(func(_, newCfg *config.Config) error {
 		return a.ValidateRuntimeConfig(newCfg)
@@ -240,11 +252,12 @@ func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 		logger.Warn("configuration reload rejected; keeping previous configuration", "error", err)
 	})
 	if err := w.Start(); err != nil {
-		return func() {}, err
+		return stopSkills, err
 	}
 	stopPlugins := a.StartPluginWatch(interval)
 	return func() {
 		stopPlugins()
+		stopSkills()
 		w.Stop()
 	}, nil
 }
@@ -312,7 +325,28 @@ func (a *Agent) ApplyRuntimeConfig(c *config.Config) error {
 	a.providerMu.Unlock()
 	a.reloadMediaRuntime(c)
 	a.ReloadHooks(c)
+	a.reloadSoul(c)
+	if c != nil {
+		a.reloadMCP(c.MCP)
+	}
 	return nil
+}
+
+// reloadSoul re-reads the soul file when its mtime or size moved. The whole
+// check-and-swap holds soulMu so the config callback and the file poll cannot
+// publish an older read over a newer one.
+func (a *Agent) reloadSoul(c *config.Config) {
+	if a == nil {
+		return
+	}
+	a.soulMu.Lock()
+	defer a.soulMu.Unlock()
+	next, stamp, changed := reloadSoulFile(a.soul, a.soulFile, c)
+	if !changed && stamp == a.soulFile {
+		return
+	}
+	a.soul = next
+	a.soulFile = stamp
 }
 
 func (a *Agent) ReloadConfig() (config.ReloadResult, error) {
@@ -1156,6 +1190,11 @@ func (a *Agent) ExpireMidTermMemory(olderThan time.Duration) int {
 
 // Soul 返回当前 SOUL
 func (a *Agent) Soul() *soul.Soul {
+	if a == nil {
+		return nil
+	}
+	a.soulMu.RLock()
+	defer a.soulMu.RUnlock()
 	return a.soul
 }
 
@@ -1549,6 +1588,7 @@ func (a *Agent) LoadSkills(skillsDir string) (int, error) {
 	a.skillRegistry = skillRegistry
 	a.skills = skills
 	a.skillsDir = skillsDir
+	a.skillsCfgDir = resolveSkillsDir(a.cfg)
 	a.skillMu.Unlock()
 
 	if _, ok := a.tools.Get(presentUIToolName); ok {
@@ -1640,12 +1680,16 @@ func (a *Agent) requireExplicitSkillEnable() bool {
 	return !*c.Skills.AutoEnable
 }
 
-// ReloadSkills re-runs LoadSkills against the directory the agent last loaded
-// from, falling back to the configured skills directory.
+// ReloadSkills re-runs LoadSkills. It reloads the directory the agent last
+// loaded from, so a one-off LoadSkills(path) survives a reload, except when
+// skills.dir has changed since that load: then the new configured directory
+// wins. With nothing loaded yet it uses the configured directory.
 func (a *Agent) ReloadSkills() (int, error) {
-	dir := a.SkillsDir()
-	if dir == "" {
-		dir = resolveSkillsDir(a.cfg)
+	a.skillMu.RLock()
+	dir, loadedCfg := a.skillsDir, a.skillsCfgDir
+	a.skillMu.RUnlock()
+	if configured := resolveSkillsDir(a.cfg); dir == "" || configured != loadedCfg {
+		dir = configured
 	}
 	if dir == "" {
 		return 0, fmt.Errorf("skills directory is not configured")

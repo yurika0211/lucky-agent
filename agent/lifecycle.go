@@ -134,9 +134,9 @@ type RuntimeResources struct {
 	Computer         *computer.Manager
 	Sandbox          *sandbox.Manager
 
-	hookMu       sync.Mutex
+	hookMu       sync.Mutex // guards releaseHooks; hooks may be added after construction
 	releaseHooks []func() error
-	// pluginReload serializes Agent.ReloadPlugins.
+	// pluginReload serializes Agent.ReloadPlugins and config-driven MCP reloads.
 	pluginReload sync.Mutex
 }
 
