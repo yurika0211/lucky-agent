@@ -96,7 +96,8 @@ type Agent struct {
 	skillRegistry *tool.SkillRegistry
 	skillsDir     string
 	pluginSkills  []*tool.SkillInfo // immutable namespaced plugin workflows
-	plugins       *pluginRuntime    // constructed before New returns; changes require restart
+	pluginMu      sync.RWMutex
+	plugins       *pluginRuntime // published generation; see pluginRuntime for what a turn's pin guarantees
 	// skillLoadMu serializes whole LoadSkills bodies so two concurrent reloads
 	// cannot interleave "retire the previous generation" with "register the new
 	// one" and leave the tool Registry holding a mix of both.
@@ -205,8 +206,10 @@ func (a *Agent) ReloadHooks(c *config.Config) {
 }
 
 // StartConfigWatch polls the agent's config file and live-applies the changes
-// that are safe to reload without a restart (currently: hooks). It returns a
-// stop function (always non-nil, safe to defer). Intended for long-running
+// that are safe to reload without a restart (currently: hooks), and starts the
+// plugin watch (StartPluginWatch). It returns a stop function (always non-nil,
+// safe to defer) that also waits for the plugin poller to exit; Close stops the
+// plugin poller too. Intended for long-running
 // entry points such as `lh serve` and `lh msg-gateway start`; one-shot CLI
 // commands need not call it.
 func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
@@ -239,7 +242,11 @@ func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 	if err := w.Start(); err != nil {
 		return func() {}, err
 	}
-	return w.Stop, nil
+	stopPlugins := a.StartPluginWatch(interval)
+	return func() {
+		stopPlugins()
+		w.Stop()
+	}, nil
 }
 
 func (a *Agent) ValidateRuntimeConfig(c *config.Config) error {

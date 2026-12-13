@@ -605,6 +605,7 @@ var phase1FieldSnapshot = []string{
 	"skillRegistry",
 	"skillsDir",
 	"pluginSkills",
+	"pluginMu",
 	"plugins",
 	"skillLoadMu",
 	"skillInstall",

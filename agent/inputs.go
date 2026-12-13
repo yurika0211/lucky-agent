@@ -232,10 +232,8 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 		return nil, fmt.Errorf("prepare plugins: %w", err)
 	}
 	a.hooks.Reload(a.pluginHookConfig(c))
-	if a.mcpClient != nil {
-		if err := a.mcpClient.Configure(a.pluginMCPConfig(a.mcpClient.Configured())); err != nil {
-			return nil, fmt.Errorf("configure plugin MCP: %w", err)
-		}
+	if err := a.configurePluginMCP(); err != nil {
+		return nil, fmt.Errorf("configure plugin MCP: %w", err)
 	}
 
 	if a.toolServices != nil {

@@ -26,8 +26,12 @@ launcher. Application commands and runtime backends live in independent modules.
   Coordinate wire changes with API transport and app handlers.
 - `github.com/yurika0211/luckyagent-plugins` owns declarative packages,
   marketplace, snapshots and trust state. `agent/plugin_runtime.go` binds a
-  startup snapshot to execution policy; app owns `lh plugin` and HTTP/channel
-  command routing. Management changes require restart. See `docs/plugin-module.md`.
+  verified installation generation to execution policy; app owns `lh plugin` and
+  HTTP/channel command routing. A long-running process that calls
+  `StartConfigWatch` (`lh serve`, gateway) hot-reloads plugin management changes
+  through `ReloadPlugins`; a running turn keeps only its `plugin_agent` presets,
+  while tools, hooks and MCP switch globally. Processes without the watch still
+  need a restart. See `docs/plugin-module.md`.
 
 The Agent leaf module and root launcher have separate manifests to avoid a
 module dependency cycle: launcher -> app -> Agent -> runtime/tools. Use actual
