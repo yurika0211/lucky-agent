@@ -25,9 +25,18 @@ const pluginCategory tool.Category = "plugin"
 
 type pluginContextKey struct{}
 
-// pluginRuntime is one verified installation generation. A running turn keeps
-// the pointer it captured at start. A later reload publishes a different
-// pointer and does not mutate this one.
+// pluginRuntime is one verified installation generation. A reload publishes a
+// different pointer and does not mutate this one (except mcpContributed, see
+// below).
+//
+// What a generation pin guarantees: a turn that enters through
+// RunLoopWithSessionInput carries the generation it started with in its
+// context, and plugin_agent resolves its instruction preset from that pointer,
+// not from whatever was published since. It does not isolate everything else:
+// the shared tool registry, native hooks and MCP connections are replaced
+// globally on reload, so a running turn can lose a removed plugin's tools,
+// hooks or MCP servers, and entry points other than RunLoopWithSessionInput
+// read the current generation.
 type pluginRuntime struct {
 	bundles  []*plugins.Bundle
 	commands map[string]plugins.Prompt
@@ -35,6 +44,17 @@ type pluginRuntime struct {
 	trusted  map[string]bool
 	skills   []*tool.SkillInfo
 	digest   string
+	// mcpServers holds this generation's trusted MCP servers by resource name.
+	mcpServers map[string]mcpclient.ServerConfig
+	// mcpContributed names the entries of mcpServers that were actually put
+	// into the live MCP catalog (a host entry with the same name wins and is
+	// not listed). Guarded by Agent.pluginMu; written once the catalog has been
+	// applied.
+	mcpContributed map[string]struct{}
+}
+
+func newPluginRuntime() *pluginRuntime {
+	return &pluginRuntime{commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}, mcpServers: map[string]mcpclient.ServerConfig{}}
 }
 
 func (a *Agent) currentPlugins() *pluginRuntime {
@@ -70,7 +90,7 @@ func (a *Agent) preparePlugins() error {
 	// Binding injected dependencies must not create runtime files. A normal
 	// installation already has both directories; an absent root means no plugins.
 	a.pluginMu.Lock()
-	a.plugins = &pluginRuntime{commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}}
+	a.plugins = newPluginRuntime()
 	a.pluginMu.Unlock()
 	if _, err := os.Lstat(root); os.IsNotExist(err) {
 		return nil
@@ -86,7 +106,7 @@ func (a *Agent) preparePlugins() error {
 			return fmt.Errorf("plugin directory must be a real directory: %s", dir)
 		}
 	}
-	next, skills, err := a.loadPluginGeneration()
+	next, err := a.loadPluginGeneration()
 	if err != nil {
 		return err
 	}
@@ -94,56 +114,80 @@ func (a *Agent) preparePlugins() error {
 	a.plugins = next
 	a.pluginMu.Unlock()
 	a.skillMu.Lock()
-	a.pluginSkills = skills
+	a.pluginSkills = next.skills
 	a.skillMu.Unlock()
 	return nil
 }
 
+// pluginReloadTimeout bounds one reload, including MCP dials.
+const pluginReloadTimeout = time.Minute
+
 // ReloadPlugins builds the next generation from the installation index.
 // Validation or publication failure leaves the current generation in place.
 // Trust is read from the index entry for that digest and is never copied
-// from the previous generation.
+// from the previous generation. A broken or tampered plugin is quarantined
+// (logged and skipped), as at startup.
 func (a *Agent) ReloadPlugins() error {
+	return a.ReloadPluginsContext(context.Background())
+}
+
+// ReloadPluginsContext is ReloadPlugins bound to ctx. The reload is also tied
+// to the Agent lifetime and bounded by pluginReloadTimeout: Close cancels it
+// and waits for it to leave. Reloads are serialized.
+func (a *Agent) ReloadPluginsContext(ctx context.Context) error {
 	if a == nil || a.cfg == nil {
 		return nil
 	}
-	next, skills, err := a.loadPluginGeneration()
+	a.ensureLifecycle()
+	ctx, done, err := a.lifecycle.Admit(ctx)
 	if err != nil {
 		return err
 	}
-	if err := a.publishPluginGeneration(next, skills); err != nil {
+	defer done()
+	ctx, cancel := context.WithTimeout(ctx, pluginReloadTimeout)
+	defer cancel()
+	a.resources.pluginReload.Lock()
+	defer a.resources.pluginReload.Unlock()
+	next, err := a.loadPluginGeneration()
+	if err != nil {
 		return err
 	}
-	return nil
+	return a.publishPluginGeneration(ctx, next)
 }
 
-func (a *Agent) loadPluginGeneration() (*pluginRuntime, []*tool.SkillInfo, error) {
+func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 	root := filepath.Join(a.cfg.HomeDir(), "plugins")
 	if _, err := os.Lstat(root); os.IsNotExist(err) {
-		return &pluginRuntime{commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}}, nil, nil
+		return newPluginRuntime(), nil
 	} else if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	// The fingerprint is taken before reading so a change that lands while
+	// loading is still seen as newer than this generation by the watcher.
+	runtime := newPluginRuntime()
+	runtime.digest = pluginIndexFingerprint(root)
 	mgr, err := plugins.NewManager(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	installed, err := mgr.List()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	runtime := &pluginRuntime{commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}, digest: pluginIndexFingerprint(root)}
 	var skills []*tool.SkillInfo
 	for _, item := range installed {
 		if !item.Entry.Enabled {
 			continue
 		}
 		if item.Error != "" || item.Bundle == nil {
-			return nil, nil, fmt.Errorf("plugin %s: %s", item.Entry.Name, item.Error)
+			// A tampered or unreadable package must not take the runtime down
+			// or block other plugins; it simply is not part of this generation.
+			logger.Warn("plugin quarantined", "plugin", item.Entry.Name, "error", item.Error)
+			continue
 		}
 		bundle := item.Bundle
 		if err := validatePluginPrompts(bundle); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		runtime.bundles = append(runtime.bundles, bundle)
 		runtime.trusted[bundle.Manifest.Name] = item.Entry.Trusted
@@ -156,7 +200,7 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, []*tool.SkillInfo, error
 		for _, p := range bundle.Skills {
 			info, loadErr := tool.NewSkillLoader(bundle.Root).WithCLIInspect(false, 0).Load(p.Path)
 			if loadErr != nil {
-				return nil, nil, fmt.Errorf("plugin %s skill %s: %w", bundle.Manifest.Name, p.Name, loadErr)
+				return nil, fmt.Errorf("plugin %s skill %s: %w", bundle.Manifest.Name, p.Name, loadErr)
 			}
 			info.Name = bundle.Manifest.Name + ":" + p.Name
 			info.Aliases = nil
@@ -165,22 +209,41 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, []*tool.SkillInfo, error
 			}
 			skills = append(skills, info)
 		}
+		if item.Entry.Trusted {
+			for name, server := range bundle.MCPServers {
+				runtime.mcpServers[pluginResourceName(bundle.Manifest.Name+"."+name)] = mcpclient.ServerConfig{Transport: server.Transport, URL: server.URL, Command: server.Command, Args: server.Args, Env: server.Env, CWD: server.CWD, CredentialRef: server.CredentialRef, TimeoutSeconds: server.TimeoutSeconds, Disabled: server.Disabled}
+			}
+		}
 	}
 	runtime.skills = skills
-	return runtime, skills, nil
+	return runtime, nil
 }
 
-func (a *Agent) publishPluginGeneration(next *pluginRuntime, skills []*tool.SkillInfo) error {
+// publishPluginGeneration makes next the live generation. The MCP catalog is
+// applied first and atomically (see reconcileMCP): when it fails nothing is
+// published, so the catalog and the connected set cannot diverge. A later
+// failure to publish the tools restores the previous generation, hooks, tools
+// and MCP catalog.
+func (a *Agent) publishPluginGeneration(ctx context.Context, next *pluginRuntime) error {
 	if next == nil {
-		next = &pluginRuntime{commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}}
+		next = newPluginRuntime()
+	}
+	previous := a.currentPlugins()
+	var catalogBefore mcpclient.Config
+	if a.mcpClient != nil {
+		catalogBefore = a.mcpClient.Configured()
+		desired, contributed := mergePluginMCP(a.hostMCPCatalog(catalogBefore, previous), next)
+		if err := reconcileMCP(ctx, a.mcpClient, desired); err != nil {
+			return fmt.Errorf("plugin MCP reload: %w", err)
+		}
+		a.recordPluginMCP(next, contributed)
 	}
 	a.pluginMu.Lock()
-	previous := a.plugins
 	a.plugins = next
 	a.pluginMu.Unlock()
 	a.skillMu.Lock()
 	previousSkills := a.pluginSkills
-	a.pluginSkills = skills
+	a.pluginSkills = next.skills
 	a.skillMu.Unlock()
 	if a.hooks != nil && a.cfg != nil {
 		a.hooks.Reload(a.pluginHookConfig(a.cfg.Get()))
@@ -196,28 +259,56 @@ func (a *Agent) publishPluginGeneration(next *pluginRuntime, skills []*tool.Skil
 			a.hooks.Reload(a.pluginHookConfig(a.cfg.Get()))
 		}
 		_ = a.registerPluginTools()
+		if a.mcpClient != nil {
+			if mcpErr := reconcileMCP(context.WithoutCancel(ctx), a.mcpClient, catalogBefore); mcpErr != nil {
+				logger.Warn("plugin MCP catalog could not be restored", "error", mcpErr)
+			}
+		}
 		return err
-	}
-	if a.mcpClient != nil {
-		base := a.mcpClient.Configured()
-		dropPluginServers(base.Servers, previous)
-		a.reloadMCP(a.pluginMCPConfig(base))
 	}
 	return nil
 }
 
-func dropPluginServers(servers map[string]mcpclient.ServerConfig, generation *pluginRuntime) {
+// recordPluginMCP records which of generation's MCP servers are in the live
+// catalog.
+func (a *Agent) recordPluginMCP(generation *pluginRuntime, contributed map[string]struct{}) {
 	if generation == nil {
 		return
 	}
-	for _, bundle := range generation.bundles {
-		if !generation.trusted[bundle.Manifest.Name] {
-			continue
-		}
-		for name := range bundle.MCPServers {
-			delete(servers, pluginResourceName(bundle.Manifest.Name+"."+name))
-		}
+	a.pluginMu.Lock()
+	generation.mcpContributed = contributed
+	a.pluginMu.Unlock()
+}
+
+// hostMCPCatalog returns configured without the servers generation put there.
+// Only recorded contributions are removed, so a host entry that shares a name
+// with a plugin server is never touched.
+func (a *Agent) hostMCPCatalog(configured mcpclient.Config, generation *pluginRuntime) mcpclient.Config {
+	host := configured.Clone()
+	if generation == nil {
+		return host
 	}
+	a.pluginMu.RLock()
+	defer a.pluginMu.RUnlock()
+	for id := range generation.mcpContributed {
+		delete(host.Servers, id)
+	}
+	return host
+}
+
+// configurePluginMCP merges the published generation's servers into the MCP
+// manager's catalog without connecting. Used at construction.
+func (a *Agent) configurePluginMCP() error {
+	if a == nil || a.mcpClient == nil {
+		return nil
+	}
+	generation := a.currentPlugins()
+	merged, contributed := mergePluginMCP(a.hostMCPCatalog(a.mcpClient.Configured(), generation), generation)
+	if err := a.mcpClient.Configure(merged); err != nil {
+		return err
+	}
+	a.recordPluginMCP(generation, contributed)
+	return nil
 }
 
 // Prompt metadata that changes execution policy must not silently be ignored.
@@ -245,32 +336,6 @@ func validatePluginPrompts(bundle *plugins.Bundle) error {
 		}
 	}
 	return nil
-}
-
-func (a *Agent) pluginMCPConfig(base mcpclient.Config) mcpclient.Config {
-	cfg := base.Clone()
-	generation := a.currentPlugins()
-	if generation == nil {
-		return cfg
-	}
-	if cfg.Servers == nil {
-		cfg.Servers = map[string]mcpclient.ServerConfig{}
-	}
-	for _, b := range generation.bundles {
-		if !generation.trusted[b.Manifest.Name] {
-			continue
-		}
-		for name, s := range b.MCPServers {
-			id := pluginResourceName(b.Manifest.Name + "." + name)
-			// A configured server always wins; a plugin never replaces it.
-			if _, exists := cfg.Servers[id]; exists {
-				logger.Warn("plugin MCP name conflicts with host config", "server", id)
-				continue
-			}
-			cfg.Servers[id] = mcpclient.ServerConfig{Transport: s.Transport, URL: s.URL, Command: s.Command, Args: s.Args, Env: s.Env, CWD: s.CWD, CredentialRef: s.CredentialRef, TimeoutSeconds: s.TimeoutSeconds, Disabled: s.Disabled}
-		}
-	}
-	return cfg
 }
 
 func (a *Agent) pluginHookConfig(c *config.Config) hook.Config {

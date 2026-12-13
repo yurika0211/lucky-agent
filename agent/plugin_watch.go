@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/logger"
@@ -60,9 +63,11 @@ func joinPluginFingerprint(parts []string) string {
 
 const defaultPluginWatchDebounce = 2 * time.Second
 
-// StartPluginWatch polls the installation index. A settled change reloads
-// through ReloadPlugins. A failed reload keeps the previous generation.
-// The returned function stops the poll.
+// StartPluginWatch polls the installation index. A change that stays the same
+// for one more interval reloads through ReloadPluginsContext; a failed reload
+// keeps the previous generation. The watcher belongs to the Agent: Close stops
+// it before any other owned resource is released. The returned function stops
+// the poll and waits for the goroutine to exit; it is safe to call repeatedly.
 func (a *Agent) StartPluginWatch(interval time.Duration) func() {
 	if a == nil || a.cfg == nil {
 		return func() {}
@@ -70,59 +75,86 @@ func (a *Agent) StartPluginWatch(interval time.Duration) func() {
 	if interval <= 0 {
 		interval = defaultPluginWatchDebounce
 	}
-	stop := make(chan struct{})
-	go a.pollPlugins(interval, stop)
-	return func() {
-		select {
-		case <-stop:
-		default:
-			close(stop)
-		}
+	a.ensureLifecycle()
+	if a.lifecycle.State() != LifecycleRunning {
+		return func() {}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var once sync.Once
+	stop := func() {
+		once.Do(cancel)
+		<-done
+	}
+	// The baseline is the published generation, so an install that lands
+	// between construction and the first poll is still picked up.
+	baseline := ""
+	if generation := a.currentPlugins(); generation != nil {
+		baseline = generation.digest
+	}
+	a.resources.prependReleaseHook(func() error {
+		stop()
+		return nil
+	})
+	go func() {
+		defer close(done)
+		a.pollPlugins(ctx, interval, baseline)
+	}()
+	return stop
 }
 
-func (a *Agent) pollPlugins(interval time.Duration, stop <-chan struct{}) {
-	var (
-		last     string
-		primed   bool
-		pending  string
-		deadline time.Time
-	)
+// pluginPoller is the debounce state of the poll: a fingerprint change must be
+// observed twice, one interval apart, before it triggers a reload.
+type pluginPoller struct {
+	interval time.Duration
+	last     string
+	pending  string
+	deadline time.Time
+}
+
+// observe takes the current fingerprint at now and reports whether to reload.
+// After a reload attempt the caller calls settled with the same fingerprint.
+func (p *pluginPoller) observe(current string, now time.Time) bool {
+	if current == p.last {
+		p.pending = ""
+		return false
+	}
+	if p.pending != current {
+		p.pending = current
+		p.deadline = now.Add(p.interval)
+		return false
+	}
+	return !now.Before(p.deadline)
+}
+
+func (p *pluginPoller) settled(current string) {
+	p.last = current
+	p.pending = ""
+}
+
+func (a *Agent) pollPlugins(ctx context.Context, interval time.Duration, baseline string) {
+	poller := &pluginPoller{interval: interval, last: baseline}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-stop:
+		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			root := filepath.Join(a.cfg.HomeDir(), "plugins")
-			current := pluginIndexFingerprint(root)
-			if !primed {
-				last = current
-				primed = true
+			current := pluginIndexFingerprint(filepath.Join(a.cfg.HomeDir(), "plugins"))
+			if !poller.observe(current, now) {
 				continue
 			}
-			if current == last {
-				pending = ""
-				continue
+			err := a.ReloadPluginsContext(ctx)
+			if ctx.Err() != nil || errors.Is(err, ErrRuntimeClosing) {
+				return
 			}
-			if pending != current {
-				pending = current
-				deadline = now.Add(interval)
-				continue
-			}
-			if now.Before(deadline) {
-				continue
-			}
-			if err := a.ReloadPlugins(); err != nil {
+			poller.settled(current)
+			if err != nil {
 				logger.Warn("plugin reload rejected; keeping previous generation", "error", err)
-				last = current
-				pending = ""
 				continue
 			}
 			logger.Info("plugins reloaded")
-			last = current
-			pending = ""
 		}
 	}
 }

@@ -492,19 +492,6 @@ func writeConfig(t *testing.T, home string, values map[string]any) {
 	if err := os.WriteFile(filepath.Join(home, "config.json"), body, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	authorizeE2ESandbox(t, home)
-}
-
-func authorizeE2ESandbox(t *testing.T, home string) {
-	t.Helper()
-	dir := filepath.Join(home, "runtime")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := []byte("{\n  \"mode\": \"dev\",\n  \"updated_at\": \"2026-12-13T00:00:00Z\"\n}\n")
-	if err := os.WriteFile(filepath.Join(dir, "security_mode.json"), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
 }
 
 type modelServer struct {

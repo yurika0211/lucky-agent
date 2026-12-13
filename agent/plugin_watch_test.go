@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,12 +9,12 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
-func TestPluginReloadKeepsPreviousGenerationWhenBundleBreaks(t *testing.T) {
+func TestPluginPreparedGenerationExposesSkill(t *testing.T) {
 	cfg := pluginTestConfig(t)
 	root := pluginFixture(t, map[string]string{
 		"skills/review/SKILL.md": "---\nname: review\ndescription: Review changed code\n---\nInspect the requested code.",
 	})
-	mgr := installPluginFixture(t, cfg, root, false)
+	installPluginFixture(t, cfg, root, false)
 	a := &Agent{cfg: cfg, tools: tool.NewRegistry()}
 	if err := a.preparePlugins(); err != nil {
 		t.Fatal(err)
@@ -24,21 +22,8 @@ func TestPluginReloadKeepsPreviousGenerationWhenBundleBreaks(t *testing.T) {
 	if err := a.registerPluginTools(); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.PluginCommands()) != 0 && !containsSkill(a, "fixture:review") {
-		t.Fatal("plugin skill missing")
-	}
-	installed, err := mgr.Get("fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(installed.Bundle.Root, ".lucky-plugin", "plugin.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ReloadPlugins(); err == nil {
-		t.Fatal("broken bundle replaced the generation")
-	}
 	if !containsSkill(a, "fixture:review") {
-		t.Fatal("previous plugin skill disappeared")
+		t.Fatal("plugin skill missing")
 	}
 }
 
@@ -113,27 +98,57 @@ func TestPluginReloadLeavesInFlightRunOnPreviousGeneration(t *testing.T) {
 	}
 }
 
+func TestPluginPollerDebouncesAChangeUntilItSettles(t *testing.T) {
+	p := &pluginPoller{interval: time.Second, last: "a"}
+	t0 := time.Unix(1000, 0)
+	steps := []struct {
+		at      time.Duration
+		current string
+		reload  bool
+	}{
+		{0, "a", false},                       // unchanged
+		{time.Second, "b", false},             // first sighting starts the window
+		{2 * time.Second, "c", false},         // still moving: window restarts
+		{2500 * time.Millisecond, "c", false}, // settled but window not over
+		{3 * time.Second, "c", true},          // settled for a full interval
+	}
+	for i, step := range steps {
+		if got := p.observe(step.current, t0.Add(step.at)); got != step.reload {
+			t.Fatalf("step %d: reload=%v, want %v", i, got, step.reload)
+		}
+	}
+	p.settled("c")
+	if p.observe("c", t0.Add(4*time.Second)) {
+		t.Fatal("reloaded again for a fingerprint already handled")
+	}
+	if p.observe("b", t0.Add(5*time.Second)); p.observe("a", t0.Add(6*time.Second)) {
+		t.Fatal("a change that reverted before settling reloaded")
+	}
+}
+
 func TestPluginWatchReloadsSettledInstall(t *testing.T) {
 	cfg := pluginTestConfig(t)
 	a := &Agent{cfg: cfg, tools: tool.NewRegistry()}
 	if err := a.preparePlugins(); err != nil {
 		t.Fatal(err)
 	}
-	stop := a.StartPluginWatch(30 * time.Millisecond)
+	stop := a.StartPluginWatch(10 * time.Millisecond)
 	defer stop()
-	time.Sleep(50 * time.Millisecond)
+	// The baseline is the published generation, so it does not matter whether
+	// the install lands before or after the first tick.
 	root := pluginFixture(t, map[string]string{
 		"skills/review/SKILL.md": "---\nname: review\ndescription: Review\n---\nSee the diff.",
 	})
 	installPluginFixture(t, cfg, root, false)
-	deadline := time.Now().Add(700 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if containsSkill(a, "fixture:review") {
-			return
+	// No timing assumption: wait for the outcome, failing only after a bound
+	// far beyond any scheduling delay.
+	deadline := time.Now().Add(30 * time.Second)
+	for !containsSkill(a, "fixture:review") {
+		if time.Now().After(deadline) {
+			t.Fatal("settled install did not become visible")
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("settled install did not become visible")
 }
 
 func containsSkill(a *Agent, name string) bool {

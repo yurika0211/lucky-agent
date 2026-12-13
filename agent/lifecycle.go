@@ -134,7 +134,10 @@ type RuntimeResources struct {
 	Computer         *computer.Manager
 	Sandbox          *sandbox.Manager
 
+	hookMu       sync.Mutex
 	releaseHooks []func() error
+	// pluginReload serializes Agent.ReloadPlugins.
+	pluginReload sync.Mutex
 }
 
 // AddReleaseHook registers a cleanup function to run when the Agent's
@@ -143,7 +146,21 @@ func (r *RuntimeResources) AddReleaseHook(fn func() error) {
 	if r == nil || fn == nil {
 		return
 	}
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
 	r.releaseHooks = append(r.releaseHooks, fn)
+}
+
+// prependReleaseHook registers fn to run before every hook added so far. A
+// background worker that uses another owned resource (for example the plugin
+// watcher and the MCP manager) must stop before that resource is closed.
+func (r *RuntimeResources) prependReleaseHook(fn func() error) {
+	if r == nil || fn == nil {
+		return
+	}
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
+	r.releaseHooks = append([]func() error{fn}, r.releaseHooks...)
 }
 
 // Release runs registered release hooks in registration order and returns the
@@ -152,8 +169,11 @@ func (r *RuntimeResources) Release() error {
 	if r == nil {
 		return nil
 	}
+	r.hookMu.Lock()
+	hooks := append([]func() error(nil), r.releaseHooks...)
+	r.hookMu.Unlock()
 	var firstErr error
-	for _, fn := range r.releaseHooks {
+	for _, fn := range hooks {
 		if err := fn(); err != nil && firstErr == nil {
 			firstErr = err
 		}
