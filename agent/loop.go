@@ -968,7 +968,10 @@ func (a *Agent) processDirectResponse(
 	messages []provider.Message,
 	loopState *loopRuntimeState,
 ) (updatedMessages []provider.Message, finalized bool, finalResponse string) {
-	raw := resp.Content
+	// Empty-body checks use the stripped text. Keep the extracted blocks on
+	// the response so the finalizer persists them with existing reasoning.
+	raw, reasoning := detachInlineThinking(resp.Content, resp.ReasoningContent)
+	resp.ReasoningContent = reasoning
 	clean := strings.TrimSpace(raw)
 
 	if clean == "" {

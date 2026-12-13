@@ -727,11 +727,12 @@ func (a *Agent) chatStreamSimpleInputWithProvider(ctx context.Context, sess *ses
 		}
 	}
 
-	response := utils.SanitizeToolProtocolOutput(result.String())
+	response, inlineReasoning := detachInlineThinking(result.String(), "")
+	response = utils.SanitizeToolProtocolOutput(response)
 	if err := sess.AddProviderMessageWithError(input.Message); err != nil {
 		return "", sessionError(err)
 	}
-	msg := provider.Message{Role: "assistant", Content: response, DurationMS: measuredMillis(time.Since(started)), TTFTMS: measuredMillis(firstChunk.Sub(started))}
+	msg := provider.Message{Role: "assistant", Content: response, ReasoningContent: inlineReasoning, DurationMS: measuredMillis(time.Since(started)), TTFTMS: measuredMillis(firstChunk.Sub(started))}
 	if usageDetails != nil {
 		usage := &provider.TokenUsage{}
 		usage.AddDetails(usageDetails, model)

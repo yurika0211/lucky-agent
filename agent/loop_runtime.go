@@ -244,7 +244,11 @@ func (r *agentLoopRuntime) processToolCallBatch(resp *provider.Response, cfg Loo
 	if r == nil || r.agent == nil {
 		return messages, false, ""
 	}
-	return r.agent.processToolCallBatch(resp, cfg, result, sess, messages, state, gate, input)
+	// Closed thinking blocks are reasoning, not round content, in history and
+	// persistence. Work on a copy so the caller's response stays untouched.
+	detached := *resp
+	detached.Content, detached.ReasoningContent = detachInlineThinking(resp.Content, resp.ReasoningContent)
+	return r.agent.processToolCallBatch(&detached, cfg, result, sess, messages, state, gate, input)
 }
 
 func (r *agentLoopRuntime) executeMemoryGateForLoop(gate *memoryToolGate, cfg LoopConfig, result *LoopResult, sess *session.Session, messages []provider.Message, state *loopRuntimeState) ([]provider.Message, bool) {

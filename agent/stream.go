@@ -859,10 +859,10 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 
 	var content strings.Builder
 	var reasoning strings.Builder
-	emittedContentBytes := 0
+	var thinking inlineThinkingStream
 	emittedReasoningBytes := 0
 	safeToRetryAttempt := func() bool {
-		return emittedContentBytes == 0 && emittedReasoningBytes == 0
+		return thinking.sent == 0 && !thinking.scan.thought && emittedReasoningBytes == 0
 	}
 	streamFinishReason := ""
 	streamTerminal := false
@@ -909,12 +909,14 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		}
 		if chunk.Content != "" {
 			content.WriteString(chunk.Content)
+			// Closed thinking blocks go to reasoning events; only the visible
+			// remainder is subject to the text-tool-call holding rule.
+			if thought := thinking.feed(content.String(), false, reasoning.String()); thought != "" {
+				events <- ChatEvent{Type: ChatEventReasoningContent, Content: thought, Round: round}
+			}
 			if !synthesizeAtLimit && (state.memoryGate == nil || !state.memoryGate.shouldBlockFinal()) && !state.hasPendingDelegateTasks() {
-				full := content.String()
-				pending := full[emittedContentBytes:]
-				if !textcall.ShouldHoldStream(full) && !textcall.ShouldHoldStream(pending) && len(full) > emittedContentBytes {
+				if pending := thinking.release(); pending != "" {
 					events <- ChatEvent{Type: ChatEventContent, Content: pending}
-					emittedContentBytes = len(full)
 				}
 			}
 		}
@@ -984,6 +986,10 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 	recordIterationUsage()
 
 	response := content.String()
+	// The stream is complete: unclosed tags and held partial tags become visible.
+	if thought := thinking.feed(response, true, reasoning.String()); thought != "" {
+		events <- ChatEvent{Type: ChatEventReasoningContent, Content: thought, Round: round}
+	}
 	assistantContent, textToolCalls := textcall.Extract(response)
 	hadTextToolCalls := len(textToolCalls) > 0
 	textToolCalls = textcall.FilterDisabled(textToolCalls, state.disabledTools)
@@ -1037,7 +1043,9 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 				"tool_calls", formatToolCallsForLog(toolCalls),
 				"tool_names", strings.Join(toolCallNamesForLog(toolCalls), ","),
 			)
-			if shouldStop, repeatedSigs := state.trackToolCallPattern(toolCalls, assistantContent); shouldStop {
+			// Closed thinking is reasoning, not round content, in history and persistence.
+			roundContent, roundReasoning := detachInlineThinking(assistantContent, reasoning.String())
+			if shouldStop, repeatedSigs := state.trackToolCallPattern(toolCalls, roundContent); shouldStop {
 				if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 					return
 				}
@@ -1049,8 +1057,8 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 			recordIterationUsage()
 			roundMsg := provider.Message{
 				Role:             "assistant",
-				Content:          assistantContent,
-				ReasoningContent: reasoning.String(),
+				Content:          roundContent,
+				ReasoningContent: roundReasoning,
 				ToolCalls:        toolCalls,
 			}
 			state.stampAssistant(&roundMsg)
@@ -1133,18 +1141,22 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 	}
 
 	// 没有工具调用，纯文本回复（已在流式中逐 chunk 推送了）
+	tail := thinking.unsent()
 	if hadTextToolCalls {
 		response = assistantContent
-		emittedContentBytes = 0
+		tail, _ = splitInlineThinking(assistantContent)
 	}
+	// Persisted and fed-back content matches what the content events showed:
+	// closed thinking blocks live in reasoning only.
+	response, finalReasoning := detachInlineThinking(response, reasoning.String())
 	if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 		return
 	}
-	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, reasoning.String()) {
+	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, finalReasoning) {
 		return
 	}
-	if len(response) > emittedContentBytes {
-		events <- ChatEvent{Type: ChatEventContent, Content: response[emittedContentBytes:]}
+	if tail != "" {
+		events <- ChatEvent{Type: ChatEventContent, Content: tail}
 	}
 	clean := strings.TrimSpace(response)
 
@@ -1152,7 +1164,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 	if clean == "" {
 		if state.emptyResponseRetries < maxEmptyResponseRetries && remaining > 1 {
 			state.emptyResponseRetries++
-			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: reasoning.String()})
+			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: finalReasoning})
 			messages = append(messages, provider.Message{Role: "user", Content: emptyResponseRecoveryPrompt})
 			messages = a.fitContextWindow(messages)
 			nextRound := round + 1
@@ -1166,10 +1178,9 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 	state.emptyResponseRetries = 0
 
 	finalResponse := response
-	finalReasoning := reasoning.String()
 	if msg, blocked := state.artifactGuard.BlockMessage(finalResponse); blocked {
 		if remaining > 1 {
-			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: reasoning.String()})
+			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: finalReasoning})
 			messages = append(messages, provider.Message{Role: "user", Content: msg})
 			messages = a.fitContextWindow(messages)
 			nextRound := round + 1
@@ -1289,6 +1300,11 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 	if len(resp.ReasoningContent) > 0 {
 		events <- ChatEvent{Type: ChatEventReasoningContent, Content: resp.ReasoningContent, Round: round}
 	}
+	// Closed thinking blocks are reasoning in every round, tool-calling or not.
+	roundContent, roundReasoning := detachInlineThinking(resp.Content, resp.ReasoningContent)
+	if _, inline := splitInlineThinking(resp.Content); inline != "" {
+		events <- ChatEvent{Type: ChatEventReasoningContent, Content: inlineReasoningEvent(resp.ReasoningContent, inline), Round: round}
+	}
 
 	// 有工具调用 → 展示过程 → 执行 → 继续循环
 	if len(resp.ToolCalls) > 0 {
@@ -1297,7 +1313,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 			a.finalizeStreamWithState(events, sess, turnInput, computerObservationLoopMessage, state)
 			return
 		}
-		if shouldStop, repeatedSigs := state.trackToolCallPattern(resp.ToolCalls, resp.Content); shouldStop {
+		if shouldStop, repeatedSigs := state.trackToolCallPattern(resp.ToolCalls, roundContent); shouldStop {
 			if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 				return
 			}
@@ -1306,8 +1322,8 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		}
 		roundMsg := provider.Message{
 			Role:             "assistant",
-			Content:          resp.Content,
-			ReasoningContent: resp.ReasoningContent,
+			Content:          roundContent,
+			ReasoningContent: roundReasoning,
 			ToolCalls:        resp.ToolCalls,
 		}
 		state.stampAssistant(&roundMsg)
@@ -1384,13 +1400,13 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		return
 	}
 
-	// 纯文本回复，模拟流式推送
-	response := resp.Content
+	// 纯文本回复，模拟流式推送。先剥离闭合 thinking，再分块，避免标签进入客户端事件。
+	response, inlineReasoning := roundContent, roundReasoning
 	clean := strings.TrimSpace(response)
 	if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 		return
 	}
-	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, resp.ReasoningContent) {
+	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, inlineReasoning) {
 		return
 	}
 
@@ -1398,7 +1414,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 	if clean == "" {
 		if state.emptyResponseRetries < maxEmptyResponseRetries && remaining > 1 {
 			state.emptyResponseRetries++
-			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: resp.ReasoningContent})
+			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: inlineReasoning})
 			messages = append(messages, provider.Message{Role: "user", Content: emptyResponseRecoveryPrompt})
 			messages = a.fitContextWindow(messages)
 			nextRound := round + 1
@@ -1412,10 +1428,10 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 	state.emptyResponseRetries = 0
 
 	finalResponse := response
-	finalReasoning := resp.ReasoningContent
+	finalReasoning := inlineReasoning
 	if msg, blocked := state.artifactGuard.BlockMessage(finalResponse); blocked {
 		if remaining > 1 {
-			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: resp.ReasoningContent})
+			messages = append(messages, provider.Message{Role: "assistant", Content: response, ReasoningContent: inlineReasoning})
 			messages = append(messages, provider.Message{Role: "user", Content: msg})
 			messages = a.fitContextWindow(messages)
 			nextRound := round + 1
@@ -1454,6 +1470,7 @@ func (a *Agent) finalizeStreamWithRecap(events chan<- ChatEvent, sess *session.S
 func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *session.Session, turnInput UserTurnInput, response string, reasoningContent string, usage *provider.TokenUsage, generateRecap bool, durationMS, ttftMS int64, state *streamConvergenceState, citationLogs ...[]toolCallLog) {
 	turnInput = turnInput.Normalize()
 	routingText := turnInput.RoutingText
+	response, reasoningContent = detachInlineThinking(response, reasoningContent)
 	if strings.TrimSpace(response) == "" {
 		response = emptyFinalResponseMessage
 	}
