@@ -8,8 +8,8 @@ import (
 )
 
 // providerSnapshotForProfile applies the lightweight profile to the primary
-// request provider while preserving the configured fallback nodes. The final
-// fallback can therefore still override reasoning_effort with none.
+// request provider while preserving the configured fallback nodes. Each
+// fallback therefore keeps its own configured reasoning_effort.
 func (a *Agent) providerSnapshotForProfile(snapshot providerSnapshot, profile RequestProfile) providerSnapshot {
 	return a.providerSnapshotForProfileSource(snapshot, profile, "")
 }
@@ -48,8 +48,8 @@ func (a *Agent) providerSnapshotForClassifier(snapshot providerSnapshot) provide
 // providerSnapshotWithEffort rebuilds the primary provider with a different
 // reasoning effort. It is the only place that changes effort, so the profile
 // and classifier paths cannot drift apart. Models, credentials, headers and the
-// configured fallback nodes are preserved: the final fallback can still
-// override reasoning_effort with none.
+// configured fallback nodes are preserved: each fallback keeps its own
+// configured reasoning_effort.
 func (a *Agent) providerSnapshotWithEffort(snapshot providerSnapshot, effort string) providerSnapshot {
 	current := a.cfg.Get()
 	// Keep injected/test providers intact. Rebuilding from config here would
