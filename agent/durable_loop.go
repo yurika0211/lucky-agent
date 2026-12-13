@@ -32,29 +32,30 @@ type durableToolEvidence struct {
 }
 
 type durableCheckpoint struct {
-	ObserveOnlyBatches  int                   `json:"observe_only_batches,omitempty"`
-	MemorySynthesis     bool                  `json:"memory_synthesis,omitempty"`
-	ProactiveModelCalls int                   `json:"proactive_model_calls,omitempty"`
-	ProactiveToolCalls  int                   `json:"proactive_tool_calls,omitempty"`
-	ExecutionGeneration int64                 `json:"execution_generation,omitempty"`
-	Version             int                   `json:"version"`
-	Messages           []provider.Message    `json:"messages"`
-	Pending            []durablePendingCall  `json:"pending,omitempty"`
-	Batch              int                   `json:"batch"`
-	Tokens             int                   `json:"tokens"`
-	Candidate          string                `json:"candidate,omitempty"`
-	Reasoning          string                `json:"reasoning,omitempty"`
-	Verification       *durableVerification  `json:"verification,omitempty"`
-	LastResults        map[string]string     `json:"last_results,omitempty"` // legacy checkpoints only
-	LastResultDigests  map[string]string     `json:"last_result_digests,omitempty"`
-	RepeatSignatures   []string              `json:"repeat_signatures,omitempty"`
-	NoProgress         int                   `json:"no_progress,omitempty"`
-	ModelStalls        int                   `json:"model_stalls,omitempty"`
-	Continuation       string                `json:"continuation,omitempty"`
-	Summary            string                `json:"summary,omitempty"`
-	LastRoundMS        int64                 `json:"last_round_ms,omitempty"`
-	SummarizedThrough  int                   `json:"summarized_through,omitempty"`
-	Shell              *session.ShellContext `json:"shell,omitempty"`
+	ObserveOnlyBatches    int                   `json:"observe_only_batches,omitempty"`
+	MemorySynthesis       bool                  `json:"memory_synthesis,omitempty"`
+	ProactiveModelCalls   int                   `json:"proactive_model_calls,omitempty"`
+	ProactiveToolCalls    int                   `json:"proactive_tool_calls,omitempty"`
+	ExecutionGeneration   int64                 `json:"execution_generation,omitempty"`
+	Version               int                   `json:"version"`
+	Messages              []provider.Message    `json:"messages"`
+	Pending               []durablePendingCall  `json:"pending,omitempty"`
+	Batch                 int                   `json:"batch"`
+	Tokens                int                   `json:"tokens"`
+	Candidate             string                `json:"candidate,omitempty"`
+	Reasoning             string                `json:"reasoning,omitempty"`
+	Verification          *durableVerification  `json:"verification,omitempty"`
+	LastResults           map[string]string     `json:"last_results,omitempty"` // legacy checkpoints only
+	LastResultDigests     map[string]string     `json:"last_result_digests,omitempty"`
+	RepeatSignatures      []string              `json:"repeat_signatures,omitempty"`
+	NoProgress            int                   `json:"no_progress,omitempty"`
+	ModelStalls           int                   `json:"model_stalls,omitempty"`
+	Continuation          string                `json:"continuation,omitempty"`
+	ContinuationReasoning string                `json:"continuation_reasoning,omitempty"`
+	Summary               string                `json:"summary,omitempty"`
+	LastRoundMS           int64                 `json:"last_round_ms,omitempty"`
+	SummarizedThrough     int                   `json:"summarized_through,omitempty"`
+	Shell                 *session.ShellContext `json:"shell,omitempty"`
 }
 
 type durableVerification struct {
@@ -346,11 +347,14 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		if cfg.emit != nil && a.getStreamMode() != StreamModeNative {
 			emitDurableVisibleContent(cfg, resp)
 		}
+		// Closed thinking blocks are reasoning, not content, in every round:
+		// tool-calling, truncated and final replies alike.
+		resp.Content, resp.ReasoningContent = detachInlineThinking(resp.Content, resp.ReasoningContent)
 		if len(resp.ToolCalls) > 0 {
 			cp.Batch++
 			cp.ProactiveToolCalls += len(resp.ToolCalls)
 			cp.ModelStalls = 0
-			cp.Continuation = ""
+			cp.Continuation, cp.ContinuationReasoning = "", ""
 			msg := provider.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, ToolCalls: resp.ToolCalls, DurationMS: cp.LastRoundMS}
 			if resp.Usage != nil || resp.TokensUsed > 0 {
 				roundUsage := &provider.TokenUsage{}
@@ -371,11 +375,12 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			// the partial text and ask for the rest instead of handing it to the
 			// completion review, which can only reject it. Closed thinking blocks
 			// are not part of that partial answer.
-			continued, continuedReasoning := detachInlineThinking(resp.Content, resp.ReasoningContent)
-			cp.Continuation += continued
+			cp.Continuation += resp.Content
+			// The partial text joins the final answer, so its reasoning does too.
+			cp.ContinuationReasoning = joinReasoning(cp.ContinuationReasoning, resp.ReasoningContent)
 			cp.ModelStalls++
 			cp.Messages = append(cp.Messages,
-				provider.Message{Role: "assistant", Content: continued, ReasoningContent: continuedReasoning},
+				provider.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent},
 				provider.Message{Role: "user", Content: lengthRecoveryPrompt})
 		} else if strings.TrimSpace(inlineThinkingBody(resp.Content)) == "" {
 			// A prior partial answer is not proof that the model finished.
@@ -387,6 +392,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			answer := strings.TrimSpace(cp.Continuation + resp.Content)
 			cp.Continuation = ""
 			answer, reasoning := detachInlineThinking(answer, resp.ReasoningContent)
+			reasoning = joinReasoning(cp.ContinuationReasoning, reasoning)
+			cp.ContinuationReasoning = ""
 			if msg, blocked := artifactGuard.BlockMessage(answer); blocked {
 				cp.Messages = append(cp.Messages, provider.Message{Role: "assistant", Content: answer, ReasoningContent: reasoning},
 					provider.Message{Role: "user", Content: msg})

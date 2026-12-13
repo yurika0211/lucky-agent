@@ -368,6 +368,7 @@ func (a *Agent) foregroundModelCall(ctx context.Context, messages []provider.Mes
 		return nil, err
 	}
 	var content, reasoning strings.Builder
+	var thinking inlineThinkingStream
 	var acc []streamToolCallAcc
 	resp := &provider.Response{}
 	for {
@@ -383,11 +384,18 @@ func (a *Agent) foregroundModelCall(ctx context.Context, messages []provider.Mes
 			}
 			content.WriteString(chunk.Content)
 			reasoning.WriteString(chunk.ReasoningContent)
-			if chunk.Content != "" && !textcall.ShouldHoldStream(content.String()) {
-				emitForeground(cfg, ChatEvent{Type: ChatEventContent, Content: chunk.Content})
-			}
 			if chunk.ReasoningContent != "" {
 				emitForeground(cfg, ChatEvent{Type: ChatEventReasoningContent, Content: chunk.ReasoningContent})
+			}
+			if chunk.Content != "" {
+				// Closed thinking blocks become reasoning events; the visible
+				// remainder keeps the text-tool-call holding rule.
+				if thought := thinking.feed(content.String(), false, reasoning.String()); thought != "" {
+					emitForeground(cfg, ChatEvent{Type: ChatEventReasoningContent, Content: thought})
+				}
+				if pending := thinking.release(); pending != "" {
+					emitForeground(cfg, ChatEvent{Type: ChatEventContent, Content: pending})
+				}
 			}
 			for _, delta := range chunk.ToolCallDeltas {
 				if delta.Index < 0 || delta.Index > 1024 {
@@ -416,6 +424,13 @@ func (a *Agent) foregroundModelCall(ctx context.Context, messages []provider.Mes
 				continue
 			}
 			resp.Content, resp.ReasoningContent = content.String(), reasoning.String()
+			// Release what the filter still holds: an unclosed tag stays visible.
+			if thought := thinking.feed(resp.Content, true, resp.ReasoningContent); thought != "" {
+				emitForeground(cfg, ChatEvent{Type: ChatEventReasoningContent, Content: thought})
+			}
+			if tail := thinking.unsent(); tail != "" && !textcall.ShouldHoldStream(thinking.visible.String()) {
+				emitForeground(cfg, ChatEvent{Type: ChatEventContent, Content: tail})
+			}
 			for _, c := range acc {
 				if c.name == "" {
 					continue
