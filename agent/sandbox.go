@@ -10,9 +10,10 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
-// SandboxMode returns the persisted global execution mode.
-// Missing runtime/security_mode.json means dev: terminal commands are host
-// sh -c. workspace-write and iso are the modes that wrap terminal in an OS
+// SandboxMode returns the persisted global execution mode, or ModeUnknown when
+// runtime/security_mode.json is missing, unreadable, or invalid. There is no
+// default mode: turns are refused until /set grants one. dev runs terminal
+// commands as host sh -c; workspace-write and iso wrap terminal in an OS
 // boundary. A command-text deny list is not that boundary.
 func (a *Agent) SandboxMode() sandbox.Mode {
 	mode, err := a.SandboxModeOrError()

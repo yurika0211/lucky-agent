@@ -415,6 +415,7 @@ func (a *Agent) RunLoopWithSession(ctx context.Context, sess *session.Session, u
 
 // RunLoopWithSessionInput 执行 Agent Loop（带结构化多模态输入）。
 func (a *Agent) RunLoopWithSessionInput(ctx context.Context, sess *session.Session, turnInput UserTurnInput, loopCfg LoopConfig) (result *LoopResult, err error) {
+	ctx = withPluginGeneration(ctx, a.currentPlugins())
 	turnInput = a.expandPluginCommand(turnInput)
 	return a.runLoopWithProviderSnapshot(ctx, sess, turnInput, loopCfg, a.providerSnapshotForTurn(turnInput.RoutingText))
 }
@@ -968,7 +969,10 @@ func (a *Agent) processDirectResponse(
 	messages []provider.Message,
 	loopState *loopRuntimeState,
 ) (updatedMessages []provider.Message, finalized bool, finalResponse string) {
-	raw := resp.Content
+	// Empty-body checks use the stripped text. Keep the extracted blocks on
+	// the response so the finalizer persists them with existing reasoning.
+	raw, reasoning := detachInlineThinking(resp.Content, resp.ReasoningContent)
+	resp.ReasoningContent = reasoning
 	clean := strings.TrimSpace(raw)
 
 	if clean == "" {

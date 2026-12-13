@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	plugins "github.com/yurika0211/luckyagent-plugins"
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/mcpclient"
 	"github.com/yurika0211/luckyagent-runtime/soul"
@@ -120,22 +119,18 @@ func TestApplyRuntimeConfigLeavesUnchangedMCPSession(t *testing.T) {
 func TestApplyRuntimeConfigKeepsTrustedPluginMCPServer(t *testing.T) {
 	httpServer, hits := mcpFixtureServer(t)
 	host := mcpclient.Config{Servers: map[string]mcpclient.ServerConfig{"keep": {URL: httpServer.URL}}}
-	a := &Agent{plugins: &pluginRuntime{
-		bundles: []*plugins.Bundle{
-			{Manifest: plugins.Manifest{Name: "demo"}, MCPServers: map[string]plugins.MCPServer{"srv": {URL: httpServer.URL}}},
-			{Manifest: plugins.Manifest{Name: "untrusted"}, MCPServers: map[string]plugins.MCPServer{"srv": {URL: httpServer.URL}}},
-		},
-		trusted: map[string]bool{"demo": true},
-	}}
 	const pluginServer = "demo.srv"
-	// Startup: host catalog merged with the plugin's, then dialed.
-	mgr := mcpclient.NewManager(a.pluginMCPConfig(host), nil)
+	generation := newPluginRuntime()
+	generation.mcpServers[pluginServer] = mcpclient.ServerConfig{URL: httpServer.URL}
+	mgr := mcpclient.NewManager(host, nil)
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Start(context.Background()); err != nil {
+	a := &Agent{plugins: generation, mcpClient: mgr}
+	// Startup: host catalog merged with the plugin's, then dialed.
+	if err := a.configurePluginMCP(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := mgr.Configured().Servers[pluginServer]; !ok {
-		t.Fatalf("startup catalog lacks the plugin server: %v", mgr.Configured().Servers)
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	var pluginRef mcpclient.ToolRef
 	for _, d := range mgr.Tools() {
@@ -149,7 +144,7 @@ func TestApplyRuntimeConfigKeepsTrustedPluginMCPServer(t *testing.T) {
 	before := hits.Load()
 
 	cfg := mcpReloadConfig(t, host)
-	a.cfg, a.mcpClient, a.soul = cfg, mgr, soul.Default()
+	a.cfg, a.soul = cfg, soul.Default()
 	cloned := *cfg.Get()
 	cloned.Model = "gpt-4o" // any reload, not an MCP edit
 	if err := a.ApplyRuntimeConfig(&cloned); err != nil {
@@ -158,9 +153,6 @@ func TestApplyRuntimeConfigKeepsTrustedPluginMCPServer(t *testing.T) {
 	servers := mgr.Configured().Servers
 	if _, ok := servers[pluginServer]; !ok {
 		t.Fatalf("config reload dropped the plugin MCP server: %v", servers)
-	}
-	if _, ok := servers["untrusted.srv"]; ok {
-		t.Fatal("an untrusted plugin's MCP server entered the catalog")
 	}
 	if _, ok := servers["keep"]; !ok {
 		t.Fatal("config reload dropped the host MCP server")
@@ -173,18 +165,51 @@ func TestApplyRuntimeConfigKeepsTrustedPluginMCPServer(t *testing.T) {
 	}
 }
 
-func TestDesiredMCPCatalogHostWinsNameCollision(t *testing.T) {
-	a := &Agent{plugins: &pluginRuntime{
-		bundles: []*plugins.Bundle{{Manifest: plugins.Manifest{Name: "demo"}, MCPServers: map[string]plugins.MCPServer{"srv": {URL: "http://plugin.example"}}}},
-		trusted: map[string]bool{"demo": true},
-	}}
-	host := mcpclient.Config{Servers: map[string]mcpclient.ServerConfig{"demo.srv": {URL: "http://host.example"}}}
-	got := a.desiredMCPCatalog(host).Servers
-	if len(got) != 1 || got["demo.srv"].URL != "http://host.example" {
-		t.Fatalf("host server did not win: %#v", got)
+// A config reload re-records which plugin servers are in the catalog. When the
+// host takes a plugin server's name, a later plugin reload must not delete the
+// host entry; when the host lets the name go, the plugin server comes back.
+func TestApplyRuntimeConfigRecordsPluginMCPContribution(t *testing.T) {
+	httpServer, _ := mcpFixtureServer(t)
+	const name = "demo.srv"
+	generation := newPluginRuntime()
+	generation.mcpServers[name] = mcpclient.ServerConfig{URL: httpServer.URL}
+	mgr := mcpclient.NewManager(mcpclient.Config{}, nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+	a := &Agent{plugins: generation, mcpClient: mgr}
+	if err := a.configurePluginMCP(); err != nil {
+		t.Fatal(err)
 	}
-	if host.Servers["demo.srv"].URL != "http://host.example" || len(host.Servers) != 1 {
-		t.Fatal("desiredMCPCatalog mutated its input")
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := mcpReloadConfig(t, mcpclient.Config{})
+	a.cfg, a.soul = cfg, soul.Default()
+
+	hostOwned := *cfg.Get()
+	hostOwned.MCP = mcpclient.Config{Servers: map[string]mcpclient.ServerConfig{name: {URL: httpServer.URL, TimeoutSeconds: 7}}}
+	if err := a.ApplyRuntimeConfig(&hostOwned); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Configured().Servers[name]; got.TimeoutSeconds != 7 {
+		t.Fatalf("host entry did not win the name: %#v", got)
+	}
+	if _, ok := generation.mcpContributed[name]; ok {
+		t.Fatal("plugin still recorded as contributing a name the host owns")
+	}
+	if _, ok := a.hostMCPCatalog(mgr.Configured(), generation).Servers[name]; !ok {
+		t.Fatal("a plugin reload would delete the host entry")
+	}
+
+	released := *cfg.Get()
+	released.MCP = mcpclient.Config{}
+	if err := a.ApplyRuntimeConfig(&released); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := mgr.Configured().Servers[name]; !ok || got.TimeoutSeconds != 0 {
+		t.Fatalf("plugin server did not come back: %#v ok=%v", got, ok)
+	}
+	if _, ok := generation.mcpContributed[name]; !ok {
+		t.Fatal("plugin contribution not recorded after the host released the name")
 	}
 }
 

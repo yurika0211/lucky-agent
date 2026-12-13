@@ -44,6 +44,7 @@ func (f *loopFinalizer) Finalize(response, reasoningContent string) error {
 	if f == nil || f.result == nil {
 		return nil
 	}
+	response, reasoningContent = detachInlineThinking(response, reasoningContent)
 	if strings.TrimSpace(response) == "" {
 		response = emptyFinalResponseMessage
 	}

@@ -104,8 +104,9 @@ func (a *Agent) intentRoutingCallsModel(text string, cfg LoopConfig, snapshot pr
 //  2. The configured chat provider, given a bounded routing context.
 //  3. The keyword classifier, only when the model gives no valid profile.
 //
-// The provider's fallback chain is reused, so its final reasoning_effort=none
-// node is also the final classifier retry.
+// The provider's fallback chain is reused, so its final fallback node, with
+// whatever reasoning_effort it is configured with, is also the final
+// classifier retry.
 func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input intentRoutingInput, cfg LoopConfig, snapshot providerSnapshot) RequestProfileDecision {
 	text := input.Text
 	if intentRoutingSkipsModel(text, cfg) {

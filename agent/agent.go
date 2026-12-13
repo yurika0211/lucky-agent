@@ -101,7 +101,8 @@ type Agent struct {
 	// ReloadSkills that finds the configured directory moved follows it.
 	skillsCfgDir string
 	pluginSkills []*tool.SkillInfo // immutable namespaced plugin workflows
-	plugins      *pluginRuntime    // constructed before New returns; changes require restart
+	pluginMu     sync.RWMutex
+	plugins      *pluginRuntime // published generation; see pluginRuntime for what a turn's pin guarantees
 	// skillLoadMu serializes whole LoadSkills bodies so two concurrent reloads
 	// cannot interleave "retire the previous generation" with "register the new
 	// one" and leave the tool Registry holding a mix of both.
@@ -171,6 +172,10 @@ type Agent struct {
 	intentCacheValue *intentDecisionCache
 
 	intentFallbackStreak atomic.Int64
+
+	// proactivePauseChecker is the host-registered pause/revocation check.
+	// It is cleared on Close so the host closure is released with the Agent.
+	proactivePauseChecker atomic.Pointer[proactivePauseCheckFunc]
 }
 
 func buildDelegateChildLoopConfig(delegateCfg tool.DelegateConfig, allowRecursive bool) LoopConfig {
@@ -208,14 +213,16 @@ func (a *Agent) ReloadHooks(c *config.Config) {
 // StartConfigWatch polls the agent's config file and live-applies the changes
 // that are safe to reload without a restart. It also starts StartSkillWatch,
 // so a settled skills directory and an edited SOUL.md reload without a config
-// change. It returns a stop function (always non-nil, safe to defer). Intended
+// change, and, once the config watcher is running, the plugin watch
+// (StartPluginWatch). It returns a stop function (always non-nil, safe to
+// defer) that also waits for the skill and plugin pollers to exit. Intended
 // for long-running entry points such as `lh serve` and `lh msg-gateway start`;
 // one-shot CLI commands need not call it.
 //
 // The skill and soul poll does not depend on the config watcher: when the
 // config watcher fails to start the error is returned, and the returned stop
 // still ends the poll that is already running. Callers that discard the error
-// therefore keep skill and soul reload. Agent.Close also stops the poll.
+// therefore keep skill and soul reload. Agent.Close also stops both pollers.
 func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 	if a == nil || a.cfg == nil {
 		return func() {}, nil
@@ -247,7 +254,9 @@ func (a *Agent) StartConfigWatch(interval time.Duration) (func(), error) {
 	if err := w.Start(); err != nil {
 		return stopSkills, err
 	}
+	stopPlugins := a.StartPluginWatch(interval)
 	return func() {
+		stopPlugins()
 		stopSkills()
 		w.Stop()
 	}, nil
@@ -759,11 +768,12 @@ func (a *Agent) chatStreamSimpleInputWithProvider(ctx context.Context, sess *ses
 		}
 	}
 
-	response := utils.SanitizeToolProtocolOutput(result.String())
+	response, inlineReasoning := detachInlineThinking(result.String(), "")
+	response = utils.SanitizeToolProtocolOutput(response)
 	if err := sess.AddProviderMessageWithError(input.Message); err != nil {
 		return "", sessionError(err)
 	}
-	msg := provider.Message{Role: "assistant", Content: response, DurationMS: measuredMillis(time.Since(started)), TTFTMS: measuredMillis(firstChunk.Sub(started))}
+	msg := provider.Message{Role: "assistant", Content: response, ReasoningContent: inlineReasoning, DurationMS: measuredMillis(time.Since(started)), TTFTMS: measuredMillis(firstChunk.Sub(started))}
 	if usageDetails != nil {
 		usage := &provider.TokenUsage{}
 		usage.AddDetails(usageDetails, model)
@@ -2078,6 +2088,9 @@ func (a *Agent) releaseOwnedResources() error {
 	if err := a.resources.Release(); err != nil && firstErr == nil {
 		firstErr = err
 	}
+	// Drop the host checker only after the autonomy workers have stopped, so
+	// it stays in force for any proactive checkpoint reached during shutdown.
+	a.SetProactivePauseChecker(nil)
 	return firstErr
 }
 

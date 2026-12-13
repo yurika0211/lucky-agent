@@ -522,11 +522,12 @@ func missingFieldNames(want, got []string) string {
 	return strings.Join(missing, ",")
 }
 
-// phase1FieldCeiling is the field count at origin/master 6dda0c3. The count
-// may fall when a field moves out. It must not rise without a reviewed change
-// to this ceiling. Order is not part of the contract.
+// phase1FieldCeiling is the field count at origin/master 6dda0c3, lowered when
+// fields leave the struct. It must not rise without a reviewed change to this
+// ceiling. Order is not part of the contract. #579 sets it to the live count
+// of 101 after proactivePauseMu and proactivePauseCheck left Agent.
 const (
-	phase1FieldCeiling                    = 104
+	phase1FieldCeiling                    = 101
 	phase1LoopRuntimeMethodCeiling        = 24
 	phase1ForwarderCeiling                = 36
 	phase1ContextFreeExecuteCeiling       = 8
@@ -540,10 +541,12 @@ const (
 // TaskExecutionContext: stream 166 to 176, loop 221 to 235, durable 212 to 217.
 // The loop and stream rose again when execution reads moved onto TurnContext
 // after profile routing, RunID generation, and sandbox preparation.
+// #579 lowers runDurableLoop from 217 to the live AST name count of 214.
+// The count was 222 while proactivePauseMu and proactivePauseCheck were fields.
 var phase1PathSelectorCeilings = map[string]int{
 	"Agent.ChatWithSessionStreamForSession": 176,
 	"Loop.RunWithProviderSnapshot":          235,
-	"Agent.runDurableLoop":                  217,
+	"Agent.runDurableLoop":                  214,
 	"Agent.executeDurablePending":           139,
 	"Agent.runForegroundTask":               88,
 	"Agent.processToolCallBatch":            116,
@@ -605,6 +608,7 @@ var phase1FieldSnapshot = []string{
 	"skillsDir",
 	"skillsCfgDir",
 	"pluginSkills",
+	"pluginMu",
 	"plugins",
 	"skillLoadMu",
 	"skillInstall",
@@ -658,4 +662,7 @@ var phase1FieldSnapshot = []string{
 	"intentCacheOnce",
 	"intentCacheValue",
 	"intentFallbackStreak",
+	// lucky-agent#587 moved the pause checker off a package-level map keyed
+	// by *Agent so Close releases it with the Agent.
+	"proactivePauseChecker",
 }

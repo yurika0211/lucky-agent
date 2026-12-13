@@ -88,3 +88,40 @@ func TestContextPlannerCacheKeyChangesWhenSessionHistoryChanges(t *testing.T) {
 		t.Fatal("expected cache key to change after session history changes")
 	}
 }
+
+func TestContextPlannerCacheKeyChangesWithMemoryScope(t *testing.T) {
+	planner := &contextPlanner{
+		agent:   &Agent{contextCache: newContextMessageCache(8)},
+		options: defaultContextBuildOptions(),
+		budget:  contextBudget{System: 256, Memory: 128, RAG: 256, History: 256, ToolResult: 256},
+	}
+	sess := session.NewSession("cache-scope", t.TempDir())
+	key := func(scope TurnScope) uint64 {
+		t.Helper()
+		k, ok := planner.cacheKeyForScope(sess, "same input", scope)
+		if !ok {
+			t.Fatal("expected cache key")
+		}
+		return k
+	}
+
+	alice := TurnScope{Platform: "telegram", ChatID: "g1", ChatType: "group", SenderID: "alice"}
+	bob := alice
+	bob.SenderID = "bob"
+	otherGroup := alice
+	otherGroup.ChatID = "g2"
+	private := TurnScope{Platform: "telegram", ChatID: "alice", ChatType: "private", SenderID: "alice"}
+
+	if key(alice) != key(TurnScope{Platform: " Telegram ", ChatID: "g1", ChatType: "GROUP", SenderID: "alice"}) {
+		t.Fatal("expected equivalent scopes to share a cache key")
+	}
+	if key(alice) == key(bob) {
+		t.Fatal("expected different senders in one group to get different cache keys")
+	}
+	if key(alice) == key(otherGroup) {
+		t.Fatal("expected different groups to get different cache keys")
+	}
+	if key(alice) == key(private) {
+		t.Fatal("expected group and private scopes to get different cache keys")
+	}
+}
