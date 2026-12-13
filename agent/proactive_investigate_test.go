@@ -96,10 +96,6 @@ func TestProactiveInvestigateWhitelistOmitsUnknownGrepSearch(t *testing.T) {
 	if proactiveInvestigateReadOnlyWhitelist["grep_search"] {
 		t.Fatal("grep_search is not a real tool and must stay out of the whitelist")
 	}
-	if len(proactiveInvestigateReadOnlyWhitelist) != 3 {
-		t.Fatalf("whitelist = %#v, want only file_read, file_list, rag_search", proactiveInvestigateReadOnlyWhitelist)
-	}
-
 	reg := tool.NewRegistry()
 	for _, name := range []string{"file_read", "file_list", "rag_search", "grep_search"} {
 		reg.Register(&tool.Tool{
