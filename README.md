@@ -173,6 +173,16 @@ docker compose -f docker-compose.prod.yml --profile telegram up -d
 docker compose -f docker-compose.prod.yml --profile napcat up -d
 ```
 
+镜像启动时不会授权 sandbox 模式，未授权的对话都会被拒绝。首次部署后授权一次：
+
+```bash
+# 生产环境在 compose 后加 -f docker-compose.prod.yml
+docker compose exec -it luckyagent luckyagent chat
+# 在 REPL 中输入：/set dev
+```
+
+也可以在已接入的 Telegram/QQ 里发送 `/set dev`。授权保存在数据卷里，重建容器后仍然有效。
+
 不要把 README 中的简短命令当作完整生产配置。生产部署前应按照部署知识库确认 `HOME`、配置挂载、`server.addr`、端口、防火墙、访问白名单和网关 token。
 
 ## 常用命令

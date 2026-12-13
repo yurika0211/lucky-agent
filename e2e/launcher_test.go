@@ -232,6 +232,11 @@ func TestChatWithoutSandboxAuthorizationFailsClosed(t *testing.T) {
 	})
 	home := t.TempDir()
 	writeConfig(t, home, chatConfig(upstream.URL+"/v1", "sk-e2e"))
+	// This case needs a home with no authorization at all, whatever fixtures
+	// writeConfig may grow later.
+	if err := os.Remove(sandboxModePath(home)); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("remove %s: %v", sandboxModePath(home), err)
+	}
 	srv := startServe(t, home)
 	defer srv.stop(t)
 	defer dumpServer(t, srv)
