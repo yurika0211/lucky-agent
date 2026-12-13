@@ -168,18 +168,17 @@ func (a *Agent) promptLoader() *prompt.Loader {
 	return getPromptLoader()
 }
 
+// soulSystemPrompt reads the persona only through Soul(); reloading SOUL.md is
+// that accessor's concern, not something to re-implement per prompt build.
 func (a *Agent) soulSystemPrompt() string {
-	if a == nil || a.soul == nil {
+	if a == nil {
 		return ""
 	}
-	if fp := strings.TrimSpace(a.soul.FilePath); fp != "" {
-		if st, err := os.Stat(fp); err == nil && !st.IsDir() {
-			return cachedPromptBlock(fp, "soul", func(_, raw string) string {
-				return strings.TrimSpace(raw)
-			})
-		}
+	current := a.Soul()
+	if current == nil {
+		return ""
 	}
-	return strings.TrimSpace(a.soul.SystemPrompt())
+	return strings.TrimSpace(current.SystemPrompt())
 }
 
 func (a *Agent) buildCorePromptBlock() string {
@@ -317,7 +316,8 @@ func (a *Agent) buildToolPolicyPromptBlockWithTools(toolNames []string) string {
 	}
 	b.WriteString("\n\nTool discipline:\n")
 	b.WriteString("- Do not call tools just to appear active, and do not emit fake tool-call syntax.\n")
-	b.WriteString("- Do not repeat an identical failing call; identify the blocker (permissions, missing input, invalid arguments, or wrong tool) and adjust or stop.\n")
+	b.WriteString("- Do not repeat a call unless the previous result was incomplete, stale, or contradicted.\n")
+	b.WriteString("- If a tool fails, name the blocker (permissions, missing input, invalid arguments, or wrong tool) before retrying; adjust the call or stop instead of repeating it unchanged.\n")
 	b.WriteString("- Stop once gathered evidence answers the user; prefer a few high-value calls over many low-value ones. Schemas already list each tool.")
 	return b.String()
 }

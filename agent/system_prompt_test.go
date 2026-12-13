@@ -588,29 +588,187 @@ func TestBuildSystemPromptUsesHomeDirPromptLoaderAndDeduplicatesManual(t *testin
 	}
 }
 
-func TestBuildSystemPromptReloadsUpdatedSoulFile(t *testing.T) {
+// The persona must be read through Soul() so that SOUL hot reload has one
+// owner (the accessor), not a second file watcher inside prompt assembly.
+func TestBuildSystemPromptReadsSoulThroughAccessor(t *testing.T) {
 	tmpDir := t.TempDir()
 	soulPath := filepath.Join(tmpDir, "SOUL.md")
 	if err := os.WriteFile(soulPath, []byte("Persona v1"), 0o644); err != nil {
-		t.Fatalf("write soul v1: %v", err)
+		t.Fatalf("write soul: %v", err)
 	}
 	loaded, err := soul.Load(soulPath)
 	if err != nil {
 		t.Fatalf("soul.Load: %v", err)
 	}
 	a := &Agent{soul: loaded}
-	if got := a.buildSystemPrompt(nil); !strings.Contains(got, "Persona v1") {
+	if got := a.soulSystemPrompt(); got != "Persona v1" {
 		t.Fatalf("expected v1 soul, got %q", got)
 	}
 
-	if err := os.WriteFile(soulPath, []byte("Persona v2 updated"), 0o644); err != nil {
-		t.Fatalf("write soul v2: %v", err)
+	// Editing the file alone must not change the prompt: only the accessor's
+	// current *Soul is authoritative.
+	if err := os.WriteFile(soulPath, []byte("Persona v2 on disk"), 0o644); err != nil {
+		t.Fatalf("rewrite soul: %v", err)
 	}
 	future := time.Now().Add(2 * time.Second)
 	if err := os.Chtimes(soulPath, future, future); err != nil {
 		t.Fatalf("chtimes: %v", err)
 	}
-	if got := a.buildSystemPrompt(nil); !strings.Contains(got, "Persona v2 updated") {
-		t.Fatalf("expected reloaded v2 soul, got %q", got)
+	if got := a.soulSystemPrompt(); got != "Persona v1" {
+		t.Fatalf("prompt assembly must not reload SOUL.md itself, got %q", got)
+	}
+
+	a.soul = &soul.Soul{Content: "Persona v3"}
+	if got := a.soulSystemPrompt(); got != "Persona v3" {
+		t.Fatalf("expected the accessor's soul, got %q", got)
+	}
+	if got := (*Agent)(nil).soulSystemPrompt(); got != "" {
+		t.Fatalf("expected empty prompt for nil agent, got %q", got)
+	}
+}
+
+func TestToolDisciplineKeepsRepeatCallConstraint(t *testing.T) {
+	policy := (&Agent{}).buildToolPolicyPromptBlockWithTools([]string{"terminal"})
+	for _, want := range []string{
+		"Do not repeat a call unless the previous result was incomplete, stale, or contradicted.",
+		"If a tool fails, name the blocker",
+	} {
+		if !strings.Contains(policy, want) {
+			t.Fatalf("expected tool discipline to contain %q:\n%s", want, policy)
+		}
+	}
+}
+
+// platformPromptAgent builds an Agent whose prompt loader is bound to an
+// isolated home, so a developer's real ~/.luckyagent/memory/prompts never leaks in.
+func platformPromptAgent(t *testing.T, cfgPlatform string) (*Agent, string) {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), ".luckyagent")
+	mgr, err := config.NewManagerWithDir(home)
+	if err != nil {
+		t.Fatalf("NewManagerWithDir: %v", err)
+	}
+	if cfgPlatform != "" {
+		if err := mgr.Set("msg_gateway.platform", cfgPlatform); err != nil {
+			t.Fatalf("set platform: %v", err)
+		}
+	}
+	return &Agent{cfg: mgr, soul: soul.Default()}, filepath.Join(mgr.HomeDir(), "memory", "prompts")
+}
+
+func TestBuildSystemPromptPlatformHintsPerChannel(t *testing.T) {
+	cases := []struct {
+		platform string
+		want     []string
+		unwanted []string
+	}{
+		{"telegram", []string{"On Telegram:", "short paragraphs"}, []string{"through QQ", "On Android:", "On Feishu:", "WeChat"}},
+		{"napcat", []string{"through QQ", "plain chat text only"}, []string{"On Telegram:", "On Android:", "WeChat"}},
+		{"onebot", []string{"through QQ", "plain chat text only"}, []string{"On Telegram:", "On Android:", "WeChat"}},
+		{"qqofficial", []string{"through QQ", "plain chat text only"}, []string{"On Telegram:", "WeChat"}},
+		{"feishu", []string{"On Feishu:", "do not claim a local file was delivered"}, []string{"through QQ", "On Telegram:", "WeChat"}},
+		{"weixin", []string{"through WeChat", "avoid heavy Markdown tables"}, []string{"through QQ", "On Telegram:", "On Feishu:"}},
+		{"openclawweixin", []string{"through WeChat", "avoid heavy Markdown tables"}, []string{"through QQ", "On Telegram:", "On Feishu:"}},
+		{" Telegram ", []string{"On Telegram:"}, []string{"through QQ", "WeChat"}},
+	}
+	for _, tc := range cases {
+		t.Run(strings.TrimSpace(tc.platform), func(t *testing.T) {
+			a, _ := platformPromptAgent(t, "cli")
+			prompt := a.buildSystemPromptWithOptions(nil, systemPromptOptions{Platform: tc.platform})
+			for _, want := range tc.want {
+				if !strings.Contains(prompt, want) {
+					t.Fatalf("platform %q: expected %q in prompt:\n%s", tc.platform, want, prompt)
+				}
+			}
+			for _, bad := range append(tc.unwanted, "On CLI:") {
+				if strings.Contains(prompt, bad) {
+					t.Fatalf("platform %q: did not expect %q in prompt:\n%s", tc.platform, bad, prompt)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildSystemPromptPlatformFileOverridesBuiltinHint(t *testing.T) {
+	a, promptsDir := platformPromptAgent(t, "")
+	if err := os.MkdirAll(filepath.Join(promptsDir, "platform"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(promptsDir, "platform", "telegram.md"), []byte("CUSTOM_TELEGRAM_POLICY"), 0o644); err != nil {
+		t.Fatalf("write override: %v", err)
+	}
+	prompt := a.buildSystemPromptWithOptions(nil, systemPromptOptions{Platform: "telegram"})
+	if !strings.Contains(prompt, "CUSTOM_TELEGRAM_POLICY") || strings.Contains(prompt, "On Telegram:") {
+		t.Fatalf("expected platform/telegram.md to replace the built-in hint:\n%s", prompt)
+	}
+}
+
+func TestBuildSystemPromptUnknownAndUnsafePlatformsFallBackSafely(t *testing.T) {
+	a, promptsDir := platformPromptAgent(t, "")
+	// "../x" would resolve to prompts/x.md if the token were not rejected.
+	if err := os.MkdirAll(filepath.Join(promptsDir, "platform"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, name := range []string{"x.md", "a.md", "platform/a.md"} {
+		if err := os.WriteFile(filepath.Join(promptsDir, name), []byte("LEAKED_OUTSIDE_PLATFORM_DIR"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	for _, platform := range []string{"../x", "..", "a/b", `a\b`, "platform/../x", "x.md", "a.b", "unknown-platform", "no such"} {
+		t.Run(platform, func(t *testing.T) {
+			prompt := a.buildSystemPromptWithOptions(nil, systemPromptOptions{Platform: platform})
+			if strings.Contains(prompt, "LEAKED_OUTSIDE_PLATFORM_DIR") {
+				t.Fatalf("platform %q must not load files outside platform/<token>.md:\n%s", platform, prompt)
+			}
+			if strings.Contains(prompt, "Platform delivery policy:") {
+				t.Fatalf("platform %q must not produce a delivery policy:\n%s", platform, prompt)
+			}
+		})
+	}
+
+	// Empty and blank platforms fall back to the configured platform, then CLI.
+	for _, platform := range []string{"", "   "} {
+		prompt := a.buildSystemPromptWithOptions(nil, systemPromptOptions{Platform: platform})
+		if !strings.Contains(prompt, "On CLI:") {
+			t.Fatalf("expected CLI fallback for platform %q:\n%s", platform, prompt)
+		}
+	}
+	cfgAgent, _ := platformPromptAgent(t, "telegram")
+	if prompt := cfgAgent.buildSystemPromptWithOptions(nil, systemPromptOptions{}); !strings.Contains(prompt, "On Telegram:") || strings.Contains(prompt, "On CLI:") {
+		t.Fatalf("expected configured platform when the request has none:\n%s", prompt)
+	}
+}
+
+func TestBuildSystemPromptIsDeterministic(t *testing.T) {
+	newAgent := func(t *testing.T, home string) *Agent {
+		mgr, err := config.NewManagerWithDir(home)
+		if err != nil {
+			t.Fatalf("NewManagerWithDir: %v", err)
+		}
+		reg := tool.NewRegistry()
+		for _, name := range []string{"terminal", "file_read", "file_edit", "web_search", "remember", "recall", "rag_search", "subagent", "ask_user", "request_credential", "present_ui"} {
+			reg.Register(&tool.Tool{Name: name, Enabled: true})
+		}
+		return &Agent{cfg: mgr, soul: &soul.Soul{Content: "You are Custom Lucky."}, tools: reg}
+	}
+	home := filepath.Join(t.TempDir(), ".luckyagent")
+	for _, platform := range []string{"", "telegram", "napcat", "feishu", "weixin", "android", "../x", "unknown"} {
+		t.Run("platform="+platform, func(t *testing.T) {
+			a := newAgent(t, home)
+			opts := systemPromptOptions{Platform: platform, OmitProjectContext: true}
+			first := a.buildSystemPromptWithOptions(nil, opts)
+			if first == "" {
+				t.Fatal("expected a non-empty prompt")
+			}
+			for i := 0; i < 20; i++ {
+				if again := a.buildSystemPromptWithOptions(nil, opts); again != first {
+					t.Fatalf("prompt changed between builds with identical inputs (run %d):\n--- first ---\n%s\n--- again ---\n%s", i, first, again)
+				}
+			}
+			if other := newAgent(t, home).buildSystemPromptWithOptions(nil, opts); other != first {
+				t.Fatalf("prompt differs across Agent instances with identical inputs:\n--- first ---\n%s\n--- other ---\n%s", first, other)
+			}
+		})
 	}
 }

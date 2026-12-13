@@ -632,24 +632,26 @@ func classifyContextBucket(msg provider.Message) string {
 cacheKey 为一次上下文构建请求生成缓存键。
 */
 func (p *contextPlanner) cacheKey(sess *session.Session, userInput string) (uint64, bool) {
-	return p.cacheKeyForPlatform(sess, userInput, "")
+	return p.cacheKeyForScope(sess, userInput, TurnScope{})
 }
 
 func (p *contextPlanner) cacheKeyForScope(sess *session.Session, userInput string, scope TurnScope) (uint64, bool) {
-	return p.cacheKeyForPlatform(sess, userInput, scope.Platform)
-}
-
-func (p *contextPlanner) cacheKeyForPlatform(sess *session.Session, userInput string, platform string) (uint64, bool) {
 	if p.agent == nil {
 		return 0, false
 	}
 
-	normalizedPlatform := strings.ToLower(strings.TrimSpace(platform))
+	scope = scope.Normalize()
+	normalizedPlatform := scope.Platform
 	payload := map[string]any{
 		"user_input": userInput,
 		"options":    p.options,
 		"budget":     p.budget,
 		"platform":   normalizedPlatform,
+		// Memory visibility is filtered per sender and group (see
+		// memoryEntryVisibleInScope); the tags are hashed, never raw ids.
+		"scope_user_tag":    scope.UserTag(),
+		"scope_private_tag": scope.PrivateTag(),
+		"scope_group_tag":   scope.GroupTag(),
 	}
 
 	if systemPrompt := p.agent.buildSystemPromptWithOptions(sess, systemPromptOptions{
