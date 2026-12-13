@@ -52,9 +52,13 @@ func TestSandboxModePromptNamesHostShellForDev(t *testing.T) {
 	if !strings.Contains(restricted, "OS jail") || strings.Contains(restricted, "host sh -c") {
 		t.Fatalf("workspace-write prompt lost the boundary: %s", restricted)
 	}
+	unknown := sandboxModePrompt(sandbox.ModeUnknown)
+	if !strings.Contains(unknown, "not authorized") || strings.Contains(unknown, "dev.") || strings.Contains(unknown, "host sh -c") {
+		t.Fatalf("unknown mode prompt claims a default: %s", unknown)
+	}
 	prompt := (&Agent{}).buildSystemPromptWithOptions(nil, systemPromptOptions{OmitProjectContext: true})
-	if !strings.Contains(prompt, "Execution boundary: dev") {
-		t.Fatal("standing prompt omitted the default execution boundary")
+	if !strings.Contains(prompt, "Execution boundary: not authorized") {
+		t.Fatal("standing prompt without a mode file must not claim dev")
 	}
 }
 

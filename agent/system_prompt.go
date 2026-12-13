@@ -418,12 +418,14 @@ func (a *Agent) buildSandboxModePromptBlock() string {
 
 func sandboxModePrompt(mode sandbox.Mode) string {
 	switch mode {
+	case sandbox.ModeDev:
+		return "Execution boundary: dev. Terminal is host sh -c. No OS jail. A command-text check is not a sandbox. OS isolation starts only after /set workspace-write or /set iso."
 	case sandbox.ModeWorkspaceWrite:
-		return "Execution boundary: workspace-write. Terminal has an OS jail and no network. File, MCP, and GUI tools are outside that jail. Not the default."
+		return "Execution boundary: workspace-write. Terminal has an OS jail and no network. File, MCP, and GUI tools are outside that jail."
 	case sandbox.ModeIso:
 		return "Execution boundary: iso. Terminal has an OS jail and no network. Edits are discarded at turn end. File, MCP, and GUI tools are outside that jail."
 	default:
-		return "Execution boundary: dev (default, including unattended CLI/HTTP/Telegram/QQ). Terminal is host sh -c. No OS jail. A command-text check is not a sandbox. OS isolation starts only after /set workspace-write or /set iso."
+		return "Execution boundary: not authorized. No sandbox mode is set, so turns are refused before any model or tool call. Grant one with /set dev, /set workspace-write, or /set iso."
 	}
 }
 
