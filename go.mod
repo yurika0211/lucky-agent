@@ -2,7 +2,7 @@ module github.com/yurika0211/lucky-agent
 
 go 1.25.0
 
-require github.com/yurika0211/luckyagent-app v0.4.20
+require github.com/yurika0211/luckyagent-app v0.4.21
 
 require (
 	github.com/bytedance/gopkg v0.1.3 // indirect
@@ -51,7 +51,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.3.5 // indirect
 	github.com/yurika0211/aestus v0.1.1 // indirect
-	github.com/yurika0211/lucky-agent/agent v0.3.10 // indirect
+	github.com/yurika0211/lucky-agent/agent v0.3.11 // indirect
 	github.com/yurika0211/luckyagent-api v0.2.8 // indirect
 	github.com/yurika0211/luckyagent-gateway v0.2.4 // indirect
 	github.com/yurika0211/luckyagent-orchestrator v0.1.4 // indirect
