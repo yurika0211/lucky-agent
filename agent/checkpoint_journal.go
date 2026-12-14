@@ -74,10 +74,14 @@ const (
 )
 
 // checkpointWriter encodes one durableCheckpoint as a snapshot plus a short
-// event tail. Events are appended to a sidecar file; the bytes returned to
+// event tail. Events are appended to a sidecar file; the bytes committed to
 // the task store are the snapshot anchor and change only on a snapshot.
+// A writer appends only to a log it created, so two attempts of one task
+// never write the same log.
 type checkpointWriter struct {
-	dir      string
+	dir string
+	// log is the sidecar named by anchor. After adopt it is the loaded log,
+	// which is never appended to and is removed once a new snapshot commits.
 	log      string
 	snapshot durableCheckpoint
 	events   []checkpointEvent
@@ -151,13 +155,13 @@ func decodeCheckpointJournal(data []byte) (checkpointJournal, error) {
 
 // readCheckpointLog reads one JSON event per line. The last line may be a
 // partial write; it is counted as dropped and the earlier lines still apply.
+// A missing log is an error. The log exists before any anchor naming it is
+// committed, so its absence means events are lost, and replaying the
+// snapshot alone would silently roll the task back.
 func readCheckpointLog(path string) ([]checkpointEvent, int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, 0, nil
-		}
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("read checkpoint event log: %w", err)
 	}
 	var events []checkpointEvent
 	dropped := 0
@@ -356,26 +360,16 @@ func cloneShell(shell *session.ShellContext) *session.ShellContext {
 	return &out
 }
 
-// adopt continues a journal that was just loaded, so the next save appends
-// to its sidecar. A version 1 checkpoint, a truncated log, or a journal that
-// does not replay to cp starts a fresh snapshot on the next encode.
-func (w *checkpointWriter) adopt(data []byte, cp *durableCheckpoint) {
-	raw := bytes.TrimSpace(data)
-	journal, err := decodeCheckpointJournal(raw)
-	if err != nil || journal.Dropped > 0 || journal.Format != checkpointFormatVersion {
+// adopt records the log of a journal that was just loaded. The first save
+// still writes a fresh snapshot into a new log: a superseded attempt of the
+// same task may still be writing to the loaded log. The loaded log is
+// removed once that snapshot is committed.
+func (w *checkpointWriter) adopt(data []byte) {
+	var journal checkpointJournal
+	if err := json.Unmarshal(bytes.TrimSpace(data), &journal); err != nil || journal.Format != checkpointFormatVersion {
 		return
 	}
-	replayed, err := replayCheckpointJournal(journal)
-	if err != nil || !sameCheckpoint(&replayed, cp) {
-		return
-	}
-	w.snapshot = journal.Snapshot
-	w.events = journal.Events
 	w.log = journal.Log
-	w.steps = journalSince(journal.Events)
-	w.baseline = cloneCheckpoint(cp)
-	w.anchor = append([]byte(nil), raw...)
-	w.ready = true
 }
 
 func sameCheckpoint(a, b *durableCheckpoint) bool {
@@ -384,44 +378,40 @@ func sameCheckpoint(a, b *durableCheckpoint) bool {
 	return errA == nil && errB == nil && bytes.Equal(ab, bb)
 }
 
-// encode records cp and returns the bytes to persist. The first call, and
-// every call that crosses checkpointSnapshotEvery, writes a full snapshot.
-// Calls in between append the delta of this checkpoint onto the log.
-func (w *checkpointWriter) encode(cp *durableCheckpoint) ([]byte, error) {
+// save records cp. commit persists the anchor under the execution's fence;
+// nothing reaches replay unless it succeeds. The first call, and every call
+// that crosses checkpointSnapshotEvery, writes a full snapshot. Calls in
+// between commit the unchanged anchor first and only then append the delta
+// of this checkpoint onto the log, so a rejected save leaves the log as is.
+func (w *checkpointWriter) save(cp *durableCheckpoint, commit func([]byte) error) error {
 	if !w.ready || w.steps >= checkpointSnapshotEvery || !sameCheckpointPrefix(&w.baseline, cp) {
-		if err := w.writeSnapshot(cp); err != nil {
-			return nil, err
-		}
-		return append([]byte(nil), w.anchor...), nil
+		return w.writeSnapshot(cp, commit)
+	}
+	if err := commit(append([]byte(nil), w.anchor...)); err != nil {
+		return err
 	}
 	events := diffCheckpoint(&w.baseline, cp)
-	w.steps++
+	steps := w.steps + 1
 	for i := range events {
-		events[i].Since = w.steps
+		events[i].Since = steps
 	}
 	if err := w.appendEvents(events); err != nil {
-		w.steps--
-		return nil, err
+		// The log may now end in a partial line. Start a new one next time.
+		w.ready = false
+		return err
 	}
+	w.steps = steps
 	w.events = append(w.events, events...)
 	w.baseline = cloneCheckpoint(cp)
-	return append([]byte(nil), w.anchor...), nil
+	return nil
 }
 
-func journalSince(events []checkpointEvent) int {
-	since := 0
-	for _, event := range events {
-		if event.Since > since {
-			since = event.Since
-		}
-	}
-	return since
-}
-
-// writeSnapshot replaces the sidecar with an empty log and returns a new
-// anchor. The previous log is removed so recovery cannot replay stale events
-// on top of the new snapshot.
-func (w *checkpointWriter) writeSnapshot(cp *durableCheckpoint) error {
+// writeSnapshot creates an empty log, commits a new anchor naming it, and
+// only then removes the previous log so recovery cannot replay stale events
+// on top of the new snapshot. When the commit fails the store may still name
+// the previous log, or the new one if it wrote the anchor before failing, so
+// both are kept.
+func (w *checkpointWriter) writeSnapshot(cp *durableCheckpoint, commit func([]byte) error) error {
 	if w.dir == "" {
 		w.dir = filepath.Join(os.TempDir(), "luckyagent-checkpoint-logs")
 	}
@@ -437,11 +427,13 @@ func (w *checkpointWriter) writeSnapshot(cp *durableCheckpoint) error {
 	}
 	anchor, err := json.Marshal(checkpointJournal{Format: checkpointFormatVersion, Snapshot: cloneCheckpoint(cp), Log: name})
 	if err != nil {
+		_ = os.Remove(name)
 		return err
 	}
-	if w.log != "" && w.log != name {
-		_ = os.Remove(w.log)
+	if err := commit(append([]byte(nil), anchor...)); err != nil {
+		return err
 	}
+	previous := w.log
 	w.log = name
 	w.anchor = anchor
 	w.snapshot = cloneCheckpoint(cp)
@@ -449,6 +441,9 @@ func (w *checkpointWriter) writeSnapshot(cp *durableCheckpoint) error {
 	w.steps = 0
 	w.baseline = cloneCheckpoint(cp)
 	w.ready = true
+	if previous != "" && previous != name {
+		_ = os.Remove(previous)
+	}
 	return nil
 }
 

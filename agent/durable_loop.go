@@ -94,13 +94,19 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 	cp := durableCheckpoint{Version: 1}
 	if len(task.Checkpoint) > 0 {
 		loaded, err := loadDurableCheckpoint(task.Checkpoint)
-		if err != nil || loaded.Version != 1 || len(loaded.Messages) == 0 {
+		if err != nil {
+			// A missing event log also lands here: the events after the
+			// snapshot are gone, and resuming from the snapshot alone could
+			// reuse step IDs or rerun recorded operations.
+			return result, fmt.Errorf("%w: unreadable or unsupported task checkpoint: %v", autonomy.ErrBlocked, err)
+		}
+		if loaded.Version != 1 || len(loaded.Messages) == 0 {
 			return result, fmt.Errorf("%w: unreadable or unsupported task checkpoint", autonomy.ErrBlocked)
 		}
 		cp = loaded
-		// Keep the loaded journal as the writer's baseline when it is already
-		// version 2, so the next save appends instead of rewriting it.
-		journal.adopt(task.Checkpoint, &cp)
+		// The first save writes a new snapshot; the loaded log is removed
+		// once that snapshot is committed.
+		journal.adopt(task.Checkpoint)
 	} else {
 		var msgErr error
 		cp.Messages, msgErr = buildInitialDurableMessages(ctx, a, sess, input, cfg, snapshot, isInvestigate)
@@ -126,7 +132,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		if sess != nil {
 			cp.Shell = &session.ShellContext{Cwd: sess.GetCwd(), Env: sess.GetEnv()}
 		}
-		if err := saveDurableCheckpointWithGuard(cfg.Execution, &cp, journal.encode); err != nil {
+		if err := saveDurableCheckpointWithGuard(cfg.Execution, &cp, journal.save); err != nil {
 			return err
 		}
 		if sess != nil {

@@ -208,19 +208,19 @@ func (r *SessionOwnershipRegistry) Snapshot(sessionID string) (SessionOwnership,
 	return *cur, true
 }
 
-func saveDurableCheckpointWithGuard(exec turn.DurableExecution, cp *durableCheckpoint, encode func(*durableCheckpoint) ([]byte, error)) error {
+// saveDurableCheckpointWithGuard hands save the fenced commit for this
+// execution. save must not make any part of cp visible to replay before that
+// commit succeeds.
+func saveDurableCheckpointWithGuard(exec turn.DurableExecution, cp *durableCheckpoint, save func(*durableCheckpoint, func([]byte) error) error) error {
+	commit := exec.SaveCheckpoint
 	if guard, ok := exec.(ProactiveCheckpointGuard); ok {
 		cp.ExecutionGeneration = guard.ExecutionGeneration()
-	}
-	data, err := encode(cp)
-	if err == nil {
-		if guard, ok := exec.(ProactiveCheckpointGuard); ok {
-			err = guard.CommitCheckpoint(data, cp.ExecutionGeneration)
-		} else {
-			err = exec.SaveCheckpoint(data)
+		generation := cp.ExecutionGeneration
+		commit = func(data []byte) error {
+			return guard.CommitCheckpoint(data, generation)
 		}
 	}
-	if err != nil {
+	if err := save(cp, commit); err != nil {
 		if errors.Is(err, ErrStaleExecutionGeneration) {
 			return err
 		}
