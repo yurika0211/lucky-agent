@@ -295,6 +295,17 @@ func testJournalWriter(t *testing.T) checkpointWriter {
 	return checkpointWriter{dir: t.TempDir()}
 }
 
+// encode saves cp into a store that accepts every anchor and returns the
+// anchor it was given.
+func (w *checkpointWriter) encode(cp *durableCheckpoint) ([]byte, error) {
+	var anchor []byte
+	err := w.save(cp, func(data []byte) error {
+		anchor = data
+		return nil
+	})
+	return anchor, err
+}
+
 // journalWriteMeter sums bytes a save added: a changed anchor, plus the
 // growth of the sidecar since the previous call.
 type journalWriteMeter struct {
