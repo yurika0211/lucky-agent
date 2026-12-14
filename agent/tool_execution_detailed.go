@@ -142,10 +142,31 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		return a.executeRequestCredentialHITL(ctx, sessionID, scrubCredentialArgs(args))
 	}
 
+	// Build the shell context before any gate so the installed-skill check
+	// resolves relative targets against the same cwd the tool will receive.
+	var sc *tool.ShellContext
+	snapshot := sandbox.SnapshotFromContext(ctx)
+	if sess != nil {
+		cwd := sess.GetCwd()
+		env := sess.GetEnv()
+		if cwd != "" || len(env) > 0 {
+			sc = &tool.ShellContext{
+				Cwd: cwd,
+				Env: env,
+			}
+		}
+	}
+	if snapshot != nil && snapshot.Restricted() {
+		if sc == nil {
+			sc = &tool.ShellContext{}
+		}
+		sc.Cwd = snapshot.Root
+	}
+
 	// AutoApprove covers ordinary tool permissions, but an installed skill is a
 	// user-owned artifact. Changing it requires a separate, exact approval even
 	// when the caller approved the skill's execution or enabled AutoApprove.
-	mutationKey, mutationReason := a.installedSkillMutation(name, args)
+	mutationKey, mutationReason := a.installedSkillMutation(name, args, sc)
 	if mutationKey != "" && !a.skillMutationApprovalSeen(mutationKey) {
 		allowed, meta, gateErr := a.waitHITLApproval(ctx, sessionID, name, args, mutationReason, "skill_modify")
 		if gateErr != nil {
@@ -171,24 +192,6 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		autoApprove = true
 	}
 
-	var sc *tool.ShellContext
-	snapshot := sandbox.SnapshotFromContext(ctx)
-	if sess != nil {
-		cwd := sess.GetCwd()
-		env := sess.GetEnv()
-		if cwd != "" || len(env) > 0 {
-			sc = &tool.ShellContext{
-				Cwd: cwd,
-				Env: env,
-			}
-		}
-	}
-	if snapshot != nil && snapshot.Restricted() {
-		if sc == nil {
-			sc = &tool.ShellContext{}
-		}
-		sc.Cwd = snapshot.Root
-	}
 	if snapshot != nil && !snapshot.Isolated() && consumesSandboxModeArg(a.canonicalToolName(name)) {
 		if args == nil {
 			args = make(map[string]any)
