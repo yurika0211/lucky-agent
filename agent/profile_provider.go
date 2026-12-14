@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
@@ -47,9 +46,11 @@ func (a *Agent) providerSnapshotForClassifier(snapshot providerSnapshot) provide
 
 // providerSnapshotWithEffort rebuilds the primary provider with a different
 // reasoning effort. It is the only place that changes effort, so the profile
-// and classifier paths cannot drift apart. Models, credentials, headers and the
-// configured fallback nodes are preserved: each fallback keeps its own
-// configured reasoning_effort.
+// and classifier paths cannot drift apart. The rebuild targets the snapshot's
+// model and API base: a non-persisted SwitchModel or a ModelRouter route exists
+// only in the snapshot, not in config (#601). Credentials, protocol, headers
+// and the configured fallback nodes come from the configured chat endpoint;
+// each fallback keeps its own configured reasoning_effort.
 func (a *Agent) providerSnapshotWithEffort(snapshot providerSnapshot, effort string) providerSnapshot {
 	current := a.cfg.Get()
 	// Keep injected/test providers intact. Rebuilding from config here would
@@ -60,28 +61,36 @@ func (a *Agent) providerSnapshotWithEffort(snapshot providerSnapshot, effort str
 	if configuredName != "" && !strings.EqualFold(strings.TrimSpace(snapshot.provider.Name()), configuredName) {
 		return snapshot
 	}
-	data, err := json.Marshal(current)
-	if err != nil {
+	tuned := config.Clone(current)
+	if err := resolveConfiguredCredentials(a.cfg.HomeDir(), tuned); err != nil {
 		return snapshot
 	}
-	var tuned config.Config
-	if err := json.Unmarshal(data, &tuned); err != nil {
-		return snapshot
+	if model := strings.TrimSpace(snapshot.model); model != "" {
+		tuned.Model, tuned.LlmProvider.Model = model, model
+		if tuned.Models.Active != nil {
+			tuned.Models.Active[config.ModelKindChat] = model
+		}
 	}
-	tuned.Provider, tuned.APIKey, tuned.APIBase, tuned.Model = current.Provider, current.APIKey, current.APIBase, current.Model
+	apiBase := strings.TrimSpace(snapshot.apiBase)
+	if apiBase != "" {
+		tuned.APIBase, tuned.LlmProvider.BaseURL = apiBase, apiBase
+	}
 	tuned.LlmProvider.ReasoningEffort = effort
 	if tuned.Models.Endpoints != nil {
 		endpoint := tuned.Models.Endpoints[config.ModelKindChat]
 		endpoint.ReasoningEffort = effort
+		if apiBase != "" {
+			endpoint.APIBase = apiBase
+		}
 		tuned.Models.Endpoints[config.ModelKindChat] = endpoint
 	}
-	p, err := buildConfiguredProvider(&tuned, a.registry)
+	p, err := buildConfiguredProvider(tuned, a.registry)
 	if err != nil || p == nil {
 		return snapshot
 	}
-	return providerSnapshot{
-		provider: wrapProviderWithMiddleware(p, current),
-		model:    snapshot.model,
-		apiBase:  snapshot.apiBase,
-	}
+	// Only the provider changes. Model, API base, budget, required tools and
+	// primary vision still describe this turn.
+	tunedSnapshot := snapshot
+	tunedSnapshot.provider = wrapProviderWithMiddleware(p, current)
+	return tunedSnapshot
 }
