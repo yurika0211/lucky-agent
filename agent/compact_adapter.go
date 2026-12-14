@@ -17,6 +17,21 @@ func compactEstimator(est *contextx.TokenEstimator) compactlib.Estimator {
 	return compactpkg.Estimator(est)
 }
 
+// compactTextOptions renders summarizer transcripts and merges segments. A
+// tool result is printed once, as the CompressTool body. There is no
+// SummarizeTool header: tools v0.2.10 prints that header above the body, and
+// both carried the same excerpt.
 func compactTextOptions() compactlib.TextOptions {
-	return compactpkg.TextOptions(transcriptToolSummary)
+	opts := compactpkg.TextOptions(nil)
+	opts.CompressTool = transcriptToolExcerpt
+	return opts
+}
+
+// compactToolLineOptions is for LocalSummary and RestoreAttachments. Those
+// use the SummarizeTool result as the whole tool line, not as a header, so the
+// excerpt is supplied there.
+func compactToolLineOptions() compactlib.TextOptions {
+	opts := compactTextOptions()
+	opts.SummarizeTool = transcriptToolSummary
+	return opts
 }

@@ -12,5 +12,5 @@ func buildPostCompactAttachments(sess *session.Session, messages []provider.Mess
 	if sess != nil {
 		shell = sess
 	}
-	return compactlib.RestoreAttachments(shell, toCompactMessages(messages), compactEstimator(est), compactTextOptions())
+	return compactlib.RestoreAttachments(shell, toCompactMessages(messages), compactEstimator(est), compactToolLineOptions())
 }
