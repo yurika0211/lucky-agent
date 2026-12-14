@@ -762,12 +762,12 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		mode := a.getStreamMode()
 		if mode == StreamModeNative {
 			// === 真流式路径 ===
-			a.streamNative(loopCfg.turn.Ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
+			a.streamNative(ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
 			return
 		}
 
 		// === 模拟流式路径 ===
-		a.streamSimulated(loopCfg.turn.Ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
+		a.streamSimulated(ctx, events, messages, callOpts, sess, input, 1, loopCfg.MaxIterations, state)
 	}()
 
 	return events, nil
