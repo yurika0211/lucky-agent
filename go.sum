@@ -134,8 +134,8 @@ github.com/yurika0211/lucky-agent/agent v0.3.11 h1:Cy9hY0eZ7QwlD51Un0aQ23ir4wFbT
 github.com/yurika0211/lucky-agent/agent v0.3.11/go.mod h1:PPyCMy9uX6txbXerAfxlJaZ8X7fCNwSH+Je4PRmp1AI=
 github.com/yurika0211/luckyagent-api v0.2.8 h1:mjZmKn9YRYG+dzwi36k5tM0VaHyH/4iXL3szsAdkEII=
 github.com/yurika0211/luckyagent-api v0.2.8/go.mod h1:tSNrrNiD4tIusOMIleY2GcnZTepBnn85S1GdRj1bvZ0=
-github.com/yurika0211/luckyagent-app v0.4.21 h1:7ifFN3D5rpAqiDdZSVa3+9L07bjkse77xtLwyIC/5Cc=
-github.com/yurika0211/luckyagent-app v0.4.21/go.mod h1:gos2/PhwwP8eWw54m5KxD5c/bz2xzkJvQaYpL6gWxVQ=
+github.com/yurika0211/luckyagent-app v0.4.22 h1:mhY1xsvUmEMdsEyCR5KNfHGXLWWdHdMioAAq3/CawjI=
+github.com/yurika0211/luckyagent-app v0.4.22/go.mod h1:gos2/PhwwP8eWw54m5KxD5c/bz2xzkJvQaYpL6gWxVQ=
 github.com/yurika0211/luckyagent-gateway v0.2.4 h1:q3mwY93WGr+pmVt3yneKZ5bNE+YMXFeP8cVfibnhC1A=
 github.com/yurika0211/luckyagent-gateway v0.2.4/go.mod h1:zog8ZaOyWKfJmM6MN43G5+ftyvjjxpiY3VsrcDR3+tE=
 github.com/yurika0211/luckyagent-orchestrator v0.1.4 h1:m+woZHwOqba3QbR/Zh4Oo5Jbe0P/9sZpHYBZ27ymfoc=
