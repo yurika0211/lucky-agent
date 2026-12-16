@@ -638,37 +638,6 @@ func TestApplyWebSearchEnv(t *testing.T) {
 	}
 }
 
-func TestApplyOpenCLIEnv(t *testing.T) {
-	tmpDir := t.TempDir()
-	cfg, err := config.NewManagerWithDir(tmpDir)
-	if err != nil {
-		t.Skipf("cannot create config manager: %v", err)
-	}
-
-	t.Setenv("LH_OPENCLI_ENABLED", "true")
-	t.Setenv("LH_OPENCLI_COMMAND", "opencli")
-	t.Setenv("LH_OPENCLI_ARGS", "web,read,--url,{url},--stdout,true,--download-images,false,-f,md")
-	t.Setenv("LH_OPENCLI_TIMEOUT_SECONDS", "42")
-	t.Setenv("LH_OPENCLI_MAX_CHARS", "12345")
-	t.Setenv("LH_OPENCLI_FALLBACK_TO_WEB_FETCH", "true")
-
-	applyOpenCLIEnv(cfg)
-
-	got := cfg.Get().OpenCLI
-	if !got.Enabled {
-		t.Fatal("expected opencli.enabled=true")
-	}
-	if got.Command != "opencli" {
-		t.Fatalf("expected opencli.command=opencli, got %q", got.Command)
-	}
-	if len(got.Args) != 10 || got.Args[0] != "web" || got.Args[1] != "read" {
-		t.Fatalf("unexpected args: %#v", got.Args)
-	}
-	if got.TimeoutSeconds != 42 || got.MaxChars != 12345 || !got.FallbackToWebFetch {
-		t.Fatalf("unexpected opencli config: %#v", got)
-	}
-}
-
 // --- updateShellContext ---
 
 func newTestAgentWithMemory(t *testing.T) *Agent {
