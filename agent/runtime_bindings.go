@@ -28,6 +28,5 @@ var toHookSpecs = bootstrap.ToHookSpecs
 var resolveImageGenerationConfig = bootstrap.ResolveImageGenerationConfig
 var resolveTTSConfig = bootstrap.ResolveTTSConfig
 var applyWebSearchEnv = bootstrap.ApplyWebSearchEnv
-var applyOpenCLIEnv = bootstrap.ApplyOpenCLIEnv
 var buildMediaRuntime = bootstrap.BuildMediaRuntime
 var resolveConfiguredCredentials = bootstrap.ResolveConfiguredCredentials

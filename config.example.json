@@ -128,25 +128,6 @@
     "max_results": 5,
     "proxy": ""
   },
-  "opencli": {
-    "enabled": false,
-    "command": "opencli",
-    "args": [
-      "web",
-      "read",
-      "--url",
-      "{url}",
-      "--stdout",
-      "true",
-      "--download-images",
-      "false",
-      "-f",
-      "md"
-    ],
-    "timeout_seconds": 20,
-    "max_chars": 50000,
-    "fallback_to_web_fetch": true
-  },
   "stream_mode": "native",
   "memory": {
     "backend": "aestus",
@@ -390,31 +371,7 @@
         "~/Obsidian"
       ]
     },
-    "computer_use": {
-      "enabled": false,
-      "mode": "observe",
-      "backend": "auto",
-      "capture_dir": "",
-      "allowed_sources": [
-        "cli",
-        "tui"
-      ],
-      "allowed_windows": [],
-      "require_approval": true,
-      "max_steps": 50,
-      "timeout_seconds": 300,
-      "step_timeout_seconds": 30,
-      "settle_ms": 350,
-      "max_observation_bytes": 10485760,
-      "max_screenshot_width": 1280,
-      "max_batch_actions": 5,
-      "settle_mode": "adaptive",
-      "keep_frames": 2,
-      "frame_ttl_seconds": 600,
-      "allow_text_input": false,
-      "allow_high_risk_actions": false,
-      "max_consecutive_observe_only": 2
-    }
+    "computer_use": false
   },
   "tool_trace": {
     "templates": {}
