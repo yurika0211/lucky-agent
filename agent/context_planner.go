@@ -62,6 +62,44 @@ type contextBudget struct {
 	RAG        int
 	History    int
 	ToolResult int
+
+	// Available is the single shared window (maxTokens - reserved). The category
+	// fields above stay proportional *targets* kept for statistics and internal
+	// shaping; they are no longer hard pre-allocation caps. elasticCap lets one
+	// category expand into slack the others leave unused, so a category is not
+	// truncated merely because it passed its own share while the total window
+	// still has room. The real truncation gate remains the single total-window
+	// fit (fitContextWindow), which drops complete groups by priority.
+	Available int
+	floors    contextBudgetFloors
+}
+
+// contextBudgetFloors holds each category's guaranteed minimum. Elastic
+// expansion of one category never reserves below the sum of the others' floors,
+// so no category can be starved out before the total-window fit runs. A separate
+// type (not contextBudget) avoids a struct that contains itself.
+type contextBudgetFloors struct {
+	System, Memory, RAG, History, ToolResult int
+}
+
+// elasticCap returns how large a single category may grow: the whole available
+// window minus the floors reserved for every OTHER category. It never returns
+// less than the proportional target or the category's own floor. A category is
+// only clipped here when even this generous ceiling is exceeded; genuine overflow
+// is arbitrated afterward by the total-window fit.
+func (b contextBudget) elasticCap(target, floor int) int {
+	if b.Available <= 0 {
+		return target
+	}
+	reservedForOthers := b.floors.System + b.floors.Memory + b.floors.RAG + b.floors.History + b.floors.ToolResult - floor
+	cap := b.Available - reservedForOthers
+	if cap < target {
+		cap = target
+	}
+	if cap < floor {
+		cap = floor
+	}
+	return cap
 }
 
 // contextRuntime is the small coordinator surface needed while assembling a
@@ -155,6 +193,14 @@ func computeContextBudget(maxTokens, reserved int, ratios contextBudgetShare) co
 	}
 	if budget.ToolResult < ratios.ToolResultFloor {
 		budget.ToolResult = ratios.ToolResultFloor
+	}
+	budget.Available = available
+	budget.floors = contextBudgetFloors{
+		System:     ratios.SystemFloor,
+		Memory:     ratios.MemoryFloor,
+		RAG:        ratios.RAGFloor,
+		History:    ratios.HistoryFloor,
+		ToolResult: ratios.ToolResultFloor,
 	}
 	return budget
 }
@@ -363,6 +409,9 @@ func (p *contextPlanner) fitSystemPrompt(sess *session.Session, platform string)
 		Platform:           platform,
 		turnProvider:       p.turnProvider,
 	})
+	// System stays on its proportional cap, not an elastic one: the system prompt
+	// is Critical priority, so the total-window fit never trims it. An elastic
+	// ceiling here would let a large runtime identity/soul blow the whole window.
 	systemParts := []string{p.fitTextToBudget(aOrEmpty(systemPrompt), p.budget.System)}
 	if !p.turnProvider.valid() {
 		if tools := p.buildToolCatalog(p.options.DisabledTools); tools != "" {
@@ -1196,20 +1245,21 @@ func (p *contextPlanner) buildRAGMessage(ctx context.Context, sess *session.Sess
 	if err != nil || len(results) == 0 {
 		return provider.Message{}
 	}
+	ragCap := p.budget.elasticCap(p.budget.RAG, p.budget.floors.RAG)
 	var ragCtx string
 	for end := 1; end <= len(results); end++ {
 		candidate := p.agent.RAG().Retriever().BuildContext(results[:end])
-		if p.est.Estimate(candidate) > p.budget.RAG {
+		if p.est.Estimate(candidate) > ragCap {
 			break
 		}
 		ragCtx = candidate
 	}
 	if ragCtx == "" {
-		for contentBudget := max(16, p.budget.RAG/2); contentBudget >= 16; contentBudget /= 2 {
+		for contentBudget := max(16, ragCap/2); contentBudget >= 16; contentBudget /= 2 {
 			first := results[0]
 			first.Content = p.fitTextToBudget(first.Content, contentBudget)
 			candidate := p.agent.RAG().Retriever().BuildContext([]rag.RetrievalResult{first})
-			if p.est.Estimate(candidate) <= p.budget.RAG {
+			if p.est.Estimate(candidate) <= ragCap {
 				ragCtx = candidate
 				break
 			}
@@ -1277,7 +1327,10 @@ func (p *contextPlanner) buildHistoryMessages(sess *session.Session, query strin
 	}
 	summaries = p.projectCompactSummaries(summaries)
 	messages := append([]provider.Message(nil), summaries...)
-	rawBudget := p.budget.History - estimateProviderMessages(p.est, summaries)
+	// History is the category users most often saw truncated while the window
+	// still had room. Keep the raw tail elastic here; the total-window fit trims
+	// it afterward by priority if the whole context really is over budget.
+	rawBudget := p.budget.elasticCap(p.budget.History, p.budget.floors.History) - estimateProviderMessages(p.est, summaries)
 	if rawBudget < 128 {
 		rawBudget = 128
 	}

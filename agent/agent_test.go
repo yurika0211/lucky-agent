@@ -2192,8 +2192,10 @@ func TestMaybeAutoCompactSessionSkipsShortSessionWithinBudget(t *testing.T) {
 
 func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	// Originally verified that a provider error still writes one local
-	// auto-degraded boundary and resets the failure count. It still does
-	// that. The old fixture had no context window, so the host budget was
+	// boundary and resets the failure count. It still does that. The range
+	// summarizer now retries and falls back to a local summary inline, so the
+	// boundary is written on the "auto" trigger with a local source instead of
+	// the separate "auto-degraded" retry. The old fixture had no context window, so the host budget was
 	// 1500 and rejected the summary request at about 1728 tokens before the
 	// fake provider ran. The same legal 16000/512 window now leaves room for
 	// that request. The original one long user message plus tool result is
@@ -2236,9 +2238,9 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 
 	trace, ok := sess.LatestCompactTrace()
 	if !ok {
-		t.Fatal("expected degraded auto compact boundary")
+		t.Fatal("expected a local auto compact boundary")
 	}
-	if trace.Trigger != "auto-degraded" || trace.SummarySource != "local" {
+	if trace.Trigger != "auto" || trace.SummarySource != "local" {
 		t.Fatalf("unexpected degrade trace: %+v", trace)
 	}
 	if a.autoCompactFailureCount(sess.ID) != 0 {
