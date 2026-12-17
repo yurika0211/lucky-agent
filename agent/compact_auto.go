@@ -186,18 +186,33 @@ func (a *Agent) shouldAutoCompactSession(sess *session.Session, routingText stri
 	if !emergency && a.autoCompactNoBenefitCooling(sess.ID) {
 		return false
 	}
+	// Gate on content mass, not message count. The message and turn counts are a
+	// poor proxy for tokens: a user turn averages a few tokens ("continue") while
+	// a single tool result can be thousands, so 24 messages or 8 turns can mean
+	// anywhere from ~1k to ~50k tokens. raw after the last compact boundary is
+	// exactly what has accrued since then, so rawTokens drives both the
+	// "enough to bother" floor and the re-compact cooldown. The count checks stay
+	// as a secondary lower bound so existing config keeps its meaning: a gate
+	// blocks only when BOTH the count and the token mass are too small. A few
+	// large tool results therefore qualify, and many tiny turns do not.
+	rawTokens := estimateProviderMessages(planner.est, raw)
+	heavyTokens := maxTokens / 10
+	if heavyTokens < 4000 {
+		heavyTokens = 4000
+	}
+
 	minMessages := cfg.AutoCompactMinMessages
 	if minMessages <= 0 {
 		minMessages = 24
 	}
-	if len(raw) < minMessages && !emergency {
+	if len(raw) < minMessages && rawTokens < heavyTokens && !emergency {
 		return false
 	}
 	cooldownTurns := cfg.AutoCompactCooldownTurns
 	if cooldownTurns <= 0 {
 		cooldownTurns = 8
 	}
-	if hadPrior && compactMessageTurns(raw) < cooldownTurns && !emergency {
+	if hadPrior && compactMessageTurns(raw) < cooldownTurns && rawTokens < heavyTokens && !emergency {
 		return false
 	}
 	threshold := cfg.AutoCompactThreshold

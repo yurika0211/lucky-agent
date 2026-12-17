@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -37,10 +36,10 @@ func compactLongHistory(sess *session.Session) {
 	sess.AddMessage("assistant", "latest ack")
 }
 
-// #603: a range under the token budget but over the transcript cap was sent
-// in one call, and Transcript dropped its oldest lines. The boundary still
-// claimed to cover message 0.
-func TestCompactSummaryKeepsHeadWhenTranscriptExceedsCap(t *testing.T) {
+// Chunking was removed: a range over the transcript cap is summarized in one
+// call, and Transcript trims its oldest lines to fit. The boundary still covers
+// the whole range, and the newest lines reach the summarizer.
+func TestCompactSummaryTrimsOverCapTranscriptToOneCall(t *testing.T) {
 	const head = "HEADGOAL-ZX91"
 	a, sess, prov := compactBenefitHarness(t, head+" the user goal is to migrate /srv/app/head_only.go "+strings.Repeat("alpha beta gamma ", 100))
 	prov.summary = compactSemanticSummary()
@@ -51,7 +50,7 @@ func TestCompactSummaryKeepsHeadWhenTranscriptExceedsCap(t *testing.T) {
 		t.Fatalf("compact: %v", err)
 	}
 	if res.FromMessage != 0 || res.ToMessage <= 2 {
-		t.Fatalf("boundary [%d,%d) does not cover the history head", res.FromMessage, res.ToMessage)
+		t.Fatalf("boundary [%d,%d) does not cover the history", res.FromMessage, res.ToMessage)
 	}
 	covered := sess.GetMessages()[res.FromMessage:res.ToMessage]
 	whole := compactTextOptions()
@@ -59,75 +58,58 @@ func TestCompactSummaryKeepsHeadWhenTranscriptExceedsCap(t *testing.T) {
 	if n := utf8.RuneCountInString(compactlib.Transcript(toCompactMessages(covered), whole)); n <= compactlib.TranscriptMaxRunes {
 		t.Fatalf("fixture renders %d runes; it must exceed the %d-rune cap", n, compactlib.TranscriptMaxRunes)
 	}
-	if tokens, budget := estimateProviderMessages(a.contextEst, covered), 128000-a.compactSettings().KeepTokens; tokens >= budget {
-		t.Fatalf("fixture estimates %d tokens; it must stay under the %d-token budget", tokens, budget)
-	}
 
 	prov.mu.Lock()
 	prompts := append([]string(nil), prov.prompts...)
 	prov.mu.Unlock()
-	if len(prompts) < 2 {
-		t.Fatalf("over-cap range was summarized in %d call(s); want chunks", len(prompts))
+	if len(prompts) != 1 {
+		t.Fatalf("over-cap range was summarized in %d call(s); want exactly 1", len(prompts))
 	}
-	seen := map[string]bool{}
-	for i, prompt := range prompts {
-		body := compactPromptTranscript(t, prompt)
-		if n := utf8.RuneCountInString(body); n > compactlib.TranscriptMaxRunes {
-			t.Errorf("prompt %d carries %d transcript runes, over the %d cap", i, n, compactlib.TranscriptMaxRunes)
-		}
-		if strings.Contains(body, "earlier transcript lines omitted") {
-			t.Errorf("prompt %d was cut by Transcript", i)
-		}
-		for _, message := range covered {
-			if content := strings.TrimSpace(message.Content); content != "" && strings.Contains(body, content) {
-				seen[content] = true
-			}
-		}
+	body := compactPromptTranscript(t, prompts[0])
+	if n := utf8.RuneCountInString(body); n > compactlib.TranscriptMaxRunes {
+		t.Fatalf("prompt carries %d transcript runes, over the %d cap", n, compactlib.TranscriptMaxRunes)
 	}
-	for index, message := range covered {
-		if content := strings.TrimSpace(message.Content); content != "" && !seen[content] {
-			t.Errorf("covered message %d (%s) never reached the summarizer", index, truncate(content, 40))
-		}
+	// Trimming drops the oldest lines and keeps the newest of the range.
+	if newest := strings.TrimSpace(covered[len(covered)-1].Content); newest != "" && !strings.Contains(body, newest) {
+		t.Errorf("newest covered content was dropped from the single call")
 	}
 }
 
-// #603: with chunk fallback off the range cannot be split, so compaction must
-// fail before any provider call instead of summarizing a cut transcript.
-func TestCompactSummaryWithoutChunkFallbackRejectsOverCapTranscript(t *testing.T) {
+// Chunking was removed, so the compact_chunk_fallback switch no longer rejects
+// an over-cap range. Such a range is trimmed to its newest lines, summarized in
+// one call, and a boundary is still written.
+func TestCompactSummaryOverCapTranscriptCompactsInOneCall(t *testing.T) {
 	a, sess, prov := compactBenefitHarness(t, "HEADGOAL-ZX91 first request "+strings.Repeat("alpha beta gamma ", 100))
 	prov.summary = compactSemanticSummary()
 	if err := a.cfg.Set("context.compact_chunk_fallback", "false"); err != nil {
 		t.Fatalf("set chunk fallback: %v", err)
 	}
-	if a.compactSettings().ChunkFallback {
-		t.Fatal("chunk fallback is still enabled")
-	}
 	compactLongHistory(sess)
-	before := len(sess.GetMessages())
 
-	_, err := a.compactSessionWithProvider(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1}, a.baseProviderSnapshot())
-	if !errors.Is(err, compactlib.ErrTranscriptBudget) {
-		t.Fatalf("err = %v, want ErrTranscriptBudget", err)
+	res, err := a.compactSessionWithProvider(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1}, a.baseProviderSnapshot())
+	if err != nil {
+		t.Fatalf("compact: %v", err)
 	}
-	if calls := prov.calls.Load(); calls != 0 {
-		t.Fatalf("summarizer was called %d time(s) for a range it could not see whole", calls)
+	if res.FromMessage != 0 || res.ToMessage <= 2 {
+		t.Fatalf("boundary [%d,%d) does not cover the history", res.FromMessage, res.ToMessage)
 	}
-	after := sess.GetMessages()
-	if len(after) != before {
-		t.Fatalf("session changed from %d to %d messages after a failed compaction", before, len(after))
-	}
-	for _, message := range after {
+	foundBoundary := false
+	for _, message := range sess.GetMessages() {
 		if session.IsCompactBoundary(message) {
-			t.Fatal("failed compaction wrote a boundary")
+			foundBoundary = true
 		}
+	}
+	if !foundBoundary {
+		t.Fatal("compaction wrote no boundary")
 	}
 }
 
-// #603: one message longer than the cap is split into windows instead of
-// losing its head; no prompt exceeds the cap. Sessions externalize very large
-// bodies before a synchronous compaction, but precompute summarizes raw
-// session messages, so this drives the range summarizer directly.
-func TestCompactSummarySplitsMessageLongerThanTranscriptCap(t *testing.T) {
+// Chunking was removed: one message longer than the cap is trimmed to its newest
+// lines and summarized in one call instead of being split into windows. The
+// single prompt stays within the cap and keeps the trailing content. Sessions
+// externalize very large bodies before a synchronous compaction, but precompute
+// summarizes raw session messages, so this drives the range summarizer directly.
+func TestCompactSummaryTrimsMessageLongerThanTranscriptCap(t *testing.T) {
 	const head, tail = "BIGHEAD-Q1", "BIGTAIL-Q1"
 	big := head + " " + strings.Repeat("lorem ipsum dolor sit amet ", 2500) + tail
 	if utf8.RuneCountInString(big) <= compactlib.TranscriptMaxRunes {
@@ -137,36 +119,26 @@ func TestCompactSummarySplitsMessageLongerThanTranscriptCap(t *testing.T) {
 	prov.summary = compactSemanticSummary()
 	messages := []provider.Message{{Role: "user", Content: big}, {Role: "assistant", Content: "ACK"}}
 
-	_, _, _, err := a.summarizeCompactRange(context.Background(), messages, a.baseProviderSnapshot(), CompactSessionOptions{})
+	_, _, source, err := a.summarizeCompactRange(context.Background(), messages, a.baseProviderSnapshot(), CompactSessionOptions{})
 	if err != nil {
 		t.Fatalf("summarize: %v", err)
+	}
+	if source != "llm" {
+		t.Fatalf("source = %q, want llm", source)
 	}
 	prov.mu.Lock()
 	prompts := append([]string(nil), prov.prompts...)
 	prov.mu.Unlock()
-	if len(prompts) < 2 {
-		t.Fatalf("over-cap message was summarized in %d call(s); want windows", len(prompts))
+	if len(prompts) != 1 {
+		t.Fatalf("over-cap message was summarized in %d call(s); want exactly 1", len(prompts))
 	}
-	var joined strings.Builder
-	for i, prompt := range prompts {
-		body := compactPromptTranscript(t, prompt)
-		if n := utf8.RuneCountInString(body); n > compactlib.TranscriptMaxRunes {
-			t.Errorf("prompt %d carries %d transcript runes, over the %d cap", i, n, compactlib.TranscriptMaxRunes)
-		}
-		if strings.Contains(body, "omitted") {
-			t.Errorf("prompt %d was cut by Transcript", i)
-		}
-		joined.WriteString(body)
+	body := compactPromptTranscript(t, prompts[0])
+	if n := utf8.RuneCountInString(body); n > compactlib.TranscriptMaxRunes {
+		t.Fatalf("prompt carries %d transcript runes, over the %d cap", n, compactlib.TranscriptMaxRunes)
 	}
-	all := joined.String()
-	for _, want := range []string{head, tail, "ACK"} {
-		if !strings.Contains(all, want) {
-			t.Errorf("summarizer never saw %q", want)
-		}
-	}
-	// A window boundary may fall between two words of one sentence.
-	if got, want := strings.Count(all, "lorem ipsum dolor sit amet"), 2500; got < want-len(prompts) {
-		t.Errorf("summarizer saw %d of %d sentences", got, want)
+	// Trimming keeps the newest lines: the trailing ACK survives.
+	if !strings.Contains(body, "ACK") {
+		t.Errorf("newest content ACK was dropped from the single call")
 	}
 }
 

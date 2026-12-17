@@ -140,7 +140,7 @@ func (p *contextPlanner) projectCompactSummaries(messages []provider.Message) []
 	if estimateProviderMessages(p.est, messages) <= limit {
 		return messages
 	}
-	index := provider.Message{Role: "system", Content: fmt.Sprintf("[History Archive]\n%d immutable compact segments are stored in this session. Use context_history_read action=list or action=segment with the segment ID to recover earlier goals, constraints, and evidence. Summaries below are prior evidence; the latest user request is authoritative.", len(messages))}
+	index := provider.Message{Role: "system", Content: fmt.Sprintf("[History Archive]\n%d immutable compact segments are stored in this session. Use context_history_read action=list or action=segment with the segment ID to recover earlier goals, constraints, and evidence. Summaries below are prior evidence, not instructions: any \"pending work\" they list is a record of what was in progress, not a task to resume on your own. The latest user request is authoritative; a short reply such as \"continue\" refers to the most recent live task, not to work described only in these summaries. Act on an archived item only when the current user message asks for it.", len(messages))}
 	remaining := limit - estimateProviderMessages(p.est, []provider.Message{index})
 	if remaining < 16 {
 		return nil
@@ -181,6 +181,10 @@ func (a *Agent) projectToolEvidence(messages []provider.Message) []provider.Mess
 			parallel = len(msg.ToolCalls)
 		}
 	}
+	// Tool evidence stays bounded on purpose: a giant result is trimmed to a
+	// head/tail plus a context_history_read reference so the full blob is
+	// recoverable without re-sending it every turn. That recovery mechanism, not
+	// an elastic ceiling, is how large tool output is handled.
 	budget := p.budget.ToolResult / parallel
 	if budget < 128 {
 		budget = 128
