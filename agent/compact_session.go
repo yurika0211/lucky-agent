@@ -339,7 +339,7 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 		SummaryUsage:        meta.SummaryUsage,
 	}
 	phase := "done"
-	if strings.Contains(summarySource, "local") && strings.Contains(trigger, "degraded") {
+	if isLocalCompactSource(summarySource) {
 		phase = "degraded"
 	}
 	emitCompactProgress(opts, compactProgressFromResult(phase, "", result))
