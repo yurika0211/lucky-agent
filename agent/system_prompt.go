@@ -665,6 +665,16 @@ func (a *Agent) buildLuckyAgentManualPrompt(sess *session.Session) string {
 	return a.loadLuckyAgentManualPrompt(a.findLuckyAgentManualPath(sess))
 }
 
+/*
+luckyAgentManualRuneLimit 是常驻手册块的长度上限（按 rune 计）。
+
+手册是用户与运行时持续追加的常驻规则文件，必须能完整装下一份
+1 万 token 规模的文档：英文约 4 字符/token（1 万 token ≈ 4 万 rune），
+中文通常 1 rune 约合 1 token。取 40000 rune 可保证两种写法都不被截断，
+同时仍保留一个防呆上限，避免异常超大文件撑爆系统提示词。
+*/
+const luckyAgentManualRuneLimit = 40000
+
 func (a *Agent) loadLuckyAgentManualPrompt(manualPath string) string {
 	if manualPath == "" {
 		return ""
@@ -676,7 +686,7 @@ func (a *Agent) loadLuckyAgentManualPrompt(manualPath string) string {
 		if content == "" {
 			return ""
 		}
-		content = compactPromptExcerpt(content, 400)
+		content = compactPromptExcerpt(content, luckyAgentManualRuneLimit)
 		if content == "" {
 			return ""
 		}

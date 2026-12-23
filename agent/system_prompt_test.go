@@ -226,6 +226,46 @@ func TestBuildSystemPromptIncludesLuckyAgentManual(t *testing.T) {
 	}
 }
 
+func TestLoadLuckyAgentManualPromptKeepsTenThousandTokenManual(t *testing.T) {
+	tmpDir := t.TempDir()
+	manualPath := filepath.Join(tmpDir, "AGENTS.md")
+	// 中文约 1 rune/token：14000 rune 的手册已超过 1 万 token 规模。
+	body := strings.Repeat("常驻规则必须完整注入，不得静默截断。", 700)
+	if n := len([]rune(body)); n < 10000 {
+		t.Fatalf("fixture too short: %d runes", n)
+	}
+	if err := os.WriteFile(manualPath, []byte(body+"\nTAIL-RULE-MARKER"), 0644); err != nil {
+		t.Fatalf("write manual: %v", err)
+	}
+
+	a := &Agent{soul: soul.Default()}
+	block := a.loadLuckyAgentManualPrompt(manualPath)
+	if !strings.Contains(block, "TAIL-RULE-MARKER") {
+		t.Fatalf("expected manual tail to survive injection, got %d bytes", len(block))
+	}
+	if strings.Contains(block, "[... excerpt truncated ...]") {
+		t.Fatalf("did not expect truncation marker for a 14k-rune manual")
+	}
+}
+
+func TestLoadLuckyAgentManualPromptStillTruncatesOversizedManual(t *testing.T) {
+	tmpDir := t.TempDir()
+	manualPath := filepath.Join(tmpDir, "AGENTS.md")
+	body := strings.Repeat("x", luckyAgentManualRuneLimit+100) + "\nTAIL-OVER-LIMIT"
+	if err := os.WriteFile(manualPath, []byte(body), 0644); err != nil {
+		t.Fatalf("write manual: %v", err)
+	}
+
+	a := &Agent{soul: soul.Default()}
+	block := a.loadLuckyAgentManualPrompt(manualPath)
+	if !strings.Contains(block, "[... excerpt truncated ...]") {
+		t.Fatalf("expected truncation marker for an oversized manual")
+	}
+	if strings.Contains(block, "TAIL-OVER-LIMIT") {
+		t.Fatalf("expected oversized manual tail to be cut")
+	}
+}
+
 func TestBuildSystemPromptPrefersLuckyAgentManualEnv(t *testing.T) {
 	tmpDir := t.TempDir()
 	newManual := filepath.Join(tmpDir, "new-manual.md")
