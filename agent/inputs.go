@@ -197,18 +197,18 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 		toolServices:         resources.ToolServices,     // compat-copy
 		gateway:              resources.ToolGateway,      // compat-copy
 		hitl:                 newHITLGate(),
-		hooks:                resources.Hooks,            // compat-copy
-		msgGateway:           resources.Gateway,          // compat-copy
-		delegate:             resources.Delegate,         // compat-copy
-		contextWin:           resources.ContextWindow,    // compat-copy
-		contextEst:           resources.TokenEstimator,   // compat-copy
-		ragManager:           resources.RAG,              // compat-copy
-		ragPersist:           resources.RAGPersistence,   // compat-copy
-		streamIndexer:        resources.StreamIndexer,    // compat-copy
-		embedderReg:          resources.Embedders,        // compat-copy
-		collabReg:            resources.CollabRegistry,   // compat-copy
-		collabMgr:            resources.CollabManager,    // compat-copy
-		metrics:              resources.Metrics,          // compat-copy
+		hooks:                resources.Hooks,          // compat-copy
+		msgGateway:           resources.Gateway,        // compat-copy
+		delegate:             resources.Delegate,       // compat-copy
+		contextWin:           resources.ContextWindow,  // compat-copy
+		contextEst:           resources.TokenEstimator, // compat-copy
+		ragManager:           resources.RAG,            // compat-copy
+		ragPersist:           resources.RAGPersistence, // compat-copy
+		streamIndexer:        resources.StreamIndexer,  // compat-copy
+		embedderReg:          resources.Embedders,      // compat-copy
+		collabReg:            resources.CollabRegistry, // compat-copy
+		collabMgr:            resources.CollabManager,  // compat-copy
+		metrics:              resources.Metrics,        // compat-copy
 		toolMetrics:          newToolDurationMetrics(),
 		proactiveStore:       resources.ProactiveStore,   // compat-copy
 		proactiveRuntime:     resources.ProactiveRuntime, // compat-copy
@@ -217,9 +217,9 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 		cronResults:          resources.CronResults,      // compat-copy
 		cronResultExecutions: make(map[string]string),
 		cronResultPayloads:   make(map[string]cronNotificationPayload),
-		autonomy:             resources.Autonomy,       // compat-copy
-		computerMgr:          resources.Computer,       // compat-copy
-		sandbox:              resources.Sandbox,        // compat-copy
+		autonomy:             resources.Autonomy, // compat-copy
+		computerMgr:          resources.Computer, // compat-copy
+		sandbox:              resources.Sandbox,  // compat-copy
 		contextCache:         newContextMessageCache(cacheSize),
 		mediaProcessor:       resources.MediaProcessor, // compat-copy
 		taskStore:            resources.Tasks,          // compat-copy
@@ -245,6 +245,7 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 	a.registerContextHistoryTool()
 	a.registerPresentUITool()
 	a.registerStoryModeTool()
+	a.registerGoalProtocolTools()
 	if err := a.registerPluginTools(); err != nil {
 		return nil, fmt.Errorf("register plugin tools: %w", err)
 	}

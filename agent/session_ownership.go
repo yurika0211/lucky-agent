@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
+	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-runtime/turn"
-	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-tools/autonomy"
 )
 
@@ -574,6 +574,9 @@ func prepareProactiveModelStep(
 		return nil, opts, 0, err
 	}
 	cp.ProactiveModelCalls++
+	// Durable/foreground slices rebuild messages from checkpoints; inject the
+	// fresh goal snapshot on every model step so resumed tasks see updates.
+	callMessages = injectProtectedGoalContext(ctx, callMessages)
 	return callMessages, callOpts, reserve, nil
 }
 
