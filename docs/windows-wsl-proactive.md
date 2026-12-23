@@ -40,6 +40,7 @@ LuckyAgent 正式支持 **Windows 宿主机 + WSL Runtime** 部署拓扑：`lh s
        "upload_enabled": true,
        "local_capture": true,
        "capture_interval_seconds": 5,
+       "max_batch_window_seconds": 900,
        "max_output_tokens": 512
      }
    }
@@ -51,11 +52,11 @@ LuckyAgent 正式支持 **Windows 宿主机 + WSL Runtime** 部署拓扑：`lh s
    - 窗口标题（可选）：`POST /behavior/grant`（`source=window_title`, `device_id=local`, `confirm=true`）
    - Windows 原生通知：`POST /api/v1/proactive/delivery/grant`（`source=out_of_app_notify`, `device_id=desktop`, `confirm=true`）
 
-   可随时通过 `pause=true`、`resume=true` 或 `revoke=true` 暂停、恢复与撤销，并通过 `GET /behavior/grant/status?source=all&device_id=local` 查看 `platform` 实时连接与锁屏/断连状态。
+   可随时通过 `pause=true`、`resume=true` 或 `revoke=true` 暂停、恢复与撤销，并通过 `GET /behavior/grant/status?source=all&device_id=local` 查看 `platform` 实时连接与锁屏/断连状态。`max_batch_window_seconds` 未配置时默认 900 秒（15 分钟），到期会封口任意非空批次；`GET /behavior/status` 返回 `open_events` 与 `oldest_open_event_age_seconds`，用于检查未封口积压。
 
 ## 真实环境验收检查项
 
 1. 仅在 WSL 终端运行 `lh serve`（不启动 LuckyAgent Desktop）。
 2. 在 Windows 宿主机依次切换并停留于 Zed、浏览器（Edge/Chrome/Firefox）、Obsidian。
-3. 验证 `behavior_events` 写入对应 `activity_episode`（应用切换、停留时长、`locked_or_asleep` 锁屏截断），且在满足 `min_active_sec` / `batch_size` 后生成 `intent_snapshots` 与 `action_decisions`。
+3. 验证 `behavior_events` 写入对应 `activity_episode`（应用切换、停留时长、`locked_or_asleep` 锁屏截断），且在满足 `batch_size` 或 `max_batch_window_seconds` 到期后生成 `intent_snapshots` 与 `action_decisions`。
 4. 当产生 `eligible` 推荐并通过价值门控后，Windows 宿主机收到 `lh-capture.exe` 弹出的系统通知，且对应建议在 `recommendations` 中流转为 `consumed` 并记录 `notification_id`。

@@ -361,6 +361,7 @@
     "token": "",
     "batch_size": 4,
     "event_ttl_seconds": 86400,
+    "max_batch_window_seconds": 900,
     "max_output_tokens": 512,
     "daily_token_limit": 50000
   },
