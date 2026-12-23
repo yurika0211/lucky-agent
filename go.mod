@@ -50,13 +50,13 @@ require (
 	github.com/ugorji/go/codec v1.3.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.3.5 // indirect
-	github.com/yurika0211/aestus v0.1.1 // indirect
+	github.com/yurika0211/aestus v0.1.2-0.20261223162305-c49fe9453bd9 // indirect
 	github.com/yurika0211/lucky-agent/agent v0.3.12 // indirect
 	github.com/yurika0211/luckyagent-api v0.2.8 // indirect
 	github.com/yurika0211/luckyagent-gateway v0.2.4 // indirect
 	github.com/yurika0211/luckyagent-orchestrator v0.1.4 // indirect
 	github.com/yurika0211/luckyagent-plugins v0.1.0 // indirect
-	github.com/yurika0211/luckyagent-runtime v0.3.16 // indirect
+	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261223162409-a7bf6c1910ca // indirect
 	github.com/yurika0211/luckyagent-tools v0.2.12 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
