@@ -290,7 +290,7 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent != nil && p.agent.ContextCache() != nil {
 			if cached, entry, hit := p.agent.ContextCache().Get(key); hit {
 				p.logContextReport("cache_hit", key, entry)
-				return cached
+				return p.withProjectRulesReminder(sess, cached)
 			}
 		}
 	}
@@ -353,7 +353,7 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 			})
 		}
 	}
-	return messages
+	return p.withProjectRulesReminder(sess, messages)
 }
 
 // frozenNonHistoryContext builds the system, project, memory, RAG, and skill
