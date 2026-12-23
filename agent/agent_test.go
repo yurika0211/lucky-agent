@@ -308,63 +308,6 @@ func TestSplitIntoChunks_EmptyString(t *testing.T) {
 	}
 }
 
-// --- inferCategory ---
-
-func TestInferCategory(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"我喜欢编程", "preference"},
-		{"I prefer dark mode", "preference"},
-		{"讨厌这个设计", "preference"},
-		{"项目进度如何", "project"},
-		{"project deadline", "project"},
-		{"代码仓库在哪", "project"},
-		{"什么是RAG", "knowledge"},
-		{"解释一下", "knowledge"},
-		{"你好", "conversation"},
-		{"hello", "conversation"},
-		{"随便聊聊", "conversation"},
-	}
-	for _, tt := range tests {
-		got := inferCategory(tt.input)
-		if got != tt.expected {
-			t.Errorf("inferCategory(%q) = %q, want %q", tt.input, got, tt.expected)
-		}
-	}
-}
-
-// --- inferImportance ---
-
-func TestInferImportance(t *testing.T) {
-	tests := []struct {
-		input       string
-		minExpected float64
-		maxExpected float64
-	}{
-		{"重要：请记住这个", 0.7, 0.7},
-		{"remember this", 0.7, 0.7},
-		{"密码是123456", 0.7, 0.7},
-		{"API token expired", 0.7, 0.7},
-		{"你好", 0.2, 0.2},
-		{"hi", 0.2, 0.2},
-	}
-	for _, tt := range tests {
-		got := inferImportance(tt.input)
-		if got < tt.minExpected || got > tt.maxExpected {
-			t.Errorf("inferImportance(%q) = %f, want [%f, %f]", tt.input, got, tt.minExpected, tt.maxExpected)
-		}
-	}
-
-	// Long messages should have at least medium importance
-	longMsg := "这是一段超过50个字符的较长消息，包含了具体的项目信息和上下文描述"
-	got := inferImportance(longMsg)
-	if got < 0.4 {
-		t.Errorf("long message importance = %f, expected >= 0.4", got)
-	}
-}
-
 // --- sanitizeLoopConfig ---
 
 func TestSanitizeLoopConfig_Defaults(t *testing.T) {
@@ -711,41 +654,34 @@ func TestUpdateShellContext_MultipleExports(t *testing.T) {
 
 // --- saveConversationMemory ---
 
-func TestSaveConversationMemory(t *testing.T) {
+func TestSaveConversationMemoryDoesNotWriteDurableMemory(t *testing.T) {
 	a := newTestAgentWithMemory(t)
 
-	a.saveConversationMemory("我喜欢Rust语言", "Rust确实很棒")
+	// Preference-like wording must not trigger a side-effect write: durable
+	// memory is written only through an explicit remember call.
+	a.saveConversationMemory("我喜欢Rust语言，请记住这个偏好", "Rust确实很棒")
 
-	// Reusable user preferences should still be saved as memory facts.
-	recent := a.memory.Recent(10)
-	found := false
-	for _, e := range recent {
-		if strings.Contains(e.Content, "Rust") && !strings.HasPrefix(e.Content, "User:") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Error("expected Rust-related memory to be saved")
+	if recent := a.memory.Recent(10); len(recent) != 0 {
+		t.Fatalf("conversation turn must not write durable memory, got %#v", recent)
 	}
 }
 
-func TestSaveConversationMemoryDoesNotPersistTruncationEllipsis(t *testing.T) {
+func TestWriteMemoryPersistsModelSuppliedMetadata(t *testing.T) {
 	a := newTestAgentWithMemory(t)
-	userInput := "我喜欢Rust语言，" + strings.Repeat("这是一个很长的偏好描述", 40)
 
-	a.saveConversationMemory(userInput, "Rust确实很棒")
+	if _, err := a.WriteMemory(context.Background(), memory.RememberRequest{
+		Content: "用户偏好 Rust 语言", Category: "preference", Tier: memory.TierLong, Importance: 0.9,
+	}); err != nil {
+		t.Fatalf("explicit remember failed: %v", err)
+	}
 
 	recent := a.memory.Recent(10)
-	for _, e := range recent {
-		if strings.Contains(e.Content, "Rust") {
-			if strings.HasSuffix(strings.TrimSpace(e.Content), "...") {
-				t.Fatalf("persisted memory should not end with generated ellipsis: %q", e.Content)
-			}
-			return
-		}
+	if len(recent) != 1 {
+		t.Fatalf("expected one explicit memory, got %#v", recent)
 	}
-	t.Fatal("expected Rust-related memory to be saved")
+	if recent[0].Category != "preference" || recent[0].Tier != memory.TierLong || recent[0].Importance != 0.9 {
+		t.Fatalf("stored metadata diverged from the caller: %#v", recent[0])
+	}
 }
 
 func TestSaveConversationMemoryDoesNotStoreRawConversationInMemoryStore(t *testing.T) {
@@ -860,7 +796,7 @@ func TestContextPlannerFiltersRawConversationShortMemory(t *testing.T) {
 	}
 }
 
-func TestSaveConversationMemoryFromTurnAddsScopeTags(t *testing.T) {
+func TestSaveConversationMemoryFromTurnDoesNotWriteDurableMemory(t *testing.T) {
 	a := newTestAgentWithMemory(t)
 	scope := TurnScope{
 		Platform: "qqofficial",
@@ -871,19 +807,8 @@ func TestSaveConversationMemoryFromTurnAddsScopeTags(t *testing.T) {
 
 	a.saveConversationMemoryFromTurn(TextUserTurnInput("我喜欢Rust语言").WithScope(scope), "Rust确实很棒")
 
-	recent := a.memory.Recent(10)
-	var got *memory.Entry
-	for i := range recent {
-		if strings.Contains(recent[i].Content, "Rust") {
-			got = &recent[i]
-			break
-		}
-	}
-	if got == nil {
-		t.Fatal("expected scoped Rust memory to be saved")
-	}
-	if !stringSliceContains(got.Tags, scope.UserTag()) || !stringSliceContains(got.Tags, scope.GroupTag()) || !stringSliceContains(got.Tags, "scope:personal") {
-		t.Fatalf("expected personal scope tags, got %#v", got.Tags)
+	if recent := a.memory.Recent(10); len(recent) != 0 {
+		t.Fatalf("scoped turn must not write durable memory automatically, got %#v", recent)
 	}
 }
 
@@ -2572,26 +2497,6 @@ func TestAgent_splitIntoChunks(t *testing.T) {
 		chunks := splitIntoChunks(tt.text, tt.maxLen)
 		if len(chunks) != tt.expected {
 			t.Errorf("splitIntoChunks(%q, %d) returned %d chunks, want %d", tt.text, tt.maxLen, len(chunks), tt.expected)
-		}
-	}
-}
-
-func TestAgent_inferImportance(t *testing.T) {
-	// Test that inferImportance returns a value in valid range
-	tests := []struct {
-		content string
-	}{
-		{""},
-		{"hello"},
-		{"IMPORTANT: critical information"},
-		{"TODO: remember this"},
-	}
-
-	for _, tt := range tests {
-		got := inferImportance(tt.content)
-		// Should return value between 0 and 1
-		if got < 0 || got > 1 {
-			t.Errorf("inferImportance(%q) = %f, should be between 0 and 1", tt.content, got)
 		}
 	}
 }
