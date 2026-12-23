@@ -84,6 +84,9 @@ memory store not initialized
 | `duplicate` | `medium` | `delete` | 同一 category 下，规范化后的 content 重复；工具会选择权重较低的一条作为 loser。 |
 | `state_conflict` | `high` | `quarantine` | 多条 active 记忆有相同 `StateKey`，但 `StateValue` 不同；工具会选择置信度较低的一条作为 loser。 |
 | `oversized` | `low` | `quarantine` | content 超过 4000 个 rune，且不是长期记忆。 |
+| `invalid_status` | `high` | `quarantine` | `status` 非空且不在 `active / archived / superseded / expired` 内；即使其它规则视其为不可见也会进入扫描。 |
+| `stale_snapshot` | `medium` | `quarantine` | `long` tier、无 `state_key`、无 `valid_until`，正文是「最新正式版 / 最新 tag / latest version …」+ 版本号的时点快照。 |
+| `orphan_concept_stub` | `medium` | `delete` | `concept` 条目正文只有短标题、没有出链且无任何反链，属于图上也到不了的占位空壳。 |
 
 重复判断会先对 content 做规范化：
 
@@ -139,8 +142,11 @@ findings 会按 `Score` 从高到低排序。分数相同时，再按 entry ID �
 | `raw_conversation` | `0.82` |
 | `duplicate` | `0.70` |
 | `expired` | `0.65` |
+| `invalid_status` | `0.84` |
 | `low_confidence_long_term` | `0.62` |
+| `stale_snapshot` | `0.60` |
 | `oversized` | `0.40` |
+| `orphan_concept_stub` | `0.66` |
 
 ## quarantine 和 delete 的具体效果
 
