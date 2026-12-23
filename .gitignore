@@ -54,3 +54,6 @@ pocketbase.pid
 go.local.work
 go.local.work.sum
 go.work.sum
+
+# Local test runtime artifacts
+agent/test-agent/
