@@ -285,11 +285,6 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 		input.Message = stripContentParts(input.Message)
 	}
 	allowCache := !hasStructuredParts && !p.options.ReadOnly && !p.options.OmitUserMessage
-	if _, goalActive := goalSnapshotFromContext(ctx); goalActive {
-		// Goal files are re-read every turn; a cached message list would serve
-		// the previous snapshot and hide updates.
-		allowCache = false
-	}
 
 	if allowCache {
 		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent != nil && p.agent.ContextCache() != nil {
@@ -318,7 +313,7 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 		if !p.options.OmitUserMessage {
 			messages = append(messages, input.Message)
 		}
-		return injectProtectedGoalContext(ctx, messages)
+		return messages
 	}
 
 	// 拼接附件解析完成后的内容
@@ -343,7 +338,6 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 		messages = provisional
 	}
 
-	messages = injectProtectedGoalContext(ctx, messages)
 	report := p.buildContextReport(messages)
 	if allowCache {
 		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent.ContextCache() != nil {

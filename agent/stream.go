@@ -165,9 +165,6 @@ type streamConvergenceState struct {
 	roundFrozen      bool
 	frozenDurationMS int64
 	frozenTTFTMS     int64
-	// goalHeader is the runtime-rendered header for this turn, attached from
-	// the turn context so every stream finalizer shows it exactly once.
-	goalHeader string
 }
 
 func (s *streamConvergenceState) noteRoundStart() {
@@ -631,35 +628,10 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 
 	events := make(chan ChatEvent, 64)
 
-	// 内置目标协议：流式同样在进入模型前读取磁盘快照。
-	goalSnap, goalActive := a.ResolveGoalSnapshot(sess)
-	if goalActive && goalSnap.Status != GoalStatusReady {
-		response, blockErr := a.blockGoalTurn(sess, input, goalSnap)
-		finish()
-		snapshot.Close()
-		if blockErr != nil {
-			events <- ChatEvent{Type: ChatEventError, Err: blockErr}
-		} else {
-			events <- ChatEvent{Type: ChatEventContent, Content: response}
-			events <- ChatEvent{Type: ChatEventDone, Content: response}
-		}
-		close(events)
-		return events, nil
-	}
-	goalHeader := ""
-	if goalActive {
-		ctx = withGoalSnapshot(ctx, goalSnap)
-		goalHeader = RenderGoalHeader(goalSnap)
-	}
-
 	go func() {
 		defer close(events)
 		defer finish()
 		defer snapshot.Close()
-		if goalHeader != "" {
-			// 结构化抬头先于模型 token 发出，模型只负责正文。
-			sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventContent, Content: goalHeader + "\n\n"})
-		}
 		ctx, span := telemetry.StartSpan(ctx, "agent.loop",
 			trace.WithAttributes(
 				attribute.String("agent.session_id", sessionID),
@@ -712,9 +684,6 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventError, Err: err})
 			} else {
 				a.finishForegroundMemory(sess, input, result)
-				if goalActive {
-					result.Response = ApplyGoalHeader(result.Response, goalSnap)
-				}
 				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventDone, Content: result.Response, Usage: result.Usage, CreatedAt: result.CreatedAt})
 			}
 			return
@@ -777,7 +746,6 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			artifactGuard:          artifact.NewGuard(routingText),
 			runID:                  loopCfg.turn.RunID,
 			stopErr:                &streamStop,
-			goalHeader:             goalHeader,
 		}
 		logger.Debug("agent stream context prepared",
 			"session_id", sessionID,
@@ -1507,9 +1475,6 @@ func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *sess
 		response = emptyFinalResponseMessage
 	}
 	response = utils.SanitizeToolProtocolOutput(response)
-	if state != nil && state.goalHeader != "" {
-		response = ApplyGoalHeaderText(response, state.goalHeader)
-	}
 	var logs []toolCallLog
 	if len(citationLogs) > 0 {
 		logs = citationLogs[0]
