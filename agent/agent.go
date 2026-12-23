@@ -958,33 +958,11 @@ func (a *Agent) saveConversationMemoryFromSession(sess *session.Session, turnInp
 	turnInput = turnInput.Normalize()
 	userInput := turnInput.RoutingText
 	assistantResponse = utils.SanitizeToolProtocolOutput(assistantResponse)
-	// Volatile buffers require an explicit session; durable capture below uses
-	// the trusted turn scope independently of conversation buffering.
+	// Volatile buffers require an explicit session. Durable memory is written
+	// only when the model calls remember, never as a side effect of a turn.
 	if short := a.shortTermBufferForSession(sess, true); short != nil {
 		short.Add("user", userInput)
 		short.Add("assistant", utils.TrimToRunes(assistantResponse, 300))
-	}
-
-	userCategory := inferCategory(userInput)
-	sessionID := ""
-	if sess != nil {
-		sessionID = sess.ID
-	}
-	if _, story := a.storyActive(sessionID); story && !explicitMemorySaveRequest(userInput) {
-		userCategory = ""
-	}
-	if a.memory != nil && shouldPersistUserTurnMemory(userCategory, userInput) {
-		userImportance := inferImportance(userInput)
-		content := utils.TrimToRunes(userInput, 180)
-		tags := turnInput.Scope.MemoryTags()
-		if _, err := memory.Write(context.Background(), a.memory, memory.RememberRequest{
-			Content: content, Category: userCategory, Tier: memory.TierShort, Importance: userImportance,
-			Options: memory.SaveOptions{Tags: tags}, EntryFilter: memory.ExactScope(tags),
-		}); err != nil {
-			logger.Warn("automatic memory capture failed", "category", userCategory, "error", err)
-		} else {
-			a.recordMemoryStore()
-		}
 	}
 }
 
@@ -1014,84 +992,6 @@ func (a *Agent) recordRAGIndex() {
 		return
 	}
 	a.metrics.RecordRAGIndex()
-}
-
-func shouldPersistUserTurnMemory(category string, input string) bool {
-	if strings.TrimSpace(input) == "" {
-		return false
-	}
-	switch category {
-	case "preference", "project", "identity":
-		return true
-	default:
-		return false
-	}
-}
-
-// inferCategory 从用户输入推断记忆分类
-/*
-inferCategory 根据用户输入粗略推断记忆分类。
-*/
-func inferCategory(input string) string {
-	lower := strings.ToLower(input)
-
-	// 偏好类
-	preferenceKeywords := []string{"喜欢", "偏好", "prefer", "like", "想要", "习惯", "讨厌", "hate", "dislike"}
-	for _, kw := range preferenceKeywords {
-		if strings.Contains(lower, kw) {
-			return "preference"
-		}
-	}
-
-	// 项目类
-	projectKeywords := []string{"项目", "project", "代码", "code", "bug", "部署", "deploy", "仓库", "repo", "pr", "merge"}
-	for _, kw := range projectKeywords {
-		if strings.Contains(lower, kw) {
-			return "project"
-		}
-	}
-
-	// 知识类
-	knowledgeKeywords := []string{"什么是", "怎么", "如何", "为什么", "what is", "how to", "why", "解释", "explain", "调研", "研究"}
-	for _, kw := range knowledgeKeywords {
-		if strings.Contains(lower, kw) {
-			return "knowledge"
-		}
-	}
-
-	// 身份类
-	identityKeywords := []string{"我叫", "我是", "我的名字", "my name", "i am", "住", "学校", "公司"}
-	for _, kw := range identityKeywords {
-		if strings.Contains(lower, kw) {
-			return "identity"
-		}
-	}
-
-	return "conversation"
-}
-
-// inferImportance 根据内容推断重要性
-/*
-inferImportance 根据输入内容估算记忆的重要性权重。
-*/
-func inferImportance(input string) float64 {
-	lower := strings.ToLower(input)
-
-	// 高重要性关键词
-	highKeywords := []string{"重要", "记住", "别忘", "important", "remember", "必须", "密码", "password", "key", "token"}
-	for _, kw := range highKeywords {
-		if strings.Contains(lower, kw) {
-			return 0.7
-		}
-	}
-
-	// 中等重要性：包含具体信息
-	if len(input) > 50 {
-		return 0.4
-	}
-
-	// 短消息（如"你好"）低重要性
-	return 0.2
 }
 
 // autoSummarize requests scoped durable-note maintenance. It must not copy

@@ -20,7 +20,7 @@ RAG 与 memory 是两套系统。RAG 保存和检索 indexed documents；durable
 ## 主要代码入口
 
 - `internal/memory/ports.go`、`types.go`：宿主端口与中立证据结构。
-- `internal/memory/write.go`：工具、HTTP/gRPC、显式 Remember、自动捕获共享的写入准入。
+- `internal/memory/write.go`：工具、HTTP/gRPC、显式 Remember 共享的写入准入。
 - `internal/memoryaestus/store.go`：持久化、召回、维护及会话组件的 SDK adapter。
 - `internal/memoryaestus/convert.go`：证据、时态、策略及定位信息的类型转换。
 - `internal/memoryaestus/tidal.go`：可选 Tidal 资源和反馈 hooks。
@@ -118,15 +118,11 @@ weight = importance * recency_factor * access_boost
 
 ## 写入路径
 
-### 自动保存
+### 轮次结束后的缓冲
 
-`Agent.saveConversationMemoryFromTurn` 每轮结束后会：
+`Agent.saveConversationMemoryFromSession` 每轮结束后只把 user/assistant 加入 `ShortTermBuffer`，不再自动写 durable vault。输入分类、重要性推断和关键词白名单已移除：**durable memory 只由模型显式调用 `remember` 写入**，`category` / `tier` / `importance` 由调用方给出或由工具默认。
 
-- 把 user/assistant 加入 `ShortTermBuffer`。
-- 只在输入被推断为 `preference`、`project` 或 `identity` 时，把用户输入作为 short-tier durable memory 写入 `memory.Store`。
-- 不把普通原始对话写入 `memory.Store`。
-
-这是当前设计的关键边界：原始对话属于 session history；durable memory 只应保存可复用事实、偏好、项目规则和约束。
+这是当前设计的关键边界：原始对话属于 session history；durable memory 只应保存可复用事实、偏好、项目规则和约束，是否值得记由模型判断，而不是由子串或字数规则决定。
 
 ### 显式工具保存
 
@@ -297,7 +293,7 @@ route 会输出 `ToolRequirements`、`Risks` 和 `AppliedPolicies`，同时派�
 - 摘要字段包括 user said、assistant responded、key entities、decisions
 - `GetContext` 返回摘要 system message 和最近消息
 
-注意：它不直接等同于 durable short-tier memory。自动保存 durable memory 有额外的类别过滤。
+注意：它不直接等同于 durable short-tier memory；durable vault 的写入只来自显式 `remember`。
 
 ## Mid-term Session Summary
 
@@ -414,7 +410,7 @@ HTTP API：
 Gateway：
 
 - Telegram 暴露 `/remember`、`/remember_long`、`/recall`、memory stats、decay、promote 等命令。
-- gateway scope 会给自动保存的用户偏好/项目/身份记忆打标签，context planner 按当前 sender/group 过滤 scoped memory。
+- gateway scope 会给显式写入的记忆打作用域标签，context planner 按当前 sender/group 过滤 scoped memory。
 
 ## 配置
 
@@ -461,8 +457,8 @@ Gateway：
 
 ## 当前可改进点
 
-- HTTP、gRPC、工具和自动捕获已共享 memory.Write 的内容准入；HTTP 仍使用精简请求结构，没有工具的完整 metadata 字段。
-- durable memory 的自动保存类别依赖关键词推断，精度有限；重要事实最好通过显式 `remember` 写入。
+- HTTP、gRPC、工具和显式 Remember 共享 memory.Write 的内容准入；HTTP 仍使用精简请求结构，没有工具的完整 metadata 字段。
+- durable memory 不再有隐式自动保存；模型需要在合适时机主动调用 `remember`，提示词负责说明何时该记。
 - `route_policies` 目前通过 Markdown frontmatter 或 `remember.route_policies` JSON 写入；HTTP memory API 尚未暴露完整策略字段。
 - context hygiene 默认关闭，历史脏数据需要手动 `memory_hygiene` 或开启 `context.memory_hygiene_before_context`。
 - 源码中部分中文注释显示为乱码，应以英文标识、测试和实际逻辑为准，后续可单独修复注释编码。
