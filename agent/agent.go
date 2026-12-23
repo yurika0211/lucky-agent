@@ -78,6 +78,8 @@ type Agent struct {
 	delegatePaused     sync.Map // task id -> paused after a no-progress review
 	delegateCleanupErr error
 	hooks              *hook.Runner            // 工具执行前后的 hook 运行器
+	goalMu             sync.RWMutex            // 保护 goalCfg
+	goalCfg            GoalProtocolConfig      // 内置目标协议配置（默认关闭）
 	msgGateway         *gateway.GatewayManager // 消息平台网关
 	sessionEvents      func(sessionID, content string)
 	mcpClient          *mcpclient.Manager      // Runtime-owned MCP connections
@@ -604,6 +606,15 @@ func (a *Agent) chatWithSessionInput(ctx context.Context, sess *session.Session,
 	routingText := input.RoutingText
 	turnProvider := a.providerSnapshotForTurn(routingText)
 
+	// 内置目标协议：每轮先读磁盘快照。缺失/损坏时不进入普通回答。
+	goalSnap, goalActive := a.ResolveGoalSnapshot(sess)
+	if goalActive && goalSnap.Status != GoalStatusReady {
+		return a.blockGoalTurn(sess, input, goalSnap)
+	}
+	if goalActive {
+		ctx = withGoalSnapshot(ctx, goalSnap)
+	}
+
 	// 优先使用 RunLoop（支持 function calling / 工具调用）
 	loopCfg := DefaultLoopConfig()
 	agentLoopCfg := config.AgentLoopConfig{}
@@ -634,10 +645,16 @@ func (a *Agent) chatWithSessionInput(ctx context.Context, sess *session.Session,
 		if !streamRecordsChatAtEntry(input.Scope.Platform) && a.metrics != nil {
 			a.metrics.RecordChatRequest()
 		}
+		if goalActive {
+			response = ApplyGoalHeader(response, goalSnap)
+		}
 		a.recordProactiveChatEvent(sess, input, response, 0, err)
 		return response, nil
 	}
 
+	if goalActive && result != nil {
+		result.Response = ApplyGoalHeader(result.Response, goalSnap)
+	}
 	response := result.Response
 	if result.foregroundControl {
 		return response, nil
