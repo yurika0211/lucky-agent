@@ -1,0 +1,118 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/session"
+)
+
+func newReminderTestSession(t *testing.T, cwd string) *session.Session {
+	t.Helper()
+	mgr, err := session.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := mgr.New()
+	sess.SetCwd(cwd)
+	return sess
+}
+
+func TestProjectRulesReminderFromNestedWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	rule := "先阅读现有实现再修改，禁止凭空猜测接口。"
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte(rule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(ws, "pkg", "sub")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sess := newReminderTestSession(t, nested)
+	a := &Agent{}
+	reminder := a.projectRulesReminderForSession(sess)
+	if reminder == "" {
+		t.Fatal("expected reminder from workspace AGENTS.md")
+	}
+	for _, want := range []string{projectRulesReminderMarker, filepath.Join(ws, "AGENTS.md"), rule, "same authority"} {
+		if !strings.Contains(reminder, want) {
+			t.Fatalf("reminder missing %q:\n%s", want, reminder)
+		}
+	}
+}
+
+func TestProjectRulesReminderMissingWorkspaceFile(t *testing.T) {
+	sess := newReminderTestSession(t, t.TempDir())
+	a := &Agent{}
+	if got := a.projectRulesReminderForSession(sess); got != "" {
+		t.Fatalf("expected no reminder without AGENTS.md, got:\n%s", got)
+	}
+}
+
+func TestProjectRulesReminderTruncatesLongRules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "AGENTS.md")
+	long := strings.Repeat("规", projectRulesReminderMaxRunes+300)
+	got := renderProjectRulesReminder(path, long)
+	if !strings.Contains(got, "reminder truncated; read Source for full rules") {
+		t.Fatalf("long rules should mark truncation")
+	}
+	if strings.Contains(got, strings.Repeat("规", projectRulesReminderMaxRunes+1)) {
+		t.Fatalf("reminder kept more than %d runes", projectRulesReminderMaxRunes)
+	}
+	if !strings.Contains(got, path) {
+		t.Fatalf("truncated reminder lost source path")
+	}
+}
+
+func TestProjectRulesReminderInjectedBeforeCurrentUser(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("规则A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess := newReminderTestSession(t, ws)
+	a := &Agent{}
+	p := &contextPlanner{agent: a}
+	messages := []provider.Message{
+		{Role: "system", Content: "stable system"},
+		{Role: "system", Content: "[Project Context]\n规则A"},
+		{Role: "user", Content: "old question"},
+		{Role: "assistant", Content: "old answer"},
+		{Role: "user", Content: "new question"},
+	}
+	got := p.withProjectRulesReminder(sess, messages)
+	if len(got) != len(messages)+1 {
+		t.Fatalf("messages = %d, want %d", len(got), len(messages)+1)
+	}
+	if got[0].Content != "stable system" || got[1].Content != "[Project Context]\n规则A" || got[2].Content != "old question" || got[3].Content != "old answer" {
+		t.Fatalf("stable prefix/history reordered: %+v", got)
+	}
+	if got[4].Role != "system" || !strings.Contains(got[4].Content, projectRulesReminderMarker) || !strings.Contains(got[4].Content, "规则A") {
+		t.Fatalf("reminder not inserted before current user: %+v", got[4])
+	}
+	if got[5].Content != "new question" {
+		t.Fatalf("current user message moved: %+v", got[5])
+	}
+	if again := injectProjectRulesReminder(got, RenderForTestReminder()); len(again) != len(got) {
+		t.Fatalf("reminder duplicated")
+	}
+}
+
+func TestProjectRulesReminderSkippedInReadOnlyBuilds(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("规则A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess := newReminderTestSession(t, ws)
+	p := &contextPlanner{agent: &Agent{}, options: contextBuildOptions{ReadOnly: true}}
+	messages := []provider.Message{{Role: "user", Content: "inspect"}}
+	if got := p.withProjectRulesReminder(sess, messages); len(got) != len(messages) {
+		t.Fatalf("read-only build should not receive reminder: %+v", got)
+	}
+}
+
+func RenderForTestReminder() string {
+	return projectRulesReminderMarker + "\nSource: /tmp/AGENTS.md\n规则A"
+}
