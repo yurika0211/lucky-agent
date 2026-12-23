@@ -53,11 +53,9 @@ type GoalSnapshot struct {
 }
 
 const (
-	goalHeaderMarker   = "【目标｜系统生成】"
-	goalContextMarker  = "[runtime:goal-snapshot]"
-	goalSetupMarker    = "【目标初始化】"
-	goalSetupCtxMarker = "[runtime:goal-setup-turn]"
-	goalProtocolGuide  = "以下目标由 runtime 在本轮从磁盘读取并注入，直接依据它们作答；" +
+	goalHeaderMarker  = "【目标｜系统生成】"
+	goalContextMarker = "[runtime:goal-snapshot]"
+	goalProtocolGuide = "以下目标由 runtime 在本轮从磁盘读取并注入，直接依据它们作答；" +
 		"目标抬头由系统负责展示，不要在回复中重复抄写。"
 )
 
@@ -328,7 +326,7 @@ func RenderGoalContext(snap GoalSnapshot) string {
 // GoalSetupPrompt forces a first-run setup turn when no goal exists yet.
 func GoalSetupPrompt(snap GoalSnapshot) string {
 	var b strings.Builder
-	b.WriteString(goalSetupMarker + "\n")
+	b.WriteString("【目标初始化】\n")
 	b.WriteString("当前任务会话还没有可用的目标文件，这一轮先不处理具体任务。请确认：\n")
 	b.WriteString("1. 整体目标是什么（写入 goal.md，确认后不会再擅自改动）\n")
 	if snap.Target == "" {
@@ -360,38 +358,6 @@ func GoalInvalidPrompt(snap GoalSnapshot) string {
 }
 
 type goalSnapshotCtxKey struct{}
-type goalSetupTurnCtxKey struct{}
-
-func withGoalSetupTurn(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, goalSetupTurnCtxKey{}, true)
-}
-
-func isGoalSetupTurn(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, _ := ctx.Value(goalSetupTurnCtxKey{}).(bool)
-	return v
-}
-
-// isGoalSetupConfirmationTurn reports whether the previous assistant message
-// was the runtime setup prompt, so the next user reply may drive goal_setup.
-func isGoalSetupConfirmationTurn(sess *session.Session) bool {
-	if sess == nil {
-		return false
-	}
-	last := sess.LastMessage()
-	return last != nil && last.Role == "assistant" && strings.Contains(last.Content, goalSetupMarker)
-}
-
-func goalSetupToolInstruction() string {
-	return goalSetupCtxMarker + "\n目标尚未初始化：这是用户对目标初始化提示的确认回合。\n" +
-		"请从用户最新消息中确认整体目标与目标简称，然后调用 `goal_setup` 工具创建 goal.md 与 current.md；" +
-		"创建成功前不要开始处理具体任务。若用户信息不足，只追问缺失项，不要猜测或虚构目标。"
-}
 
 func withGoalSnapshot(ctx context.Context, snap GoalSnapshot) context.Context {
 	if ctx == nil {
@@ -413,25 +379,15 @@ func goalSnapshotFromContext(ctx context.Context) (GoalSnapshot, bool) {
 // system prompt budget cannot truncate it and the stable prefix stays intact.
 func injectProtectedGoalContext(ctx context.Context, messages []provider.Message) []provider.Message {
 	snap, ok := goalSnapshotFromContext(ctx)
-	if !ok {
+	if !ok || snap.Status != GoalStatusReady {
 		return messages
 	}
-	marker := goalContextMarker
-	block := ""
-	switch {
-	case snap.Status == GoalStatusReady:
-		block = RenderGoalContext(snap)
-	case snap.Status == GoalStatusMissing && isGoalSetupTurn(ctx):
-		marker = goalSetupCtxMarker
-		block = goalSetupToolInstruction()
-	default:
-		return messages
-	}
+	block := RenderGoalContext(snap)
 	if block == "" {
 		return messages
 	}
 	for _, msg := range messages {
-		if msg.Role == "system" && strings.Contains(msg.Content, marker) {
+		if msg.Role == "system" && strings.Contains(msg.Content, goalContextMarker) {
 			return messages
 		}
 	}
@@ -468,51 +424,6 @@ func (a *Agent) blockGoalTurn(sess *session.Session, input UserTurnInput, snap G
 		}
 	}
 	return response, nil
-}
-
-// InitializeGoal creates goal.md and current.md for a session that has no
-// usable goal files yet. Existing or damaged files are never overwritten.
-func InitializeGoal(workspaceDir, target, goal, current string) error {
-	ws := strings.TrimSpace(workspaceDir)
-	target = strings.TrimSpace(target)
-	if ws == "" {
-		return errors.New("goal: 工作目录为空")
-	}
-	if !validGoalTarget(target) {
-		return ErrGoalInvalidTarget
-	}
-	if strings.TrimSpace(goal) == "" || strings.TrimSpace(current) == "" ||
-		!utf8.ValidString(goal) || !utf8.ValidString(current) {
-		return ErrGoalEmptyContent
-	}
-	dir := filepath.Join(ws, ".note", "goal-"+target)
-	lock := goalDirLock(dir)
-	lock.Lock()
-	defer lock.Unlock()
-	goalPath := filepath.Join(dir, "goal.md")
-	currentPath := filepath.Join(dir, "current.md")
-	for _, path := range []string{goalPath, currentPath} {
-		if _, err := os.Stat(path); err == nil {
-			return fmt.Errorf("goal: %s 已存在，拒绝覆盖", filepath.Base(path))
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	createdGoal := false
-	if err := atomicWriteFile(goalPath, []byte(goal), 0o644); err != nil {
-		return err
-	}
-	createdGoal = true
-	if err := atomicWriteFile(currentPath, []byte(current), 0o644); err != nil {
-		if createdGoal {
-			_ = os.Remove(goalPath)
-		}
-		return err
-	}
-	return nil
 }
 
 var goalFileLocks sync.Map // absolute goal dir -> *sync.Mutex

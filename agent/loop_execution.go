@@ -223,7 +223,6 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	a.emitAgentLifecycle(ctx, "", "", LifecycleEventBeforeModel)
 	opts := prepareLoopCallOptions(messages, base, forceSearchSynthesis)
 	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
 	if err != nil {
@@ -306,7 +305,6 @@ func (a *Agent) streamLoopIteration(ctx context.Context, messages []provider.Mes
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	a.emitAgentLifecycle(ctx, "", "", LifecycleEventBeforeModel)
 	opts := prepareLoopCallOptions(messages, base, forceSearchSynthesis)
 	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
 	if err != nil {

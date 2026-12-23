@@ -185,9 +185,6 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 		cp.Candidate, cp.Reasoning = detachInlineThinking(cp.Candidate, cp.Reasoning)
 		result.Response = a.appendNaturalCitationsIfEnabled(cp.Candidate, result.ToolCalls)
-		if snap, ok := goalSnapshotFromContext(ctx); ok && snap.Status == GoalStatusReady {
-			result.Response = ApplyGoalHeader(result.Response, snap)
-		}
 		result.State = StateDone
 		createdAt := time.Now().UTC()
 		result.CreatedAt = &createdAt

@@ -77,12 +77,9 @@ type Agent struct {
 	collaborationModel func(context.Context, string, string, providerSnapshot) (string, error)
 	delegatePaused     sync.Map // task id -> paused after a no-progress review
 	delegateCleanupErr error
-	hooks              *hook.Runner       // 工具执行前后的 hook 运行器
-	goalMu             sync.RWMutex       // 保护 goalCfg
-	goalCfg            GoalProtocolConfig // 内置目标协议配置（默认关闭）
-	lifecycleMu        sync.RWMutex       // 保护 lifecycleObservers
-	lifecycleObservers []lifecycleObserverEntry
-	lifecycleNextID    uint64
+	hooks              *hook.Runner            // 工具执行前后的 hook 运行器
+	goalMu             sync.RWMutex            // 保护 goalCfg
+	goalCfg            GoalProtocolConfig      // 内置目标协议配置（默认关闭）
 	msgGateway         *gateway.GatewayManager // 消息平台网关
 	sessionEvents      func(sessionID, content string)
 	mcpClient          *mcpclient.Manager      // Runtime-owned MCP connections
@@ -611,24 +608,11 @@ func (a *Agent) chatWithSessionInput(ctx context.Context, sess *session.Session,
 
 	// 内置目标协议：每轮先读磁盘快照。缺失/损坏时不进入普通回答。
 	goalSnap, goalActive := a.ResolveGoalSnapshot(sess)
-	source := strings.TrimSpace(input.Scope.Platform)
-	if source == "" {
-		source = "cli"
+	if goalActive && goalSnap.Status != GoalStatusReady {
+		return a.blockGoalTurn(sess, input, goalSnap)
 	}
 	if goalActive {
 		ctx = withGoalSnapshot(ctx, goalSnap)
-	}
-	if sess != nil && sess.MessageCount() == 0 {
-		a.emitAgentLifecycle(ctx, sess.ID, source, LifecycleEventSessionStart)
-	}
-	a.emitAgentLifecycle(ctx, sessionIDOf(sess), source, LifecycleEventBeforeTurn)
-	defer a.emitAgentLifecycle(ctx, sessionIDOf(sess), source, LifecycleEventTurnEnd)
-	if goalActive && goalSnap.Status != GoalStatusReady {
-		if goalSnap.Status == GoalStatusMissing && isGoalSetupConfirmationTurn(sess) {
-			ctx = withGoalSetupTurn(ctx)
-		} else {
-			return a.blockGoalTurn(sess, input, goalSnap)
-		}
 	}
 
 	// 优先使用 RunLoop（支持 function calling / 工具调用）
