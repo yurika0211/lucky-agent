@@ -633,22 +633,37 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 
 	// 内置目标协议：流式同样在进入模型前读取磁盘快照。
 	goalSnap, goalActive := a.ResolveGoalSnapshot(sess)
+	lifecycleSource := strings.TrimSpace(input.Scope.Platform)
+	if lifecycleSource == "" {
+		lifecycleSource = "cli"
+	}
+	if goalActive {
+		ctx = withGoalSnapshot(ctx, goalSnap)
+	}
+	if sess.MessageCount() == 0 {
+		a.emitAgentLifecycle(ctx, sess.ID, lifecycleSource, LifecycleEventSessionStart)
+	}
+	a.emitAgentLifecycle(ctx, sessionID, lifecycleSource, LifecycleEventBeforeTurn)
 	if goalActive && goalSnap.Status != GoalStatusReady {
-		response, blockErr := a.blockGoalTurn(sess, input, goalSnap)
-		finish()
-		snapshot.Close()
-		if blockErr != nil {
-			events <- ChatEvent{Type: ChatEventError, Err: blockErr}
+		if goalSnap.Status == GoalStatusMissing && isGoalSetupConfirmationTurn(sess) {
+			ctx = withGoalSetupTurn(ctx)
 		} else {
-			events <- ChatEvent{Type: ChatEventContent, Content: response}
-			events <- ChatEvent{Type: ChatEventDone, Content: response}
+			response, blockErr := a.blockGoalTurn(sess, input, goalSnap)
+			a.emitAgentLifecycle(ctx, sessionID, lifecycleSource, LifecycleEventTurnEnd)
+			finish()
+			snapshot.Close()
+			if blockErr != nil {
+				events <- ChatEvent{Type: ChatEventError, Err: blockErr}
+			} else {
+				events <- ChatEvent{Type: ChatEventContent, Content: response}
+				events <- ChatEvent{Type: ChatEventDone, Content: response}
+			}
+			close(events)
+			return events, nil
 		}
-		close(events)
-		return events, nil
 	}
 	goalHeader := ""
 	if goalActive {
-		ctx = withGoalSnapshot(ctx, goalSnap)
 		goalHeader = RenderGoalHeader(goalSnap)
 	}
 
@@ -656,6 +671,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		defer close(events)
 		defer finish()
 		defer snapshot.Close()
+		defer a.emitAgentLifecycle(ctx, sessionID, lifecycleSource, LifecycleEventTurnEnd)
 		if goalHeader != "" {
 			// 结构化抬头先于模型 token 发出，模型只负责正文。
 			sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventContent, Content: goalHeader + "\n\n"})
