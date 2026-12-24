@@ -11,6 +11,16 @@ import (
 // It is carried on ChatEventCompact and mapped to SSE/WebSocket "compact" events.
 type CompactProgress = compactlib.Progress
 
+// isLocalCompactSource reports how the summary was made, regardless of when it was prepared.
+func isLocalCompactSource(source string) bool {
+	switch strings.TrimPrefix(source, "precomputed:") {
+	case "local", "local-mapreduce":
+		return true
+	default:
+		return false
+	}
+}
+
 // CompactDisplay builds a short UI-facing title/subtitle for compact results.
 func CompactDisplay(result *CompactSessionResult) map[string]string {
 	if result == nil {
@@ -20,7 +30,7 @@ func CompactDisplay(result *CompactSessionResult) map[string]string {
 	switch {
 	case result.DryRun:
 		title = "Compact dry-run"
-	case strings.HasPrefix(result.Trigger, "auto-degraded"), result.SummarySource == "local", result.SummarySource == "local-mapreduce":
+	case strings.HasPrefix(result.Trigger, "auto-degraded"), isLocalCompactSource(result.SummarySource):
 		title = "Context compressed (local)"
 	case strings.Contains(result.SummarySource, "mapreduce"):
 		title = "Context compressed (map-reduce)"
