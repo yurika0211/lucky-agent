@@ -117,6 +117,8 @@ github.com/yurika0211/luckyagent-runtime v0.3.16 h1:lpFA72BL3GMmLx+B78txWLUC8kZ+
 github.com/yurika0211/luckyagent-runtime v0.3.16/go.mod h1:sVFilanh5DagfwbP6YCzxWgS0ew3mmhXTQ6rueHEz0Y=
 github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261223162409-a7bf6c1910ca h1:8GigKlpNO0iuUwu4hOconOM4qls/a7AuyQigvURGLYk=
 github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261223162409-a7bf6c1910ca/go.mod h1:FR0UHzKSQILFpZe4w+kxbngxav/U8pny3i0Xe2JY0G0=
+github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261224120150-0334c47cbc26 h1:Cj8Ek/fFghBktPVSzABOFYT/MS80sGTZKsUERA6OxyM=
+github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261224120150-0334c47cbc26/go.mod h1:FR0UHzKSQILFpZe4w+kxbngxav/U8pny3i0Xe2JY0G0=
 github.com/yurika0211/luckyagent-tools v0.2.12 h1:ypD0T6/8V0rqXG0ZYmw0n6fpmC7ukU9VNDVVDU33w78=
 github.com/yurika0211/luckyagent-tools v0.2.12/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
 go.mongodb.org/mongo-driver/v2 v2.5.0 h1:yXUhImUjjAInNcpTcAlPHiT7bIXhshCTL3jVBkF3xaE=
