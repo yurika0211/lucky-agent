@@ -149,11 +149,18 @@ func injectProjectRulesReminder(messages []provider.Message, reminder string) []
 	if reminder == "" {
 		return messages
 	}
+	// Drop only a previously injected reminder system message so each turn gets
+	// a fresh copy. Marker text quoted in assistant/tool history (or summaries)
+	// must not suppress injection, otherwise the reminder is lost for good once
+	// it appears once in any reply.
+	filtered := make([]provider.Message, 0, len(messages)+1)
 	for _, msg := range messages {
-		if strings.Contains(msg.Content, projectRulesReminderMarker) {
-			return messages
+		if msg.Role == "system" && strings.Contains(msg.Content, projectRulesReminderMarker) {
+			continue
 		}
+		filtered = append(filtered, msg)
 	}
+	messages = filtered
 	idx := len(messages)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == "user" {

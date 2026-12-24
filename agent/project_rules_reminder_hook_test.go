@@ -101,6 +101,31 @@ func TestProjectRulesReminderInjectedBeforeCurrentUser(t *testing.T) {
 	}
 }
 
+func TestProjectRulesReminderNotSuppressedByQuotedMarkerInHistory(t *testing.T) {
+	messages := []provider.Message{
+		{Role: "system", Content: "stable system"},
+		{Role: "user", Content: "old question"},
+		{Role: "assistant", Content: "earlier reply quoted `" + projectRulesReminderMarker + "`"},
+		{Role: "user", Content: "new question"},
+	}
+	reminder := RenderForTestReminder()
+	got := injectProjectRulesReminder(messages, reminder)
+	if len(got) != len(messages)+1 {
+		t.Fatalf("messages = %d, want %d", len(got), len(messages)+1)
+	}
+	if got[len(got)-2].Role != "system" || !strings.Contains(got[len(got)-2].Content, projectRulesReminderMarker) || got[len(got)-1].Content != "new question" {
+		t.Fatalf("reminder not inserted before current user: %+v", got)
+	}
+	// A fresh reminder replaces the previous system reminder instead of duplicating it.
+	refreshed := injectProjectRulesReminder(got, "refreshed "+reminder)
+	if len(refreshed) != len(got) {
+		t.Fatalf("reminder duplicated on refresh: %d vs %d", len(refreshed), len(got))
+	}
+	if !strings.Contains(refreshed[len(refreshed)-2].Content, "refreshed ") {
+		t.Fatalf("previous reminder not refreshed: %+v", refreshed[len(refreshed)-2])
+	}
+}
+
 func TestProjectRulesReminderSkippedInReadOnlyBuilds(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("规则A"), 0o644); err != nil {
