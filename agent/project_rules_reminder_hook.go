@@ -162,17 +162,66 @@ func (a *Agent) activeGoalReminderForSession(sess *session.Session) string {
 			add(root)
 		}
 	}
+	sessionID := ""
+	if sess != nil {
+		sessionID = strings.TrimSpace(sess.ID)
+	}
 	for _, root := range roots {
-		if out := renderActiveGoalReminder(root); out != "" {
+		if out := renderActiveGoalReminder(root, sessionID); out != "" {
 			return out
 		}
 	}
 	return ""
 }
 
+// goalSessionBindingFile optionally binds a .note/goal-* directory to one or
+// more sessions. Each line may contain one session ID; blank lines and lines
+// starting with # are ignored. An absent or empty file keeps the legacy
+// workspace-wide behavior. A bound goal is only visible to listed sessions,
+// so unrelated concurrent sessions never receive another conversation's goal.
+const goalSessionBindingFile = "session_id"
+
+func goalBoundSessionIDs(dir string) []string {
+	data, err := os.ReadFile(filepath.Join(dir, goalSessionBindingFile))
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if idx := strings.Index(line, "#"); idx >= 0 {
+			line = line[:idx]
+		}
+		for _, id := range strings.FieldsFunc(line, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\r'
+		}) {
+			if id = strings.TrimSpace(id); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+func goalDirVisibleToSession(dir, sessionID string) bool {
+	bound := goalBoundSessionIDs(dir)
+	if len(bound) == 0 {
+		return true
+	}
+	if sessionID == "" {
+		return false
+	}
+	for _, id := range bound {
+		if id == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
 // findActiveGoalDir picks the most recently updated .note/goal-* directory
-// under root that contains goal.md or current.md. Returns "" when none exists.
-func findActiveGoalDir(root string) string {
+// under root that is visible to sessionID and contains goal.md or current.md.
+// Returns "" when none exists.
+func findActiveGoalDir(root, sessionID string) string {
 	noteDir := filepath.Join(root, ".note")
 	entries, err := os.ReadDir(noteDir)
 	if err != nil {
@@ -185,6 +234,9 @@ func findActiveGoalDir(root string) string {
 			continue
 		}
 		dir := filepath.Join(noteDir, entry.Name())
+		if !goalDirVisibleToSession(dir, sessionID) {
+			continue
+		}
 		newest := int64(-1)
 		for _, name := range []string{"goal.md", "current.md"} {
 			info, err := os.Stat(filepath.Join(dir, name))
@@ -207,9 +259,10 @@ func findActiveGoalDir(root string) string {
 }
 
 // renderActiveGoalReminder renders the concrete goal documents with paths
-// relative to root. Empty when the root has no active goal directory.
-func renderActiveGoalReminder(root string) string {
-	dir := findActiveGoalDir(root)
+// relative to root. Empty when the root has no active goal directory visible
+// to sessionID.
+func renderActiveGoalReminder(root, sessionID string) string {
+	dir := findActiveGoalDir(root, sessionID)
 	if dir == "" {
 		return ""
 	}
@@ -226,7 +279,11 @@ func renderActiveGoalReminder(root string) string {
 	}
 	relDir = filepath.ToSlash(relDir)
 	var b strings.Builder
-	b.WriteString("当前目标（必须在每次回复开头先展示整体目标和本轮目标，并保留以下相对路径与内容）：")
+	if len(goalBoundSessionIDs(dir)) > 0 {
+		b.WriteString("当前会话绑定的目标（必须在每次回复开头先展示整体目标和本轮目标，并保留以下相对路径与内容）：")
+	} else {
+		b.WriteString("当前目标（必须在每次回复开头先展示整体目标和本轮目标，并保留以下相对路径与内容）：")
+	}
 	if goal != "" {
 		b.WriteString("\n整体目标 （")
 		b.WriteString(relDir)
@@ -255,9 +312,19 @@ func (a *Agent) goalRulesReminderForSession(sess *session.Session) string {
 	if path == "" {
 		return ""
 	}
-	return cachedPromptBlock(path, "goal_rules_reminder", func(base, raw string) string {
+	reminder := cachedPromptBlock(path, "goal_rules_reminder", func(base, raw string) string {
 		return renderGoalRulesReminder(path, raw)
 	})
+	if reminder == "" {
+		return ""
+	}
+	if sess != nil {
+		if id := strings.TrimSpace(sess.ID); id != "" {
+			reminder += "\nCurrent session ID: " + id +
+				"\n目标绑定：把此 ID 写入 .note/goal-{target}/session_id 即可让该目标仅对本会话生效。"
+		}
+	}
+	return reminder
 }
 
 func renderGoalRulesReminder(path, raw string) string {

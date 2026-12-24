@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/provider"
@@ -351,4 +352,92 @@ func TestSoulReminderTruncatesLongPersona(t *testing.T) {
 func renderSoulReminderForTest(s *soul.Soul) string {
 	a := &Agent{soul: s}
 	return a.soulReminderForSession()
+}
+
+func TestActiveGoalReminderRespectsSessionBinding(t *testing.T) {
+	ws := t.TempDir()
+	goalDir := filepath.Join(ws, ".note", "goal-bound")
+	if err := os.MkdirAll(goalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "goal.md"), []byte("绑定会话的整体目标"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "current.md"), []byte("绑定会话的本轮目标"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// One ID per line, inline comments, and comma/space separated IDs are accepted.
+	if err := os.WriteFile(filepath.Join(goalDir, goalSessionBindingFile), []byte("sess-a # owner\nsess-b, sess-c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{}
+	sess := newReminderTestSession(t, ws)
+	if got := a.activeGoalReminderForSession(sess); got != "" {
+		t.Fatalf("unbound session must not receive another session's goal:\n%s", got)
+	}
+	sess.ID = "sess-b"
+	got := a.activeGoalReminderForSession(sess)
+	for _, want := range []string{"当前会话绑定的目标", ".note/goal-bound/goal.md", "绑定会话的整体目标", "绑定会话的本轮目标"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("bound session reminder missing %q:\n%s", want, got)
+		}
+	}
+	sess.ID = ""
+	if got := a.activeGoalReminderForSession(sess); got != "" {
+		t.Fatalf("empty session id must not match a bound goal:\n%s", got)
+	}
+}
+
+func TestActiveGoalReminderSkipsOtherSessionsNewerGoal(t *testing.T) {
+	ws := t.TempDir()
+	writeGoal := func(name, goal, binding string, mod time.Time) {
+		t.Helper()
+		dir := filepath.Join(ws, ".note", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for file, content := range map[string]string{"goal.md": goal, "current.md": "当前 " + goal} {
+			path := filepath.Join(dir, file)
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, mod, mod); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if binding != "" {
+			if err := os.WriteFile(filepath.Join(dir, goalSessionBindingFile), []byte(binding), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	old := time.Now().Add(-time.Hour)
+	writeGoal("goal-mine", "我的目标", "sess-a", old)
+	writeGoal("goal-other", "别人的新目标", "sess-x", time.Now())
+	a := &Agent{}
+	sess := newReminderTestSession(t, ws)
+	sess.ID = "sess-a"
+	got := a.activeGoalReminderForSession(sess)
+	if !strings.Contains(got, "我的目标") || strings.Contains(got, "别人的新目标") {
+		t.Fatalf("expected only this session's goal, got:\n%s", got)
+	}
+}
+
+func TestGoalRulesReminderExposesCurrentSessionID(t *testing.T) {
+	home := t.TempDir()
+	manualPath := filepath.Join(home, "memory", "prompts", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(manualPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manualPath, []byte("## 明确用户目标\n- 每轮展示目标。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LUCKYAGENT_MANUAL_FILE", manualPath)
+	sess := newReminderTestSession(t, t.TempDir())
+	sess.ID = "session-123"
+	a := &Agent{}
+	got := a.goalRulesReminderForSession(sess)
+	if !strings.Contains(got, "Current session ID: session-123") {
+		t.Fatalf("goal rules reminder missing current session id:\n%s", got)
+	}
 }
