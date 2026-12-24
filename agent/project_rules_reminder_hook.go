@@ -35,6 +35,15 @@ func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
 		} else {
 			goal = active
 		}
+	} else if directive := a.unboundGoalDirectiveForSession(sess); directive != "" {
+		// No goal is visible to this session: instead of leaving the display
+		// rule without data (which the model resolves by staying silent),
+		// ask it to create and bind one from the current context.
+		if goal != "" {
+			goal += "\n\n" + directive
+		} else {
+			goal = directive
+		}
 	}
 	soulReminder := a.soulReminderForSession()
 	parts := make([]string, 0, 3)
@@ -305,6 +314,29 @@ func truncateGoalText(text string, maxRunes int) string {
 		return text
 	}
 	return strings.TrimSpace(string(runes[:maxRunes])) + "\n...[truncated]"
+}
+
+// unboundGoalDirectiveForSession is emitted when the session has a workspace
+// but no goal directory visible to it (none exists yet, or every one is bound
+// to other sessions). The display rule alone leaves the model with nothing to
+// show, and it silently drops the rule; the directive asks it to create and
+// bind a goal from the current conversation context instead.
+func (a *Agent) unboundGoalDirectiveForSession(sess *session.Session) string {
+	if sess == nil || strings.TrimSpace(sess.ID) == "" {
+		return ""
+	}
+	agents := a.findAgentsFileForSession(sess)
+	if agents == "" {
+		return ""
+	}
+	// No session-specific text here: the reminder block must stay identical
+	// across sessions so prefetched and serial context builds compare equal.
+	// The session ID is already attached by goalRulesReminderForSession.
+	root := filepath.ToSlash(filepath.Dir(agents))
+	return "Goal binding: 本会话尚未绑定目标，且工作区没有对本会话可见的目标文档。\n" +
+		"请根据本会话的上下文，在 " + root + "/.note/goal-<target>/ 下新建 goal.md（整体目标）与 current.md（本轮目标），" +
+		"把上方 Current session ID 写入该目录的 session_id 完成绑定，然后在每轮回复开头展示整体目标与本轮目标（含相对路径）。\n" +
+		"已绑定到其他会话的 goal-* 目录不要复用或改写。"
 }
 
 func (a *Agent) goalRulesReminderForSession(sess *session.Session) string {

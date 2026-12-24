@@ -441,3 +441,67 @@ func TestGoalRulesReminderExposesCurrentSessionID(t *testing.T) {
 		t.Fatalf("goal rules reminder missing current session id:\n%s", got)
 	}
 }
+
+func TestUnboundSessionIsToldToCreateGoalFromContext(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("工作区规则"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goalDir := filepath.Join(ws, ".note", "goal-other")
+	if err := os.MkdirAll(goalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "goal.md"), []byte("别人的整体目标"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "current.md"), []byte("别人的本轮目标"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, goalSessionBindingFile), []byte("sess-other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{}
+	sess := newReminderTestSession(t, ws)
+	sess.ID = "sess-new"
+	got := a.projectRulesReminderForSession(sess)
+	for _, want := range []string{
+		"尚未绑定目标",
+		"Current session ID",
+		filepath.ToSlash(ws) + "/.note/goal-<target>/",
+		"goal.md",
+		"current.md",
+		"session_id",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("unbound directive missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "别人的整体目标") || strings.Contains(got, "别人的本轮目标") {
+		t.Fatalf("unbound session must not see another session's goal:\n%s", got)
+	}
+
+	sess.ID = "sess-other"
+	bound := a.projectRulesReminderForSession(sess)
+	if strings.Contains(bound, "尚未绑定目标") {
+		t.Fatalf("bound session must not receive the create-goal directive:\n%s", bound)
+	}
+	if !strings.Contains(bound, "别人的整体目标") {
+		t.Fatalf("bound session should still receive its own goal:\n%s", bound)
+	}
+}
+
+func TestUnboundDirectiveRequiresSessionAndWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("工作区规则"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{}
+	noID := newReminderTestSession(t, ws)
+	noID.ID = ""
+	if got := a.unboundGoalDirectiveForSession(noID); got != "" {
+		t.Fatalf("session without id cannot bind a goal, got:\n%s", got)
+	}
+	if got := a.unboundGoalDirectiveForSession(newReminderTestSession(t, t.TempDir())); got != "" {
+		t.Fatalf("cwd without workspace rules must not get a goal directive, got:\n%s", got)
+	}
+}
