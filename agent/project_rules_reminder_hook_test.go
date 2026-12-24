@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 )
@@ -115,4 +116,90 @@ func TestProjectRulesReminderSkippedInReadOnlyBuilds(t *testing.T) {
 
 func RenderForTestReminder() string {
 	return projectRulesReminderMarker + "\nSource: /tmp/AGENTS.md\n规则A"
+}
+
+func TestProjectRulesReminderFallsBackToConfiguredWorkspaceRoot(t *testing.T) {
+	ws := t.TempDir()
+	rule := "工作区规则：先读代码再修改。"
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte(rule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.NewManagerWithDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Get()
+	c.Tools.Filesystem.AllowedReadRoots = []string{ws}
+	cfg.SetConfig(c)
+	sess := newReminderTestSession(t, "")
+	a := &Agent{cfg: cfg}
+	got := a.projectRulesReminderForSession(sess)
+	if !strings.Contains(got, filepath.Join(ws, "AGENTS.md")) || !strings.Contains(got, rule) {
+		t.Fatalf("expected configured workspace fallback, got:\n%s", got)
+	}
+	if pinned := a.buildPinnedProjectPrompt(sess); !strings.Contains(pinned, rule) {
+		t.Fatalf("pinned project context missed configured workspace fallback: %q", pinned)
+	}
+}
+
+func TestProjectRulesReminderIncludesManualGoalRules(t *testing.T) {
+	home := t.TempDir()
+	manualPath := filepath.Join(home, "memory", "prompts", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(manualPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manual := "# Manual\n\n" + strings.Repeat("前", projectRulesReminderMaxRunes+200) + "\n\n## 明确用户目标\n- 每轮展示整体目标和本轮目标。\n- 不得擅自修改整体目标。\n\n## 项目文档维护\n- 不应进入目标提醒。\n"
+	if err := os.WriteFile(manualPath, []byte(manual), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.NewManagerWithDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := newReminderTestSession(t, t.TempDir())
+	a := &Agent{cfg: cfg}
+	got := a.projectRulesReminderForSession(sess)
+	for _, want := range []string{
+		projectRulesReminderMarker,
+		goalRulesReminderHeading,
+		"每轮展示整体目标和本轮目标",
+		"不得擅自修改整体目标",
+		manualPath,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("goal reminder missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "项目文档维护") || strings.Contains(got, "不应进入目标提醒") {
+		t.Fatalf("goal reminder leaked the next section:\n%s", got)
+	}
+}
+
+func TestProjectRulesReminderCombinesProjectAndGoalRules(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("项目规则A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	manualPath := filepath.Join(home, "memory", "prompts", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(manualPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manualPath, []byte("## 明确用户目标\n- 目标规则B\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.NewManagerWithDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Get()
+	c.Tools.Filesystem.AllowedReadRoots = []string{ws}
+	cfg.SetConfig(c)
+	a := &Agent{cfg: cfg}
+	got := a.projectRulesReminderForSession(newReminderTestSession(t, ""))
+	for _, want := range []string{"项目规则A", "目标规则B", "Goal rules reminder:"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("combined reminder missing %q:\n%s", want, got)
+		}
+	}
 }

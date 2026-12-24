@@ -2,6 +2,7 @@ package agent
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/yurika0211/luckyagent-runtime/provider"
@@ -10,6 +11,7 @@ import (
 
 const (
 	projectRulesReminderMarker   = "[Project Rules Reminder]"
+	goalRulesReminderHeading     = "## 明确用户目标"
 	projectRulesReminderMaxRunes = 1200
 )
 
@@ -18,20 +20,101 @@ const (
 // already loaded into the pinned Project Context block. Empty when the
 // workspace has no AGENTS.md.
 func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
+	project := ""
+	if path := a.findAgentsFileForSession(sess); path != "" {
+		project = cachedPromptBlock(path, "project_rules_reminder", func(_, raw string) string {
+			return renderProjectRulesReminder(path, raw)
+		})
+	}
+	goal := a.goalRulesReminderForSession(sess)
+	switch {
+	case project == "" && goal == "":
+		return ""
+	case goal == "":
+		return project
+	case project == "":
+		return projectRulesReminderMarker + "\nNear-turn reminder of the rules already provided above; same authority, not new instructions.\n" + goal
+	default:
+		return project + "\n\n" + goal
+	}
+}
+
+// findAgentsFileForSession prefers the session cwd, but falls back to
+// configured workspace roots when the session only carries the daemon's launch
+// cwd (or no cwd at all). Without this, a session started outside a project
+// silently misses both Project Context and the near-turn reminder.
+func (a *Agent) findAgentsFileForSession(sess *session.Session) string {
 	cwd := ""
 	if sess != nil {
 		cwd = strings.TrimSpace(sess.GetCwd())
 	}
-	if cwd == "" {
-		cwd, _ = os.Getwd()
+	if path := findAgentsFile(cwd); path != "" {
+		return path
 	}
-	path := findAgentsFile(cwd)
+	procCwd, _ := os.Getwd()
+	daemonCwd := cwd == "" || (procCwd != "" && filepath.Clean(cwd) == filepath.Clean(procCwd))
+	if !daemonCwd {
+		return ""
+	}
+	if a != nil && a.cfg != nil {
+		for _, root := range a.cfg.Get().Tools.Filesystem.AllowedReadRoots {
+			root = strings.TrimSpace(root)
+			if root == "" {
+				continue
+			}
+			if path := findAgentsFile(root); path != "" {
+				return path
+			}
+		}
+	}
+	if cwd == "" && procCwd != "" {
+		return findAgentsFile(procCwd)
+	}
+	return ""
+}
+
+func (a *Agent) goalRulesReminderForSession(sess *session.Session) string {
+	path := a.findLuckyAgentManualPath(sess)
 	if path == "" {
 		return ""
 	}
-	return cachedPromptBlock(path, "project_rules_reminder", func(_, raw string) string {
-		return renderProjectRulesReminder(path, raw)
+	return cachedPromptBlock(path, "goal_rules_reminder", func(base, raw string) string {
+		return renderGoalRulesReminder(path, raw)
 	})
+}
+
+func renderGoalRulesReminder(path, raw string) string {
+	body := strings.TrimSpace(sanitizeContextContent(raw, filepath.Base(path)))
+	if body == "" || strings.HasPrefix(body, "[BLOCKED:") {
+		return ""
+	}
+	section := extractMarkdownSection(body, goalRulesReminderHeading)
+	if section == "" {
+		return ""
+	}
+	section = compactPromptExcerpt(section, projectRulesReminderMaxRunes)
+	return "Goal rules reminder:\nSource: " + path + "\n" + section
+}
+
+func extractMarkdownSection(raw, heading string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	start := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if start < 0 {
+			if trimmed == heading {
+				start = i
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "## ") {
+			return strings.TrimSpace(strings.Join(lines[start:i], "\n"))
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.Join(lines[start:], "\n"))
 }
 
 func renderProjectRulesReminder(path, raw string) string {
