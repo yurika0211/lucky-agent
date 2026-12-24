@@ -27,6 +27,13 @@ func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
 		})
 	}
 	goal := a.goalRulesReminderForSession(sess)
+	if active := a.activeGoalReminderForSession(sess); active != "" {
+		if goal != "" {
+			goal += "\n\n" + active
+		} else {
+			goal = active
+		}
+	}
 	switch {
 	case project == "" && goal == "":
 		return ""
@@ -71,6 +78,128 @@ func (a *Agent) findAgentsFileForSession(sess *session.Session) string {
 		return findAgentsFile(procCwd)
 	}
 	return ""
+}
+
+// activeGoalReminderForSession surfaces the concrete .note/goal-* documents as
+// near-user context. The manual only states the display rule; without the
+// actual overall/current goal text the model cannot follow it reliably in a
+// new session. Candidate roots follow the same resolution order as
+// findAgentsFileForSession so empty-cwd/API sessions still find the workspace.
+func (a *Agent) activeGoalReminderForSession(sess *session.Session) string {
+	var roots []string
+	add := func(root string) {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			return
+		}
+		clean := filepath.Clean(root)
+		for _, existing := range roots {
+			if existing == clean {
+				return
+			}
+		}
+		roots = append(roots, clean)
+	}
+	if sess != nil {
+		add(sess.GetCwd())
+	}
+	if path := a.findAgentsFileForSession(sess); path != "" {
+		add(filepath.Dir(path))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		add(wd)
+	}
+	if a != nil && a.cfg != nil {
+		for _, root := range a.cfg.Get().Tools.Filesystem.AllowedReadRoots {
+			add(root)
+		}
+	}
+	for _, root := range roots {
+		if out := renderActiveGoalReminder(root); out != "" {
+			return out
+		}
+	}
+	return ""
+}
+
+// findActiveGoalDir picks the most recently updated .note/goal-* directory
+// under root that contains goal.md or current.md. Returns "" when none exists.
+func findActiveGoalDir(root string) string {
+	noteDir := filepath.Join(root, ".note")
+	entries, err := os.ReadDir(noteDir)
+	if err != nil {
+		return ""
+	}
+	best := ""
+	var bestMod int64 = -1
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "goal-") {
+			continue
+		}
+		dir := filepath.Join(noteDir, entry.Name())
+		newest := int64(-1)
+		for _, name := range []string{"goal.md", "current.md"} {
+			info, err := os.Stat(filepath.Join(dir, name))
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if mod := info.ModTime().UnixNano(); mod > newest {
+				newest = mod
+			}
+		}
+		if newest < 0 {
+			continue
+		}
+		if newest > bestMod {
+			bestMod = newest
+			best = dir
+		}
+	}
+	return best
+}
+
+// renderActiveGoalReminder renders the concrete goal documents with paths
+// relative to root. Empty when the root has no active goal directory.
+func renderActiveGoalReminder(root string) string {
+	dir := findActiveGoalDir(root)
+	if dir == "" {
+		return ""
+	}
+	goalRaw, _ := os.ReadFile(filepath.Join(dir, "goal.md"))
+	currentRaw, _ := os.ReadFile(filepath.Join(dir, "current.md"))
+	goal := strings.TrimSpace(string(goalRaw))
+	current := strings.TrimSpace(string(currentRaw))
+	if goal == "" && current == "" {
+		return ""
+	}
+	relDir, err := filepath.Rel(root, dir)
+	if err != nil {
+		relDir = filepath.Base(dir)
+	}
+	relDir = filepath.ToSlash(relDir)
+	var b strings.Builder
+	b.WriteString("当前目标（必须在每次回复开头先展示整体目标和本轮目标，并保留以下相对路径与内容）：")
+	if goal != "" {
+		b.WriteString("\n整体目标 （")
+		b.WriteString(relDir)
+		b.WriteString("/goal.md）：\n")
+		b.WriteString(truncateGoalText(goal, 900))
+	}
+	if current != "" {
+		b.WriteString("\n本轮目标 （")
+		b.WriteString(relDir)
+		b.WriteString("/current.md）：\n")
+		b.WriteString(truncateGoalText(current, 900))
+	}
+	return b.String()
+}
+
+func truncateGoalText(text string, maxRunes int) string {
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	return strings.TrimSpace(string(runes[:maxRunes])) + "\n...[truncated]"
 }
 
 func (a *Agent) goalRulesReminderForSession(sess *session.Session) string {

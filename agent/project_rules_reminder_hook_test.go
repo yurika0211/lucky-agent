@@ -228,3 +228,64 @@ func TestProjectRulesReminderCombinesProjectAndGoalRules(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectRulesReminderIncludesActiveGoalFiles(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("项目规则A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goalDir := filepath.Join(ws, ".note", "goal-demo")
+	if err := os.MkdirAll(goalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "goal.md"), []byte("# 整体目标\n\n交付可验证的修复。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "current.md"), []byte("# 本轮目标\n\n完成行为 E2E 验证。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{}
+	got := a.projectRulesReminderForSession(newReminderTestSession(t, ws))
+	for _, want := range []string{
+		"必须在每次回复开头先展示整体目标和本轮目标",
+		".note/goal-demo/goal.md",
+		".note/goal-demo/current.md",
+		"交付可验证的修复。",
+		"完成行为 E2E 验证。",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("active goal reminder missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestActiveGoalReminderFallsBackToConfiguredWorkspaceRoot(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("工作区规则"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goalDir := filepath.Join(ws, ".note", "goal-fallback")
+	if err := os.MkdirAll(goalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "goal.md"), []byte("整体目标内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goalDir, "current.md"), []byte("本轮目标内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.NewManagerWithDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Get()
+	c.Tools.Filesystem.AllowedReadRoots = []string{ws}
+	cfg.SetConfig(c)
+	a := &Agent{cfg: cfg}
+	got := a.activeGoalReminderForSession(newReminderTestSession(t, ""))
+	for _, want := range []string{".note/goal-fallback/goal.md", ".note/goal-fallback/current.md", "整体目标内容", "本轮目标内容"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("fallback active goal reminder missing %q:\n%s", want, got)
+		}
+	}
+}
