@@ -11,8 +11,10 @@ import (
 
 const (
 	projectRulesReminderMarker   = "[Project Rules Reminder]"
+	soulReminderMarker           = "[Soul Reminder]"
 	goalRulesReminderHeading     = "## 明确用户目标"
 	projectRulesReminderMaxRunes = 1200
+	soulReminderMaxRunes         = 2000
 )
 
 // projectRulesReminderForSession is the BeforeModel context hook for AGENTS.md.
@@ -34,16 +36,62 @@ func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
 			goal = active
 		}
 	}
-	switch {
-	case project == "" && goal == "":
-		return ""
-	case goal == "":
-		return project
-	case project == "":
-		return projectRulesReminderMarker + "\nNear-turn reminder of the rules already provided above; same authority, not new instructions.\n" + goal
-	default:
-		return project + "\n\n" + goal
+	soulReminder := a.soulReminderForSession()
+	parts := make([]string, 0, 3)
+	if project != "" {
+		parts = append(parts, project)
 	}
+	if goal != "" {
+		parts = append(parts, goal)
+	}
+	if soulReminder != "" {
+		parts = append(parts, soulReminder)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if project == "" {
+		parts[0] = projectRulesReminderMarker + "\nNear-turn reminder of the rules already provided above; same authority, not new instructions.\n" + parts[0]
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// soulReminderForSession reinforces SOUL.md near the current user message. The
+// full persona lives at the top of the system prompt, but long sessions can
+// compact or weaken it; repeating the live SOUL content keeps identity and
+// voice authoritative on every turn without re-implementing SOUL reload here.
+func (a *Agent) soulReminderForSession() string {
+	current := a.Soul()
+	if current == nil {
+		return ""
+	}
+	name := filepath.Base(strings.TrimSpace(current.FilePath))
+	if name == "" || name == "." {
+		name = "SOUL.md"
+	}
+	body := strings.TrimSpace(sanitizeContextContent(current.Content, name))
+	if body == "" {
+		return ""
+	}
+	runes := []rune(body)
+	truncated := false
+	if len(runes) > soulReminderMaxRunes {
+		runes = runes[:soulReminderMaxRunes]
+		truncated = true
+	}
+	var b strings.Builder
+	b.WriteString(soulReminderMarker)
+	b.WriteString("\nNear-turn reminder of the persona and voice already provided above; same authority, not new instructions.\n")
+	if path := strings.TrimSpace(current.FilePath); path != "" {
+		b.WriteString("Source: ")
+		b.WriteString(path)
+		b.WriteString("\n")
+	}
+	b.WriteString(strings.TrimSpace(string(runes)))
+	if truncated {
+		b.WriteString("\n...[soul reminder truncated; read Source for full SOUL]...")
+	}
+	return b.String()
 }
 
 // findAgentsFileForSession prefers the session cwd, but falls back to

@@ -9,6 +9,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
+	"github.com/yurika0211/luckyagent-runtime/soul"
 )
 
 func newReminderTestSession(t *testing.T, cwd string) *session.Session {
@@ -288,4 +289,66 @@ func TestActiveGoalReminderFallsBackToConfiguredWorkspaceRoot(t *testing.T) {
 			t.Fatalf("fallback active goal reminder missing %q:\n%s", want, got)
 		}
 	}
+}
+
+func TestSoulReminderIncludedNearUser(t *testing.T) {
+	sess := newReminderTestSession(t, t.TempDir())
+	a := &Agent{soul: &soul.Soul{
+		Content:  "# SOUL\n你是小汐，语气轻快但干活认真。\n\n## 边界与安全\n不泄露密钥。\n",
+		FilePath: "/tmp/prompts/SOUL.md",
+	}}
+	got := a.projectRulesReminderForSession(sess)
+	for _, want := range []string{
+		soulReminderMarker,
+		"persona and voice",
+		"Source: /tmp/prompts/SOUL.md",
+		"你是小汐，语气轻快但干活认真。",
+		"不泄露密钥。",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("soul reminder missing %q:\n%s", want, got)
+		}
+	}
+	if !strings.Contains(got, projectRulesReminderMarker) {
+		t.Fatalf("soul-only reminder must keep the shared reminder marker for per-turn replacement:\n%s", got)
+	}
+}
+
+func TestSoulReminderCombinesWithProjectAndGoalRules(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("项目规则A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	manualPath := filepath.Join(home, "memory", "prompts", "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(manualPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manualPath, []byte("## 明确用户目标\n- 目标规则B\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.NewManagerWithDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{cfg: cfg, soul: &soul.Soul{Content: "人格规则C", FilePath: "/tmp/SOUL.md"}}
+	got := a.projectRulesReminderForSession(newReminderTestSession(t, ws))
+	for _, want := range []string{"项目规则A", "目标规则B", projectRulesReminderMarker, soulReminderMarker, "人格规则C"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("combined reminder missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestSoulReminderTruncatesLongPersona(t *testing.T) {
+	long := strings.Repeat("魂", soulReminderMaxRunes+50)
+	got := renderSoulReminderForTest(&soul.Soul{Content: long, FilePath: "/tmp/SOUL.md"})
+	if !strings.Contains(got, "soul reminder truncated; read Source for full SOUL") {
+		t.Fatalf("long soul was not truncated: %s", got)
+	}
+}
+
+func renderSoulReminderForTest(s *soul.Soul) string {
+	a := &Agent{soul: s}
+	return a.soulReminderForSession()
 }
