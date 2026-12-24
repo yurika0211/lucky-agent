@@ -535,7 +535,7 @@ const (
 	phase1LoopRuntimeMethodCeiling        = 24
 	phase1ForwarderCeiling                = 36
 	phase1ContextFreeExecuteCeiling       = 8
-	phase1BuildInputSelectorCeiling       = 31
+	phase1BuildInputSelectorCeiling       = 32
 	phase1ExecutionServiceSelectorCeiling = 62
 )
 

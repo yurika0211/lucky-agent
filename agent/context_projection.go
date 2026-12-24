@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/yurika0211/luckyagent-runtime/bootstrap"
@@ -27,14 +26,7 @@ func (a *Agent) contextInputLimit() int {
 // Project rules have their own bounded slot. A long SOUL or tool policy cannot
 // remove the slot before the final context fitter gets to see it.
 func (a *Agent) buildPinnedProjectPrompt(sess *session.Session) string {
-	cwd := ""
-	if sess != nil {
-		cwd = sess.GetCwd()
-	}
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	path := findAgentsFile(cwd)
+	path := a.findAgentsFileForSession(sess)
 	if path == "" {
 		return ""
 	}

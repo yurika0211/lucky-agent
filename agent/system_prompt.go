@@ -705,17 +705,7 @@ func (a *Agent) buildContextFilesPrompt(sess *session.Session) string {
 }
 
 func (a *Agent) buildContextFilesPromptExcluding(sess *session.Session, excludePath string) string {
-	cwd := ""
-	if sess != nil {
-		cwd = strings.TrimSpace(sess.GetCwd())
-	}
-	if cwd == "" {
-		if wd, err := os.Getwd(); err == nil {
-			cwd = wd
-		}
-	}
-
-	contextPath := findAgentsFile(cwd)
+	contextPath := a.findAgentsFileForSession(sess)
 	if contextPath == "" || samePromptFile(contextPath, excludePath) {
 		return ""
 	}
