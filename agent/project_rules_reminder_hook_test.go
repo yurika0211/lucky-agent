@@ -466,7 +466,7 @@ func TestUnboundSessionIsToldToCreateGoalFromContext(t *testing.T) {
 	got := a.projectRulesReminderForSession(sess)
 	for _, want := range []string{
 		"尚未绑定目标",
-		"sess-new",
+		"Current session ID",
 		filepath.ToSlash(ws) + "/.note/goal-<target>/",
 		"goal.md",
 		"current.md",

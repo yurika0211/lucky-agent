@@ -322,21 +322,20 @@ func truncateGoalText(text string, maxRunes int) string {
 // show, and it silently drops the rule; the directive asks it to create and
 // bind a goal from the current conversation context instead.
 func (a *Agent) unboundGoalDirectiveForSession(sess *session.Session) string {
-	if sess == nil {
-		return ""
-	}
-	id := strings.TrimSpace(sess.ID)
-	if id == "" {
+	if sess == nil || strings.TrimSpace(sess.ID) == "" {
 		return ""
 	}
 	agents := a.findAgentsFileForSession(sess)
 	if agents == "" {
 		return ""
 	}
+	// No session-specific text here: the reminder block must stay identical
+	// across sessions so prefetched and serial context builds compare equal.
+	// The session ID is already attached by goalRulesReminderForSession.
 	root := filepath.ToSlash(filepath.Dir(agents))
-	return "Goal binding: 本会话（ID：" + id + "）尚未绑定目标，且工作区没有对本会话可见的目标文档。\n" +
+	return "Goal binding: 本会话尚未绑定目标，且工作区没有对本会话可见的目标文档。\n" +
 		"请根据本会话的上下文，在 " + root + "/.note/goal-<target>/ 下新建 goal.md（整体目标）与 current.md（本轮目标），" +
-		"把 " + id + " 写入该目录的 session_id 完成绑定，然后在每轮回复开头展示整体目标与本轮目标（含相对路径）。\n" +
+		"把上方 Current session ID 写入该目录的 session_id 完成绑定，然后在每轮回复开头展示整体目标与本轮目标（含相对路径）。\n" +
 		"已绑定到其他会话的 goal-* 目录不要复用或改写。"
 }
 
