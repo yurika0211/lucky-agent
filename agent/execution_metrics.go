@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/logger"
+	"github.com/yurika0211/luckyagent-runtime/metrics"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/telemetry"
@@ -79,6 +81,8 @@ func newExecutionMetrics() *executionMetrics {
 	}
 }
 
+const defaultUsageLedgerMaxBytes int64 = 8 * 1024 * 1024
+
 func (a *Agent) executionMetrics() *executionMetrics {
 	if a == nil {
 		return nil
@@ -90,8 +94,36 @@ func (a *Agent) executionMetrics() *executionMetrics {
 		if a.executionMetricsStore == nil {
 			a.executionMetricsStore = newExecutionMetrics()
 		}
+		if a.usageLedger == nil {
+			a.usageLedger = a.openUsageLedger()
+		}
 	})
 	return a.executionMetricsStore
+}
+
+func (a *Agent) openUsageLedger() *metrics.UsageLedger {
+	if a == nil || a.cfg == nil {
+		return nil
+	}
+	home := strings.TrimSpace(a.cfg.HomeDir())
+	if home == "" {
+		return nil
+	}
+	path := filepath.Join(home, "metrics", "usage.jsonl")
+	ledger, err := metrics.OpenUsageLedger(path, defaultUsageLedgerMaxBytes)
+	if err != nil {
+		logger.Warn("open usage ledger failed", "path", path, "error", err)
+		return nil
+	}
+	return ledger
+}
+
+func (a *Agent) ensureUsageLedger() *metrics.UsageLedger {
+	if a == nil {
+		return nil
+	}
+	a.executionMetrics()
+	return a.usageLedger
 }
 
 func (m *executionMetrics) add(bucket map[string]*atomic.Int64, key string) {
@@ -238,6 +270,117 @@ func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage,
 	}
 	if ttftMS > 0 {
 		m.ttft.observe(time.Duration(ttftMS) * time.Millisecond)
+	}
+	a.recordUsageLedger(sessionID, usage, ttftMS)
+}
+
+func (a *Agent) recordUsageLedger(sessionID string, usage *provider.TokenUsage, ttftMS int64) {
+	if a == nil {
+		return
+	}
+	ledger := a.ensureUsageLedger()
+	if ledger == nil {
+		return
+	}
+	rec := metrics.UsageRecord{
+		Timestamp: time.Now().UTC(),
+		SessionID: strings.TrimSpace(sessionID),
+		Provider:  a.usageProviderName(),
+		Model:     a.usageModelName(usage),
+	}
+	if ttftMS > 0 {
+		rec.TTFTMS = ttftMS
+	}
+	if usage != nil {
+		if usage.InputTokens > 0 {
+			rec.PromptTokens = int64(usage.InputTokens)
+		}
+		if usage.OutputTokens > 0 {
+			rec.CompletionTokens = int64(usage.OutputTokens)
+		}
+		if usage.CachedInputTokens > 0 {
+			rec.CachedTokens = int64(usage.CachedInputTokens)
+		}
+		if usage.TotalTokens > 0 {
+			rec.TotalTokens = int64(usage.TotalTokens)
+		}
+	}
+	if err := ledger.Append(rec); err != nil {
+		logger.Debug("append usage ledger failed", "error", err)
+	}
+}
+
+func (a *Agent) usageProviderName() string {
+	if a == nil {
+		return ""
+	}
+	a.providerMu.RLock()
+	p := a.provider
+	a.providerMu.RUnlock()
+	if p != nil {
+		if name := strings.TrimSpace(p.Name()); name != "" {
+			return name
+		}
+	}
+	if a.cfg != nil {
+		return strings.TrimSpace(a.cfg.Get().Provider)
+	}
+	return ""
+}
+
+func (a *Agent) usageModelName(usage *provider.TokenUsage) string {
+	if usage != nil {
+		if model := strings.TrimSpace(usage.Model); model != "" {
+			return model
+		}
+	}
+	if a == nil {
+		return ""
+	}
+	a.providerMu.RLock()
+	model := strings.TrimSpace(a.activeModel)
+	a.providerMu.RUnlock()
+	if model != "" {
+		return model
+	}
+	if a.cfg != nil {
+		return strings.TrimSpace(a.cfg.Get().Model)
+	}
+	return ""
+}
+
+// UsageInsights aggregates recorded usage telemetry across the requested window.
+// When no durable ledger is configured, it falls back to an empty or in-memory summary.
+func (a *Agent) UsageInsights(q metrics.UsageInsightsQuery) metrics.UsageInsightsReport {
+	if ledger := a.ensureUsageLedger(); ledger != nil {
+		return ledger.QueryInsights(q)
+	}
+	windowLabel := strings.ToLower(strings.TrimSpace(q.Window))
+	if err := metrics.ValidateUsageWindow(windowLabel); err != nil || windowLabel == "" {
+		if q.Since != nil {
+			windowLabel = "custom"
+		} else {
+			windowLabel = "all"
+		}
+	} else if windowLabel == "quarter" {
+		windowLabel = "qtr"
+	}
+	totals := metrics.UsageBucket{Key: "total"}
+	if a != nil && strings.TrimSpace(q.SessionID) == "" {
+		if m := a.executionMetrics(); m != nil {
+			totals.PromptTokens = m.prompt.Load()
+			totals.CompletionTokens = m.completion.Load()
+			totals.TotalTokens = totals.PromptTokens + totals.CompletionTokens
+		}
+	}
+	return metrics.UsageInsightsReport{
+		Window:      windowLabel,
+		GeneratedAt: time.Now().UTC(),
+		Totals:      totals,
+		ByModel:     []metrics.UsageBucket{},
+		ByProvider:  []metrics.UsageBucket{},
+		Timeline:    []metrics.UsageBucket{},
+		BySession:   []metrics.UsageBucket{},
 	}
 }
 

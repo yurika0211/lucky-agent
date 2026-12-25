@@ -4,8 +4,16 @@ import (
 	"fmt"
 
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 	"github.com/yurika0211/luckyagent-tools/execpolicy"
 )
+
+func newExecPolicyGuard(text string, opts execpolicy.Options) *execpolicy.Guard {
+	if opts.PathLockChecker == nil {
+		opts.PathLockChecker = toolkit.IsWorkspacePathLocked
+	}
+	return execpolicy.New(text, opts)
+}
 
 // toolExecutionGuard adapts provider calls to the shared turn policy.
 type toolExecutionGuard struct {

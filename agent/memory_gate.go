@@ -383,7 +383,7 @@ func (a *Agent) continueAfterStreamMemoryGate(
 		)
 	}
 	for _, execResult := range executed {
-		emitChatToolResultEvent(events, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
+		emitChatToolResultEventForSource(events, state.source, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
 		stored := observedToolMessage(state.runID, execResult, execResult.Result)
 		messages = append(messages, liveToolPromptMessage(state.runID, execResult, sess != nil, &state.successfulSearchEvidence, &state.detailedSearchEvidence))
 		if sess != nil {

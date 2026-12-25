@@ -112,6 +112,7 @@ type Agent struct {
 	metrics               *metrics.Metrics // 指标收集器
 	executionMetricsStore *executionMetrics
 	executionMetricsOnce  sync.Once
+	usageLedger           *metrics.UsageLedger
 	toolMetrics           *toolDurationMetrics
 	skillUsage            *skillUsageStore
 	// skillMutationApprovals records the exact installed-skill file change a

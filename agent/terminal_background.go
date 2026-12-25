@@ -6,7 +6,16 @@ import (
 
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/tool"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 )
+
+// BackgroundTerminalSnapshots returns summaries of all tracked background terminal tasks.
+func (a *Agent) BackgroundTerminalSnapshots() []toolkit.ShellBackgroundTaskSummary {
+	if a == nil {
+		return nil
+	}
+	return toolkit.ShellBackgroundList()
+}
 
 const backgroundTerminalPollEvery = 250 * time.Millisecond
 
