@@ -288,6 +288,7 @@ func TestLocalExpansionDoesNotEnterCooldown(t *testing.T) {
 	beforeCount := sessMessageCount(t)
 	sess := beforeCount.sess
 	sess.AddMessage("user", "x")
+	sess.AddMessage("assistant", "ACK")
 	failures := agent.autoCompactFailureCount(sess.ID)
 	_, err := agent.compactSessionWithProvider(context.Background(), sess, "auto-degraded", CompactSessionOptions{ForceLocal: true}, providerSnapshot{})
 	if err == nil || !strings.Contains(err.Error(), "no-benefit") {
@@ -299,7 +300,7 @@ func TestLocalExpansionDoesNotEnterCooldown(t *testing.T) {
 	if got := agent.autoCompactFailureCount(sess.ID); got != failures {
 		t.Fatalf("failure count changed: %d -> %d", failures, got)
 	}
-	if _, ok := sess.LatestCompactTrace(); ok || sess.MessageCount() != beforeCount.n+1 {
+	if _, ok := sess.LatestCompactTrace(); ok || sess.MessageCount() != beforeCount.n+2 {
 		t.Fatalf("boundary written: messages %d -> %d", beforeCount.n, sess.MessageCount())
 	}
 }
@@ -750,12 +751,18 @@ func TestPrecomputeLifecycleGeneratesCachesConsumesAndCommits(t *testing.T) {
 		t.Fatalf("generated summary was not cached ready: err=%v", job.err)
 	}
 
-	result, err := a.compactSessionWithProvider(context.Background(), sess, "auto", CompactSessionOptions{}, turnProvider)
+	// The next turn must stay outside the range the background job saw.
+	sess.AddMessage("user", "Continue reviewing the ledger.")
+	cachedCalls := prov.calls.Load()
+	result, err := a.compactSessionWithProvider(context.Background(), sess, "auto", CompactSessionOptions{RetainRecentTurns: 1}, turnProvider)
 	if err != nil {
 		t.Fatalf("lifecycle compact must commit: %v", err)
 	}
 	if result == nil || !strings.Contains(result.SummarySource, "precomputed") || result.PostTokenEstimate >= result.PreTokenEstimate || result.PreTokenEstimate == 0 {
 		t.Fatalf("commit result = %+v", result)
+	}
+	if result.DroppedMessages != len(raw) || result.RetainedMessages != 1 || prov.calls.Load() != cachedCalls {
+		t.Fatalf("expected the cached range and one retained turn without a second provider call: %+v", result)
 	}
 	a.precompute.mu.Lock()
 	held := a.precompute.current[sess.ID]

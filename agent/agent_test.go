@@ -1820,13 +1820,17 @@ func TestCompactSessionRejectsLowQualitySummary(t *testing.T) {
 	sess := session.NewSession("compact-bad", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and run go test ./internal/agent.")
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: context planner dropped latest user turn")
+	sess.AddMessage("user", "Explain the failure.")
 	before := sess.MessageCount()
 
 	a := &Agent{
 		provider:   &staticChatProvider{name: "static", content: "Looks good."},
 		contextEst: contextx.NewTokenEstimator(4096),
 	}
-	_, err := a.CompactSession(context.Background(), sess, "manual")
+	_, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
+	if a.provider.(*staticChatProvider).calls == 0 {
+		t.Fatal("invalid summary fixture never reached the provider")
+	}
 	if err == nil || (!strings.Contains(err.Error(), "invalid summary") && !strings.Contains(err.Error(), "headings incomplete") && !errors.Is(err, ErrCompactNoBenefit)) {
 		t.Fatalf("expected invalid summary error, got %v", err)
 	}
@@ -1839,6 +1843,7 @@ func TestCompactSessionAcceptsValidatedSummary(t *testing.T) {
 	sess := session.NewSession("compact-good", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and run go test ./internal/agent. "+strings.Repeat("planner-note ", 180))
 	sess.AddToolMessage("terminal", "go test ./internal/agent passed after preserving latest user turn. "+strings.Repeat("pass-line ", 80))
+	sess.AddMessage("user", "Review the result.")
 	summary := strings.Join([]string{
 		"Current user goal:",
 		"Continue implementing LuckyAgent compact behavior and keep internal/agent/context_planner.go consistent with session compact boundaries.",
@@ -1857,13 +1862,14 @@ func TestCompactSessionAcceptsValidatedSummary(t *testing.T) {
 	}, "\n")
 	a := &Agent{
 		provider:   &staticChatProvider{name: "static", content: summary},
-		contextEst: contextx.NewTokenEstimator(4096),
+		contextEst: contextx.NewTokenEstimator(16000),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
 	}
-	result, err := a.CompactSession(context.Background(), sess, "manual")
+	result, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
 	if err != nil {
 		t.Fatalf("CompactSession: %v", err)
 	}
-	if result.BoundaryID == "" || result.DroppedMessages != 2 || result.RestoredAttachments == 0 || result.SummarySource != "llm" || result.SummaryTokens == 0 {
+	if result.BoundaryID == "" || result.DroppedMessages != 2 || result.RetainedMessages != 1 || result.RestoredAttachments == 0 || result.SummarySource != "llm" || result.SummaryTokens == 0 {
 		t.Fatalf("unexpected compact result: %+v", result)
 	}
 	messages := sess.GetMessages()
@@ -1884,13 +1890,17 @@ func TestCompactSessionProviderFailureDoesNotWriteBoundary(t *testing.T) {
 	sess := session.NewSession("compact-provider-fail", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and run go test ./internal/agent.")
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: provider compact summary timed out")
+	sess.AddMessage("user", "Review the timeout.")
 	before := sess.MessageCount()
 
 	a := &Agent{
 		provider:   &staticChatProvider{name: "static", err: fmt.Errorf("timeout")},
 		contextEst: contextx.NewTokenEstimator(4096),
 	}
-	_, err := a.CompactSession(context.Background(), sess, "manual")
+	_, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
+	if a.provider.(*staticChatProvider).sawErr == nil {
+		t.Fatal("provider failure fixture never reached the provider")
+	}
 	if err == nil || (!strings.Contains(err.Error(), "generate summary") && !strings.Contains(err.Error(), "timeout") && !errors.Is(err, ErrCompactNoBenefit)) {
 		t.Fatalf("expected provider summary error, got %v", err)
 	}
@@ -1928,21 +1938,29 @@ func TestCompactSessionCreatesIndependentImmutableSegments(t *testing.T) {
 	sess := session.NewSession("compact-segments", t.TempDir())
 	sess.AddMessage("user", "first segment request about alpha.go "+strings.Repeat("alpha detail ", 300))
 	sess.AddMessage("assistant", "first segment answer about alpha.go "+strings.Repeat("alpha answer ", 200))
-	a := &Agent{contextEst: contextx.NewTokenEstimator(4096)}
-	first, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{ForceLocal: true})
+	// The next request is retained by the first boundary and becomes the
+	// start of the second segment once its answer arrives.
+	sess.AddMessage("user", "second segment request about beta.go "+strings.Repeat("beta detail ", 300))
+	a := &Agent{
+		contextEst: contextx.NewTokenEstimator(16000),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
+	}
+	opts := CompactSessionOptions{ForceLocal: true, RetainRecentTurns: 1}
+	first, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", opts)
 	if err != nil {
 		t.Fatalf("first compact segment: %v", err)
 	}
 
-	sess.AddMessage("user", "second segment request about beta.go "+strings.Repeat("beta detail ", 300))
 	sess.AddMessage("assistant", "second segment answer about beta.go "+strings.Repeat("beta answer ", 200))
-	second, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{ForceLocal: true})
+	const followup = "Review the second answer."
+	sess.AddMessage("user", followup)
+	second, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", opts)
 	if err != nil {
 		t.Fatalf("second compact segment: %v", err)
 	}
 
 	segments, tail, covered := session.CompactSegments(sess.GetMessages())
-	if len(segments) != 2 || len(tail) != 0 || covered != 4 {
+	if len(segments) != 2 || len(tail) != 1 || tail[0].Content != followup || covered != 4 {
 		t.Fatalf("unexpected segments: segments=%+v tail=%+v covered=%d", segments, tail, covered)
 	}
 	if first.FromMessage != 0 || first.ToMessage != 2 || second.FromMessage != 2 || second.ToMessage != 4 {
@@ -1979,17 +1997,22 @@ func TestCompactSessionDryRunDoesNotWriteBoundary(t *testing.T) {
 	sess := session.NewSession("compact-dry-run", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and commit small chunks. "+strings.Repeat("dry note ", 400))
 	sess.AddToolMessage("terminal", "go test ./internal/agent passed for dry-run compact behavior "+strings.Repeat("dry ", 200))
+	sess.AddMessage("user", "Review the dry run.")
 	before := sess.MessageCount()
 
-	a := &Agent{contextEst: contextx.NewTokenEstimator(4096)}
+	a := &Agent{
+		contextEst: contextx.NewTokenEstimator(16000),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
+	}
 	result, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{
-		ForceLocal: true,
-		DryRun:     true,
+		ForceLocal:        true,
+		DryRun:            true,
+		RetainRecentTurns: 1,
 	})
 	if err != nil {
 		t.Fatalf("CompactSessionWithOptions dry-run: %v", err)
 	}
-	if !result.DryRun || result.SummarySource != "local" {
+	if !result.DryRun || result.SummarySource != "local" || result.DroppedMessages != 2 || result.RetainedMessages != 1 {
 		t.Fatalf("unexpected dry-run result: %+v", result)
 	}
 	if got := sess.MessageCount(); got != before {
@@ -2123,10 +2146,8 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	// the separate "auto-degraded" retry. The old fixture had no context window, so the host budget was
 	// 1500 and rejected the summary request at about 1728 tokens before the
 	// fake provider ran. The same legal 16000/512 window now leaves room for
-	// that request. The original one long user message plus tool result is
-	// larger than the 138 token tail, so the whole turn is the compact
-	// source. The fake Chat records the configured error before local
-	// fallback. Validation and the net-benefit gate stay on.
+	// that request. Retain the follow-up so the entire preceding user/tool
+	// exchange reaches the fake provider before local fallback.
 	cfg, err := config.NewManagerWithDir(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManagerWithDir: %v", err)
@@ -2139,13 +2160,14 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	loaded.Context.AutoCompactMinMessages = 2
 	loaded.Context.AutoCompactCooldownTurns = 1
 	loaded.Context.AutoCompactReservedSummaryTokens = 1
-	loaded.Context.AutoCompactRetainTurns = 6
+	loaded.Context.AutoCompactRetainTurns = 1
 	loaded.ContextBudget.ReservedRatio = 512.0 / 16000.0
 	cfg.SetConfig(loaded)
 
 	sess := session.NewSession("auto-compact-degrade", t.TempDir())
 	sess.AddMessage("user", strings.Repeat("Fix internal/agent/context_planner.go and run go test ./internal/agent. ", 80))
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: context deadline exceeded during prior compact")
+	sess.AddMessage("user", "Review the earlier timeout.")
 	wantErr := fmt.Errorf("context deadline exceeded")
 	prov := &staticChatProvider{name: "static", err: wantErr}
 	a := &Agent{
@@ -2165,7 +2187,7 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a local auto compact boundary")
 	}
-	if trace.Trigger != "auto" || trace.SummarySource != "local" {
+	if trace.Trigger != "auto" || trace.SummarySource != "local" || trace.DroppedMessages != 2 || trace.RetainedMessages != 1 {
 		t.Fatalf("unexpected degrade trace: %+v", trace)
 	}
 	if a.autoCompactFailureCount(sess.ID) != 0 {
@@ -2175,8 +2197,8 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListBackups: %v", err)
 	}
-	if len(backups) != 1 || backups[0].MessageCount != 2 {
-		t.Fatalf("expected one pre-compaction backup of the original 2 messages, got %+v", backups)
+	if len(backups) != 1 || backups[0].MessageCount != 3 {
+		t.Fatalf("expected one pre-compaction backup of the original 3 messages, got %+v", backups)
 	}
 }
 
