@@ -44,13 +44,43 @@ func TestOpenUIFileSendChannelsAndValidation(t *testing.T) {
 		}
 		htmlDoc, _ := node.Props["html"].(string)
 		for _, want := range []string{
-			"--bg", "--surface", "--text", "--accent", "--clay", "--border",
+			`lang="zh-CN"`,
+			"--bg", "--surface", "--text", "--text-muted", "--accent", "--clay", "--border",
+			"var(--text-muted)",
+			"background:transparent",
+			"font-size:15px",
+			"font-size:13px",
+			"tabular-nums",
+			"min-height:40px",
+			".status:empty{display:none",
 			"LuckyOpenUi", "createDeliverableLink", "downloadDeliverable", "sendAction",
-			"quarterly-report.pdf", "application/pdf", "2.0 KB",
+			"quarterly-report.pdf", ">PDF<", "2.0 KB",
+			"下载文件", "生成直链", "查看详情",
+			"已完成", "已发送请求", "操作失败", "当前环境暂不可用",
 		} {
 			if !strings.Contains(htmlDoc, want) {
 				t.Fatalf("source %q html missing %q", source, want)
 			}
+		}
+		for _, unwanted := range []string{
+			">Deliverable<",
+			".eyebrow",
+			"ID dlv-1",
+			">application/pdf<",
+			"font-size:11px",
+			"font-size:12px",
+		} {
+			if strings.Contains(htmlDoc, unwanted) {
+				t.Fatalf("source %q html unexpectedly contains %q", source, unwanted)
+			}
+		}
+		state, _ := node.Props["initial_state"].(map[string]any)
+		if state == nil ||
+			state["file_name"] != "quarterly-report.pdf" ||
+			state["mime_type"] != "application/pdf" ||
+			state["deliverable_id"] != "dlv-1" ||
+			state["file_url"] != "/api/v1/artifacts?path=workspace%2Fdeliverables%2Fdlv-1.pdf" {
+			t.Fatalf("source %q initial_state unexpected: %#v", source, state)
 		}
 
 		raw, err := json.Marshal(delta)
@@ -133,5 +163,52 @@ func TestOpenUIFileSendToolResultPreservation(t *testing.T) {
 	tgDelta, tgKept := takeOrBuildOpenUIDelta("file_send", rawJSON, "telegram")
 	if tgDelta != nil || tgKept != rawJSON {
 		t.Fatalf("expected telegram to skip OpenUI delta and keep JSON, got delta=%#v kept=%q", tgDelta, tgKept)
+	}
+}
+
+func TestFormatFileSendTypeBadge(t *testing.T) {
+	tests := []struct {
+		name     string
+		fileName string
+		mimeType string
+		want     string
+	}{
+		{name: "pdf ext", fileName: "quarterly-report.pdf", mimeType: "application/octet-stream", want: "PDF"},
+		{name: "apk ext", fileName: "builds/app-release.APK", mimeType: "", want: "APK"},
+		{name: "md ext", fileName: "notes.md", mimeType: "", want: "MD"},
+		{name: "markdown normalized", fileName: "README.markdown", mimeType: "", want: "MD"},
+		{name: "jpeg normalized", fileName: "photo.jpeg", mimeType: "", want: "JPG"},
+		{name: "htm normalized", fileName: "index.htm", mimeType: "", want: "HTML"},
+		{name: "zip ext", fileName: "bundle.zip", mimeType: "", want: "ZIP"},
+		{name: "csv ext", fileName: "metrics.csv", mimeType: "", want: "CSV"},
+		{name: "json ext", fileName: "config.json", mimeType: "", want: "JSON"},
+		{name: "html ext", fileName: "page.html", mimeType: "", want: "HTML"},
+		{name: "txt ext", fileName: "log.txt", mimeType: "", want: "TXT"},
+		{name: "png ext", fileName: "chart.png", mimeType: "", want: "PNG"},
+		{name: "jpg ext", fileName: "cover.jpg", mimeType: "", want: "JPG"},
+		{name: "windows path ext", fileName: `C:\deliverables\release.apk`, mimeType: "", want: "APK"},
+		{name: "invalid long ext falls back to mime", fileName: "data.toolongext", mimeType: "application/pdf", want: "PDF"},
+		{name: "invalid non-ascii ext falls back to mime", fileName: "report.文档", mimeType: "text/markdown", want: "MD"},
+		{name: "invalid xss ext falls back to default", fileName: "evil.<script>", mimeType: "application/octet-stream", want: "文件"},
+		{name: "dotfile falls back to mime", fileName: ".env", mimeType: "text/plain; charset=utf-8", want: "TXT"},
+		{name: "trailing dot falls back to mime", fileName: "archive.", mimeType: "application/zip", want: "ZIP"},
+		{name: "mime pdf", fileName: "deliverable", mimeType: "application/pdf", want: "PDF"},
+		{name: "mime apk", fileName: "deliverable", mimeType: "application/vnd.android.package-archive", want: "APK"},
+		{name: "mime markdown", fileName: "", mimeType: "text/markdown; charset=utf-8", want: "MD"},
+		{name: "mime plain", fileName: "", mimeType: "text/plain", want: "TXT"},
+		{name: "mime csv", fileName: "", mimeType: "text/csv", want: "CSV"},
+		{name: "mime html", fileName: "", mimeType: "text/html", want: "HTML"},
+		{name: "mime json", fileName: "", mimeType: "application/json", want: "JSON"},
+		{name: "mime zip", fileName: "", mimeType: "application/zip", want: "ZIP"},
+		{name: "unknown fallback", fileName: "deliverable", mimeType: "application/octet-stream", want: "文件"},
+		{name: "empty fallback", fileName: "", mimeType: "", want: "文件"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatFileSendTypeBadge(tc.fileName, tc.mimeType); got != tc.want {
+				t.Fatalf("formatFileSendTypeBadge(%q, %q) = %q, want %q", tc.fileName, tc.mimeType, got, tc.want)
+			}
+		})
 	}
 }

@@ -264,7 +264,7 @@ func maybeBuildFileSendOpenUIDelta(rawResult string, source string) (*openui.Del
 		"file_size_label": sizeLabel,
 		"file_url":        fileURL,
 	}
-	htmlDoc := buildFileSendCardHTML(initialState, fileName, mimeType, sizeLabel, deliverableID)
+	htmlDoc := buildFileSendCardHTML(initialState, fileName, mimeType, sizeLabel)
 	candidate := openui.Delta{
 		TreeID: treeID,
 		State:  openui.StateComplete,
@@ -350,55 +350,115 @@ func fileSendTreeID(deliverableID, rawResult string) string {
 	return "file-send-" + hex.EncodeToString(sum[:6])
 }
 
-func buildFileSendCardHTML(initialState map[string]any, fileName, mimeType, sizeLabel, deliverableID string) string {
+func isASCIIAlnum(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func formatFileSendTypeBadge(fileName, mimeType string) string {
+	trimmedName := strings.TrimSpace(fileName)
+	if trimmedName != "" {
+		base := trimmedName
+		if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+			base = base[idx+1:]
+		}
+		if dot := strings.LastIndexByte(base, '.'); dot > 0 && dot < len(base)-1 {
+			ext := strings.ToUpper(base[dot+1:])
+			switch ext {
+			case "JPEG":
+				ext = "JPG"
+			case "MARKDOWN":
+				ext = "MD"
+			case "HTM":
+				ext = "HTML"
+			}
+			if len(ext) >= 1 && len(ext) <= 6 && isASCIIAlnum(ext) {
+				return ext
+			}
+		}
+	}
+
+	mime := strings.ToLower(strings.TrimSpace(mimeType))
+	if semi := strings.IndexByte(mime, ';'); semi >= 0 {
+		mime = strings.TrimSpace(mime[:semi])
+	}
+	switch mime {
+	case "application/pdf":
+		return "PDF"
+	case "application/vnd.android.package-archive":
+		return "APK"
+	case "text/markdown":
+		return "MD"
+	case "text/plain":
+		return "TXT"
+	case "text/csv":
+		return "CSV"
+	case "text/html":
+		return "HTML"
+	case "application/json":
+		return "JSON"
+	case "application/zip":
+		return "ZIP"
+	default:
+		return "文件"
+	}
+}
+
+func buildFileSendCardHTML(initialState map[string]any, fileName, mimeType, sizeLabel string) string {
 	stateJSON, err := json.Marshal(initialState)
 	if err != nil {
 		stateJSON = []byte("{}")
 	}
 	safeStateJSON := strings.ReplaceAll(string(stateJSON), "</", "<\\/")
 	escName := html.EscapeString(fileName)
-	escMime := html.EscapeString(mimeType)
+	escTypeBadge := html.EscapeString(formatFileSendTypeBadge(fileName, mimeType))
 	escSize := html.EscapeString(sizeLabel)
-	escID := html.EscapeString(deliverableID)
-
-	idRow := ""
-	if escID != "" {
-		idRow = `<span class="meta-pill">ID ` + escID + `</span>`
-	}
 
 	return `<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#f6f3ec;--surface:#fffdf9;--text:#1f241f;--accent:#3d6b4f;--clay:#b86b4b;--border:#ded8cb;}
+:root{--bg:#f6f3ec;--surface:#fffdf9;--text:#1f241f;--text-muted:#5b6359;--accent:#3d6b4f;--clay:#b86b4b;--border:#ded8cb;}
 *{box-sizing:border-box;}
-body{margin:0;padding:12px;background:var(--bg);color:var(--text);font-family:ui-serif,Georgia,"Times New Roman",serif;line-height:1.45;}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;}
-.eyebrow{font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--clay);font-weight:600;}
-.title{font-size:16px;font-weight:600;color:var(--text);word-break:break-word;margin:0;}
-.meta{display:flex;flex-wrap:wrap;gap:6px;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;font-size:12px;color:var(--text);}
-.meta-pill{background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:2px 9px;}
-.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px;}
-.btn{font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;font-size:12px;font-weight:600;border-radius:8px;padding:7px 12px;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text);}
-.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--surface);}
-.btn-secondary{border-color:var(--clay);color:var(--clay);}
-.status{font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;font-size:12px;color:var(--accent);min-height:16px;word-break:break-all;}
+body{margin:0;padding:0;background:transparent;color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif;font-size:13px;line-height:1.5;}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:12px;}
+.header{display:flex;flex-direction:column;gap:6px;}
+.title{font-family:ui-serif,Georgia,"Times New Roman",serif;font-size:15px;font-weight:600;line-height:1.4;color:var(--text);word-break:break-word;margin:0;}
+.meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;line-height:1.4;color:var(--text);}
+.type-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:var(--bg);border:1px solid var(--border);color:var(--clay);font-size:13px;font-weight:600;letter-spacing:0.03em;}
+.file-size{font-size:13px;font-variant-numeric:tabular-nums;color:var(--text-muted);}
+.actions{display:flex;flex-wrap:wrap;gap:8px;}
+.btn{appearance:none;font-family:inherit;font-size:13px;font-weight:500;line-height:1.2;min-height:40px;padding:8px 14px;border-radius:8px;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text);display:inline-flex;align-items:center;justify-content:center;transition:opacity .15s ease;}
+.btn:active{opacity:0.82;}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--surface);font-weight:600;}
+.btn-secondary{background:var(--bg);border-color:var(--border);color:var(--clay);}
+.status{font-size:13px;line-height:1.45;color:var(--accent);word-break:break-all;}
+.status:empty{display:none;}
 </style>
 </head>
 <body>
 <article class="card">
-  <div class="eyebrow">Deliverable</div>
-  <h1 class="title" id="file-name">` + escName + `</h1>
-  <div class="meta">
-    <span class="meta-pill">` + escMime + `</span>
-    <span class="meta-pill">` + escSize + `</span>` + idRow + `
+  <div class="header">
+    <h1 class="title" id="file-name">` + escName + `</h1>
+    <div class="meta">
+      <span class="type-badge">` + escTypeBadge + `</span>
+      <span class="file-size">` + escSize + `</span>
+    </div>
   </div>
   <div class="actions">
-    <button type="button" class="btn btn-primary" id="btn-download">Download</button>
-    <button type="button" class="btn btn-secondary" id="btn-share">Create Link</button>
-    <button type="button" class="btn" id="btn-inspect">Inspect</button>
+    <button type="button" class="btn btn-primary" id="btn-download">下载文件</button>
+    <button type="button" class="btn btn-secondary" id="btn-share">生成直链</button>
+    <button type="button" class="btn" id="btn-inspect">查看详情</button>
   </div>
   <div class="status" id="status-line" aria-live="polite"></div>
 </article>
@@ -418,19 +478,19 @@ body{margin:0;padding:12px;background:var(--bg);color:var(--text);font-family:ui
         if (res && typeof res.url === 'string' && res.url) {
           setStatus(res.url);
         } else {
-          setStatus('Done');
+          setStatus('已完成');
         }
       }).catch(function(err){
-        setStatus(err && err.message ? err.message : 'Action failed');
+        setStatus(err && err.message ? err.message : '操作失败');
       });
       return;
     }
     if (b && typeof b.sendAction === 'function') {
       b.sendAction({ action_id: actionId, payload: params });
-      setStatus('Requested');
+      setStatus('已发送请求');
       return;
     }
-    setStatus('Unavailable');
+    setStatus('当前环境暂不可用');
   }
   document.getElementById('btn-download').addEventListener('click', function(){
     invokeOrAction('downloadDeliverable', { deliverable_id: state.deliverable_id || '', file_url: state.file_url || '', file_name: state.file_name || '' }, 'download_deliverable');
@@ -442,9 +502,9 @@ body{margin:0;padding:12px;background:var(--bg);color:var(--text);font-family:ui
     var b = bridge();
     if (b && typeof b.sendAction === 'function') {
       b.sendAction({ action_id: 'deliverable_inspect', payload: { deliverable_id: state.deliverable_id || '', file_name: state.file_name || '' } });
-      setStatus('Requested');
+      setStatus('已发送请求');
     } else {
-      setStatus('Unavailable');
+      setStatus('当前环境暂不可用');
     }
   });
 })();
