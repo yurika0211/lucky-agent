@@ -89,7 +89,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 		cfg.Execution = cfg.task.Execution
 	}
-	snapshot.capabilities = cfg.capabilities
+	snapshot.bindToolScope(cfg)
 	journal := checkpointWriter{dir: a.checkpointJournalDir(cfg)}
 	isInvestigate := isProactiveInvestigateMode(cfg, input.RoutingText, task.Description)
 	cp := durableCheckpoint{Version: 1}

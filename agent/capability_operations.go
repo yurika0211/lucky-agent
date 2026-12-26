@@ -188,8 +188,15 @@ func (c *capabilityTurn) load(idx capabilityIndex, kind string, args capabilityA
 func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name, arguments string, autoApprove bool, sess *session.Session, source string) (detailedToolExecutionResult, error) {
 	c := policy.Config.capabilities
 	var out detailedToolExecutionResult
-	if c == nil || !c.allows(name) || (sess != nil && sess.ID != c.session) {
+	sessionID := ""
+	if sess != nil {
+		sessionID = sess.ID
+	}
+	if c == nil || !c.allows(name) || sessionID != c.session || !isCapabilityOperation(name) {
 		return out, fmt.Errorf("capability unavailable in this turn")
+	}
+	if msg, blocked := c.checkCall(a, name); blocked {
+		return out, fmt.Errorf("%s", msg)
 	}
 	var args capabilityArgs
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {

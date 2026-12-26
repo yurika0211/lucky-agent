@@ -49,9 +49,10 @@ func (a *Agent) startCapabilityTurn(cfg *LoopConfig, input string) bool {
 		return false
 	}
 	cfg.capabilities = nil
-	cfg.turn.Provider.capabilities = nil
-	on, _ := strconv.ParseBool(os.Getenv(capabilityRoutingEnv))
-	if !on {
+	cfg.turn.Provider.bindToolScope(*cfg)
+	setting := strings.TrimSpace(os.Getenv(capabilityRoutingEnv))
+	on, _ := strconv.ParseBool(setting)
+	if !on && !strings.EqualFold(setting, "on") {
 		return false
 	}
 	if _, ok := cfg.turn.Provider.provider.(provider.FunctionCallingProvider); !ok {
@@ -80,7 +81,7 @@ func (a *Agent) startCapabilityTurn(cfg *LoopConfig, input string) bool {
 		}
 	}
 	cfg.capabilities = c
-	cfg.turn.Provider.capabilities = c
+	cfg.turn.Provider.bindToolScope(*cfg)
 	return true
 }
 
@@ -129,8 +130,12 @@ func (c *capabilityTurn) initial(a *Agent, input string, cfg LoopConfig) provide
 			}
 		}
 	}
-	if match := a.matchSkillRoute(input); match != nil && match.skill != nil && !match.preferredMissing && match.preferenceErr == nil {
+	if parseDelegationIntent(input).inspectOnly {
+		delete(c.preferred, "subagent")
+	}
+	if match := a.matchSkillRoute(input); match != nil && match.skill != nil && !match.preferredMissing && match.preferenceErr == nil && !(strings.EqualFold(match.skill.Name, "obsidian") && isLuckyAgentMemoryBackendQuestion(input)) {
 		if _, ok := idx["skill:"+match.skill.Name]; ok {
+			a.recordMatchedSkillRoute(match, input)
 			c.preferred["skill_read"] = struct{}{}
 			if match.preferredRun != "" {
 				c.preferred[match.preferredRun] = struct{}{}

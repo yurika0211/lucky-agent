@@ -59,6 +59,9 @@ func (d delegationIntent) block(call provider.ToolCall) (string, bool) {
 		if d.inspectOnly {
 			switch guardStringArg(parseToolCallArgs(call.Arguments), "action") {
 			case "list", "status", "wait", "result":
+				if call.Name != "subagent" {
+					return "No new delegation was requested.", true
+				}
 			default:
 				return "The user did not request a new delegation.", true
 			}
@@ -71,7 +74,7 @@ func (a *Agent) prepareTurnCallOptions(messages []provider.Message, base provide
 	if s.capabilities != nil && !synthesize && len(base.Tools) > 0 {
 		base = s.capabilities.route(a, base)
 	}
-	base = a.filterRegisteredSchemas(base)
+	base = a.filterRegisteredSchemas(base, s.toolSessionID)
 	if s.nativeDelegation && !synthesize {
 		reason := ""
 		switch {

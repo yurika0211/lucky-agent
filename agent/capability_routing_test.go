@@ -238,7 +238,7 @@ func TestCapabilitySkillAndPlugin(t *testing.T) {
 	g.bundles = []*plugins.Bundle{{Manifest: plugins.Manifest{Name: "demo", Version: "1"}}, {Manifest: plugins.Manifest{Name: "untrusted"}}}
 	g.trusted["demo"] = true
 	a.plugins = g
-	cfg, opts := capabilityFixture(t, "你好", a, LoopConfig{SessionID: "first"})
+	cfg, opts := capabilityFixture(t, "你好", a, LoopConfig{})
 	if _, err := a.chatLoopIteration(context.Background(), nil, opts, false, cfg.turn.Provider); err != nil {
 		t.Fatal(err)
 	}

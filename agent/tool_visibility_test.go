@@ -34,7 +34,7 @@ func TestModelVisibilityFinalRequest(t *testing.T) {
 	if len(p.opts.Tools) != 1 || !toolNamesIn(p.opts.Tools)["subagent"] || forcedToolChoiceName(p.opts.ToolChoice) != "" {
 		t.Fatalf("sent %v choice=%v", toolNamesFromSchemas(p.opts.Tools), p.opts.ToolChoice)
 	}
-	if _, blocked := a.modelCallBlocked(nil, provider.ToolCall{Name: hidden.Name}); !blocked {
+	if _, blocked := a.modelCallBlocked(nil, provider.ToolCall{Name: hidden.Name}, ""); !blocked {
 		t.Fatal("hidden call allowed")
 	}
 	if a.tools.Count() != 4 || len(a.tools.ListModelVisible()) != 2 {

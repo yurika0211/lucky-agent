@@ -19,12 +19,22 @@ type providerSnapshot struct {
 	budget           *modelRequestBudget
 	requiredTools    []string
 	nativeDelegation bool
+	toolSessionID    string
 	capabilities     *capabilityTurn
 	primaryVision    *bool
 	provider         provider.Provider
 	model            string
 	apiBase          string
 	requestTimeout   time.Duration
+}
+
+// The same snapshot feeds synchronous, streaming and durable dispatch.
+func (s *providerSnapshot) bindToolScope(cfg LoopConfig) {
+	s.capabilities = cfg.capabilities
+	s.toolSessionID = cfg.SessionID
+	if cfg.turn != nil && cfg.turn.Session != "" {
+		s.toolSessionID = cfg.turn.Session
+	}
 }
 
 func (s providerSnapshot) valid() bool {

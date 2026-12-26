@@ -51,7 +51,7 @@ func (a *Agent) buildLoopCallOptions(userInput string, loopCfg LoopConfig) provi
 	modelTools := fcMgr.BuildTools()
 	opts := a.buildFunctionCallOptionsForInput(userInput, modelTools)
 	opts = a.appendEphemeralToolSchemas(opts, loopCfg.SessionID)
-	return applyToolAllowlist(a.filterRegisteredSchemas(opts), loopCfg)
+	return applyToolAllowlist(a.filterRegisteredSchemas(opts, loopCfg.SessionID), loopCfg)
 }
 
 func applyToolAllowlist(opts provider.CallOptions, cfg LoopConfig) provider.CallOptions {

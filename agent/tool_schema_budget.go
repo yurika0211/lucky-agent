@@ -163,16 +163,18 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 	if len(selected) == 0 {
 		return opts, fmt.Errorf("no tool schema fits the %d-token schema allocation within context input budget %d", limit, b.limit)
 	}
-	logger.Info("tool schema budget trimmed request",
-		"kept", len(selected),
-		"dropped", len(dropped),
-		"schema_tokens", used,
-		"schema_limit", limit,
-	)
-	logger.Debug("tool schema budget choices",
-		"kept_tools", strings.Join(kept, ","),
-		"dropped_tools", strings.Join(dropped, ","),
-	)
+	if len(dropped) > 0 {
+		logger.Info("tool schema budget trimmed request",
+			"kept", len(selected),
+			"dropped", len(dropped),
+			"schema_tokens", used,
+			"schema_limit", limit,
+		)
+		logger.Debug("tool schema budget choices",
+			"kept_tools", strings.Join(kept, ","),
+			"dropped_tools", strings.Join(dropped, ","),
+		)
+	}
 	tools := make([]map[string]any, 0, len(selected))
 	for i, schema := range opts.Tools {
 		if selected[i] {

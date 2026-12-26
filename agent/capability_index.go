@@ -7,7 +7,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
@@ -35,7 +34,7 @@ type capabilityEntry struct {
 }
 
 func (e capabilityEntry) schema() map[string]any {
-	if e.registered != nil {
+	if e.ephemeral == nil && e.registered != nil {
 		return e.registered.ToOpenAIFormat()
 	}
 	return e.ephemeral
@@ -71,7 +70,7 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 	collisions := map[string]bool{}
 	for _, t := range a.tools.ListModelVisible() {
 		wire := tool.ToOpenAIName(t.Name)
-		if !c.allows(t.Name) || !modelToolVisible(a.tools, t.Name) || !modelToolVisible(a.tools, wire) {
+		if isCapabilityOperation(wire) || !c.allows(t.Name) || !modelToolVisible(a.tools, t.Name) || !modelToolVisible(a.tools, wire) {
 			continue
 		}
 		id := "tool:" + wire
@@ -91,21 +90,25 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 			}
 			if _, ok := owners[owner]; ok {
 				entry.Plugin = owner
+				entry.Version = owners[owner]
 			} else if t.Category == pluginCategory && t.Source != "" {
 				continue
 			}
 		}
 		idx[id] = entry
 	}
-	for _, s := range a.appendEphemeralToolSchemas(provider.CallOptions{}, c.session).Tools {
-		name := functionToolNameFromSchema(s)
-		if _, exists := a.tools.Get(name); exists || name == "" || !c.allows(name) || isCapabilityOperation(name) {
+	for name, s := range a.scopedSchemas(c.session) {
+		if !c.allows(name) || isCapabilityOperation(name) {
+			continue
+		}
+		registered, ok := a.tools.Get(name)
+		if !ok {
 			continue
 		}
 		fn, _ := s["function"].(map[string]any)
 		description, _ := fn["description"].(string)
 		id := "tool:" + name
-		idx[id] = capabilityEntry{name: name, ephemeral: s, capabilityDescriptor: capabilityDescriptor{ID: id, Kind: "tool", Summary: briefCapability(description)}}
+		idx[id] = capabilityEntry{name: name, ephemeral: s, capabilityVersion: capabilityVersion{registered: registered}, capabilityDescriptor: capabilityDescriptor{ID: id, Kind: "tool", Summary: briefCapability(description)}}
 	}
 	if _, ok := idx["tool:skill_read"]; ok && c.allows("skill_load") {
 		for _, skill := range a.snapshotSkills() {
@@ -113,8 +116,20 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 				continue
 			}
 			owner, _, plugin := strings.Cut(skill.Name, ":")
+			var version string
+			tags := strings.Join(skill.Aliases, " ")
 			if !plugin {
 				owner = ""
+				if registry := a.SkillRegistry(); registry != nil {
+					meta, ok := registry.Get(skill.Name)
+					if !ok || meta.State != tool.SkillEnabled {
+						continue
+					}
+					version = meta.Version
+					for k, v := range meta.Labels {
+						tags += " " + k + " " + v
+					}
+				}
 			} else if _, ok := owners[owner]; !ok {
 				continue
 			}
@@ -124,11 +139,12 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 				delete(idx, id)
 				continue
 			}
-			entry := capabilityEntry{name: skill.Name, tags: strings.Join(skill.Aliases, " "),
-				capabilityDescriptor: capabilityDescriptor{ID: id, Kind: "skill", Plugin: owner, Summary: briefCapability(cmp.Or(skill.Summary, skill.Description))},
+			entry := capabilityEntry{name: skill.Name, tags: tags,
+				capabilityDescriptor: capabilityDescriptor{ID: id, Kind: "skill", Plugin: owner, Version: version, Summary: briefCapability(cmp.Or(skill.Summary, skill.Description))},
 				capabilityVersion:    capabilityVersion{skill: skill}}
 			if plugin {
 				entry.generation = generation
+				entry.Version = owners[owner]
 			}
 			idx[id] = entry
 		}
