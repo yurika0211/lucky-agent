@@ -101,18 +101,6 @@ func (c *capabilityTurn) initial(a *Agent, input string, cfg LoopConfig) provide
 	c.setPolicy(cfg)
 	idx := c.index(a)
 	opts := provider.CallOptions{ToolChoice: "auto"}
-	for _, name := range capabilityOperations {
-		if !c.allows(name) {
-			continue
-		}
-		if name == "skill_load" || name == "plugin_load" {
-			kind := strings.TrimSuffix(name, "_load")
-			if len(idx.search("", kind, 1)) == 0 {
-				continue
-			}
-		}
-		opts.Tools = append(opts.Tools, capabilitySchema(name))
-	}
 	for _, hit := range idx.search(input, "tool", c.countLimit) {
 		if hit.score >= 8 {
 			c.preferred[hit.entry.name] = struct{}{}
@@ -146,26 +134,30 @@ func (c *capabilityTurn) initial(a *Agent, input string, cfg LoopConfig) provide
 			}
 		}
 	}
-	return c.route(a, opts)
+	return c.route(a, opts, idx)
 }
 
 // Rebuild from current visibility before each request. A registry replacement
 // invalidates loads even when the replacement reuses an identical wire name.
-func (c *capabilityTurn) route(a *Agent, base provider.CallOptions) provider.CallOptions {
+func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabilityIndex) provider.CallOptions {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	idx := c.index(a)
 	c.offered = map[string]capabilityVersion{}
 	var schemas []map[string]any
-	for _, schema := range base.Tools {
-		name := functionToolNameFromSchema(schema)
-		if !isCapabilityOperation(name) || !c.allows(name) {
+	// The host can publish or retire skills and plugins between model calls.
+	// Recompute the available loaders together with their targets.
+	kinds := map[string]bool{"tool": true}
+	for _, e := range idx {
+		kinds[e.Kind] = true
+	}
+	for _, name := range capabilityOperations {
+		if !c.allows(name) || name != "capability_find" && !kinds[strings.TrimSuffix(name, "_load")] {
 			continue
 		}
 		if _, exists := a.tools.Get(name); exists {
 			continue
 		}
-		schemas = append(schemas, schema)
+		schemas = append(schemas, capabilitySchema(name))
 		c.offered[name] = capabilityVersion{}
 	}
 	add := func(name string) {

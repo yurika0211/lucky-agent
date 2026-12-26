@@ -14,6 +14,27 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
+func TestCapabilityHotReloadLoaderAvailability(t *testing.T) {
+	a, p := routingFixture(2)
+	cfg, base := capabilityFixture(t, "你好", a, LoopConfig{})
+	send := func(want bool) {
+		if _, err := a.chatLoopIteration(context.Background(), nil, base, false, cfg.turn.Provider); err != nil {
+			t.Fatal(err)
+		}
+		if toolNamesIn(p.opts.Tools)["skill_load"] != want {
+			t.Fatalf("skill loader expected=%v", want)
+		}
+	}
+	send(false)
+	a.tools.Register(&tool.Tool{Name: "skill_read"})
+	a.skills = []*tool.SkillInfo{{Name: "example", Available: true}}
+	send(true)
+	if err := a.tools.Disable("skill_read"); err != nil {
+		t.Fatal(err)
+	}
+	send(false)
+}
+
 func TestCapabilityStreamLoad(t *testing.T) {
 	for _, mode := range []string{"native", "simulated"} {
 		t.Run(mode, func(t *testing.T) {
