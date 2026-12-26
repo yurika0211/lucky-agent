@@ -9,6 +9,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/contextx"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
 // Core tools break ties only after relevance and cost. A fixed-name preference
@@ -50,12 +51,12 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 		}
 	}
 	text := query.String()
-	required := makeToolNameSet(a.extractRequiredToolNames(text))
-	if required == nil {
-		required = map[string]struct{}{}
+	required := map[string]struct{}{}
+	for _, name := range a.extractRequiredToolNames(text) {
+		required[tool.ToOpenAIName(name)] = struct{}{}
 	}
 	for _, name := range turnRequired {
-		required[name] = struct{}{}
+		required[tool.ToOpenAIName(name)] = struct{}{}
 	}
 	if forced := forcedToolChoiceName(opts.ToolChoice); forced != "" {
 		required[forced] = struct{}{}
@@ -84,6 +85,9 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 		return opts, fmt.Errorf("current task and pinned instructions exceed context input budget %d", b.limit)
 	}
 	limit := b.limit / 3
+	if b.schemaLimit > 0 {
+		limit = min(limit, b.schemaLimit)
+	}
 	if limit > available {
 		limit = available
 	}
@@ -118,7 +122,7 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 	if mandatory > limit {
 		limit = mandatory
 	}
-	if estimateToolSchemas(b.est, opts.Tools) <= limit {
+	if (b.countLimit <= 0 || len(opts.Tools) <= b.countLimit) && estimateToolSchemas(b.est, opts.Tools) <= limit {
 		return opts, nil
 	}
 	// Admit relevant schemas first, then fill gaps with smaller peers. A
@@ -142,7 +146,7 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 	selected := make(map[int]bool, len(entries))
 	used := 0
 	for _, item := range entries {
-		if item.required || used+item.cost <= limit {
+		if item.required || ((b.countLimit <= 0 || len(selected) < b.countLimit) && used+item.cost <= limit) {
 			selected[item.index] = true
 			used += item.cost
 		}
@@ -159,16 +163,18 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 	if len(selected) == 0 {
 		return opts, fmt.Errorf("no tool schema fits the %d-token schema allocation within context input budget %d", limit, b.limit)
 	}
-	logger.Info("tool schema budget trimmed request",
-		"kept", len(selected),
-		"dropped", len(dropped),
-		"schema_tokens", used,
-		"schema_limit", limit,
-	)
-	logger.Debug("tool schema budget choices",
-		"kept_tools", strings.Join(kept, ","),
-		"dropped_tools", strings.Join(dropped, ","),
-	)
+	if len(dropped) > 0 {
+		logger.Info("tool schema budget trimmed request",
+			"kept", len(selected),
+			"dropped", len(dropped),
+			"schema_tokens", used,
+			"schema_limit", limit,
+		)
+		logger.Debug("tool schema budget choices",
+			"kept_tools", strings.Join(kept, ","),
+			"dropped_tools", strings.Join(dropped, ","),
+		)
+	}
 	tools := make([]map[string]any, 0, len(selected))
 	for i, schema := range opts.Tools {
 		if selected[i] {

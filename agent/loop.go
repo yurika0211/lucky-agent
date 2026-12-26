@@ -144,7 +144,8 @@ type LoopConfig struct {
 	RunID                  string              // one user turn, shared by its tool results
 	// turn is the admitted slice for this call. Nil on paths that have not
 	// entered ResourceOwner. It is not a second copy of the session.
-	turn *TurnContext
+	turn         *TurnContext
+	capabilities *capabilityTurn
 	// task is set only for a durable or foreground slice. Ordinary chat leaves it nil.
 	task              *TaskExecutionContext
 	Profile           RequestProfile // resource profile selected before tool gating
@@ -1479,7 +1480,16 @@ func (a *Agent) extractRequiredToolNames(input string) []string {
 	}
 
 	var hits []hit
-	for _, t := range a.tools.ListEnabled() {
+	for _, t := range a.tools.ListModelVisible() {
+		if !modelToolVisible(a.tools, t.Name) {
+			continue
+		}
+		if t.Name == "subagent" {
+			if d := parseDelegationIntent(input); d.requested {
+				hits = append(hits, hit{name: t.Name, pos: d.position})
+			}
+			continue
+		}
 		searchFrom := 0
 		for {
 			idx := strings.Index(input[searchFrom:], t.Name)
@@ -1574,7 +1584,7 @@ func toolMentionNegated(input string, pos int) bool {
 		return false
 	}
 	negatives := []string{
-		"不要调用", "不要用", "别调用", "别用", "禁止调用", "禁止用",
+		"不要使用", "禁止使用", "别使用", "不要调用", "不要用", "别调用", "别用", "禁止调用", "禁止用",
 		"不能调用", "不能用", "不可调用", "不可用", "不用调用",
 		"do not call", "do not use", "don't call", "don't use", "never call", "never use",
 	}

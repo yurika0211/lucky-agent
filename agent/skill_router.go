@@ -104,7 +104,7 @@ func (a *Agent) skillRouteHint(userInput string, opts skillRouteOptions, record 
 		candidates := a.skillRouteCandidates(userInput)
 		if len(candidates) >= 2 {
 			lines = append(lines, fmt.Sprintf("- No long-term preference is available. Candidate skills are %q and %q.", candidates[0].skill.Name, candidates[1].skill.Name))
-			if a.hasModelVisibleTool(skillComparisonToolName) {
+			if a.hasModelVisibleToolExcept(skillComparisonToolName, opts.DisabledTools) {
 				lines = append(lines, "- If and only if the task is idempotent and safe to repeat, call skill_compare with these two candidates and safe_to_repeat=true. It runs isolated children, compares completion evidence first, then score = cost × time; an incomplete, partial, failed, or unmeasured result cannot win. Never double-run messages, deployments, purchases, or other non-idempotent effects; choose one instead.")
 			} else {
 				lines = append(lines, "- If and only if the task is idempotent and safe to repeat, run both candidates with the same goal and comparable budget in isolated child tasks. Compare completion evidence first, then compare score = cost × time; an incomplete or partial result cannot win. Never double-run messages, deployments, purchases, or other non-idempotent effects; choose one instead.")
@@ -389,8 +389,7 @@ func (a *Agent) hasModelVisibleToolExcept(name string, disabled []string) bool {
 	if toolNameInSet(makeToolNameSet(disabled), name) {
 		return false
 	}
-	t, ok := a.tools.Get(name)
-	return ok && t != nil && t.Enabled && !t.HiddenFromModel
+	return modelToolVisible(a.tools, name)
 }
 
 func (a *Agent) visibleSkillRunTool(skillName string, disabled []string) string {
@@ -415,10 +414,10 @@ func (a *Agent) buildFunctionCallOptionsForInput(userInput string, tools []map[s
 
 	if required := a.extractRequiredToolNames(userInput); len(required) > 0 {
 		filtered := make([]map[string]any, 0, len(required))
+		// Intersect the caller's catalog. Never reconstruct a schema from a
+		// registry lookup, which could expand a restricted or stale snapshot.
 		for _, name := range required {
-			if t, ok := a.tools.Get(name); ok && t.Enabled {
-				filtered = append(filtered, t.ToOpenAIFormat())
-			}
+			filtered = append(filtered, filterFunctionToolsByName(tools, tool.ToOpenAIName(name))...)
 		}
 		if len(filtered) > 0 {
 			callOpts.Tools = filtered

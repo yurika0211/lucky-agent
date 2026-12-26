@@ -59,7 +59,7 @@ agent, err := sdk.New(sdk.Config{
 - **会话回顾**：Agent 在回合完成后异步生成一句同语言回顾，runtime 持久化，Android 和 CLI 复用展示；需要配套 runtime/app 版本。见[生成与展示边界](docs/session-recap.md)。
 - **长期记忆**：用 Obsidian-compatible Markdown vault 保存用户画像、事实、规则、决策和会话轨迹。
 - **RAG 知识库**：索引项目文档、个人笔记和运维资料，并在 Agent 运行时检索。
-- **工具与技能**：支持内置工具、技能加载、技能安装、MCP 和 OpenCLI。
+- **工具与技能**：支持内置工具、技能加载、技能安装、MCP 和 OpenCLI。可选用[按需发现与加载能力](docs/capability-routing.md)减少请求中的工具定义。
 - **独立插件**：安装和管理包含 Skills、命令、Agent 预设、MCP 与工具 Hooks 的插件包，支持显式 marketplace。见[插件接入说明](docs/plugin-module.md)。
 - **多平台入口**：支持 Telegram、QQ Official、NapCat、飞书、微信和 OpenClaw Weixin。
 - **外部客户端**：会话、工具轨迹、Memory Graph、技能、插件管理和网关通过 HTTP API 提供。安卓“资源与连接 → 插件”支持查看、安装、更新、启停及卸载，变更重启服务后生效。手机工作区在独立仓库 `luckyagent-android`。
