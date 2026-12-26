@@ -237,7 +237,7 @@ func (a *Agent) maybeOfferCompactPrecompute(ctx context.Context, sess *session.S
 	estimated := estimateProviderMessages(est, append(append([]provider.Message{}, raw...), provider.Message{Role: "user", Content: routingText}))
 	ceiling := a.contextInputLimit()
 	anchor := compactAnchor(raw)
-	a.maybeStartCompactPrecompute(ctx, sess.ID, anchor, compactModelName(a.resolveCompactProvider(turnProvider)), estimated, ceiling, raw, turnProvider)
+	a.maybeStartCompactPrecompute(ctx, sess.ID, anchor, estimated, ceiling, raw, turnProvider)
 }
 
 func (a *Agent) autoCompactConfig() config.ContextConfig {

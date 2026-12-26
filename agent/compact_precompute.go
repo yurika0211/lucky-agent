@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -12,8 +13,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/session"
 )
 
-// The published runtime ContextConfig cannot carry these keys. They live in
-// config.example.json and are read here with the defaults from #528.
+// Precompute defaults from #528, including the assumed provider cache lifetime.
 const (
 	defaultCompactBackground            = true
 	defaultCompactPrecomputeLeadTokens  = 60000
@@ -91,12 +91,17 @@ func (a *Agent) compactSettings() compactSettings {
 		fromDefault = append(fromDefault, "compact_precompute_max_failures")
 	}
 	if resolved.CacheMarginSeconds != def.CacheMarginSeconds {
-		settings.CacheMargin = time.Duration(resolved.CacheMarginSeconds) * time.Second
+		settings.CacheMargin = compactConfigDuration(resolved.CacheMarginSeconds)
 	} else if n, ok := compactExtraInt(extra, "context.compact_cache_margin_seconds"); ok && n >= 0 {
-		settings.CacheMargin = time.Duration(n) * time.Second
+		settings.CacheMargin = compactConfigDuration(n)
 		legacy = append(legacy, "compact_cache_margin_seconds")
 	} else {
 		fromDefault = append(fromDefault, "compact_cache_margin_seconds")
+	}
+	if n, ok := compactExtraInt(extra, "context.compact_cache_lifetime_seconds"); ok && n > 0 {
+		settings.CacheLifetime = compactConfigDuration(n)
+	} else {
+		fromDefault = append(fromDefault, "compact_cache_lifetime_seconds")
 	}
 	if resolved.KeepTokens != def.KeepTokens {
 		settings.KeepTokens = resolved.KeepTokens
@@ -126,6 +131,7 @@ func compactDefaultKeys() []string {
 		"compact_precompute_lead_tokens",
 		"compact_precompute_max_failures",
 		"compact_cache_margin_seconds",
+		"compact_cache_lifetime_seconds",
 		"compact_keep_tokens",
 		"compact_chunk_fallback",
 	}
@@ -138,6 +144,7 @@ func (a *Agent) logCompactSettings(settings compactSettings, reason string, from
 			"precompute_lead_tokens", settings.LeadTokens,
 			"precompute_max_failures", settings.MaxFailures,
 			"cache_margin_seconds", int(settings.CacheMargin / time.Second),
+			"cache_lifetime_seconds", int(settings.CacheLifetime / time.Second),
 			"keep_tokens", settings.KeepTokens,
 			"chunk_fallback", settings.ChunkFallback,
 		}
@@ -175,18 +182,16 @@ func compactExtraBool(extra map[string]string, key string, fallback bool) bool {
 }
 
 func compactExtraInt(extra map[string]string, key string) (int, bool) {
-	raw, ok := extra[key]
-	if !ok {
-		return 0, false
+	n, err := strconv.ParseUint(strings.TrimSpace(extra[key]), 10, strconv.IntSize-1)
+	return int(n), err == nil
+}
+
+func compactConfigDuration(seconds int) time.Duration {
+	const maxDuration = time.Duration(1<<63 - 1)
+	if int64(seconds) > int64(maxDuration/time.Second) {
+		return maxDuration
 	}
-	n := 0
-	for _, r := range strings.TrimSpace(raw) {
-		if r < '0' || r > '9' {
-			return 0, false
-		}
-		n = n*10 + int(r-'0')
-	}
-	return n, true
+	return time.Duration(max(seconds, 0)) * time.Second
 }
 
 // precomputedCompact is one in-memory summary for one session anchor.
@@ -205,13 +210,12 @@ type precomputedCompact struct {
 }
 
 type compactPrecomputeState struct {
-	mu            sync.Mutex
-	current       map[string]*precomputedCompact
-	failures      map[string]int
-	stopped       map[string]bool
-	generation    map[string]uint64
-	measuredAt    map[string]time.Time
-	cacheLifetime time.Duration
+	mu         sync.Mutex
+	current    map[string]*precomputedCompact
+	failures   map[string]int
+	stopped    map[string]bool
+	generation map[string]uint64
+	measuredAt map[string]time.Time
 	// logOnce keeps the resolved-settings line to one per Agent, not one per
 	// process, without adding a field to Agent itself.
 	logOnce sync.Once
@@ -279,12 +283,6 @@ func (a *Agent) recordMeasuredPromptUsage(sessionID string, usage *provider.Toke
 	}
 	_ = usage
 	a.noteMeasuredPrompt(sessionID, time.Now())
-	if ttl := a.modelCacheLifetime(); ttl > 0 {
-		state := a.compactPrecompute()
-		state.mu.Lock()
-		state.cacheLifetime = ttl
-		state.mu.Unlock()
-	}
 }
 
 // sessionIDOf is the nil-safe session id used by every caller that records a
@@ -294,20 +292,6 @@ func sessionIDOf(sess *session.Session) string {
 		return ""
 	}
 	return strings.TrimSpace(sess.ID)
-}
-
-func (a *Agent) modelCacheLifetime() time.Duration {
-	if a == nil || a.cfg == nil {
-		return 0
-	}
-	cfg := a.cfg.Get()
-	if cfg == nil {
-		return 0
-	}
-	if n, ok := compactExtraInt(cfg.Extra, "context.compact_cache_lifetime_seconds"); ok && n > 0 {
-		return time.Duration(n) * time.Second
-	}
-	return 0
 }
 
 func (a *Agent) invalidatePrecomputedCompact(sessionID, reason string) {
@@ -329,7 +313,7 @@ func (a *Agent) invalidatePrecomputedCompact(sessionID, reason string) {
 
 // maybeStartCompactPrecompute starts one background summary when the context
 // is within the lead of the ceiling. Manual compact does not call this.
-func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anchor, model string, estimated, ceiling int, messages []provider.Message, turnProvider providerSnapshot) {
+func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anchor string, estimated, ceiling int, messages []provider.Message, turnProvider providerSnapshot) {
 	if a == nil || sessionID == "" || anchor == "" || len(messages) == 0 {
 		return
 	}
@@ -337,11 +321,12 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 	if !settings.Background {
 		return
 	}
+	lead := min(settings.LeadTokens, max(ceiling, 0)/2)
+	if estimated < ceiling-lead {
+		return
+	}
 	state := a.compactPrecompute()
 	state.mu.Lock()
-	if state.cacheLifetime > 0 {
-		settings.CacheLifetime = state.cacheLifetime
-	}
 	if state.stopped[sessionID] {
 		state.mu.Unlock()
 		return
@@ -356,32 +341,23 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 		logger.Info("compact precompute skipped: no measurement", "session_id", sessionID, "reason", "no measurement")
 		return
 	}
-	if time.Since(measured) > settings.CacheLifetime-settings.CacheMargin {
+	if age := time.Since(measured); age >= settings.CacheLifetime-settings.CacheMargin {
 		state.mu.Unlock()
-		logger.Info("compact precompute skipped: cache expired", "session_id", sessionID, "reason", "measured prompt response is older than cache lifetime minus margin")
-		return
-	}
-	lead := settings.LeadTokens
-	cycle := ceiling
-	if cycle < 0 {
-		cycle = 0
-	}
-	if half := cycle / 2; half < lead {
-		lead = half
-	}
-	if estimated < ceiling-lead {
-		state.mu.Unlock()
+		logger.Info("compact precompute skipped: cache expired",
+			"session_id", sessionID, "measured_age_seconds", age.Seconds(),
+			"cache_lifetime_seconds", settings.CacheLifetime.Seconds(), "cache_margin_seconds", settings.CacheMargin.Seconds())
 		return
 	}
 	state.generation[sessionID]++
 	generation := state.generation[sessionID]
-	job := &precomputedCompact{anchor: anchor, model: model, tailLimit: settings.KeepTokens, done: make(chan struct{})}
+	job := &precomputedCompact{anchor: anchor, tailLimit: settings.KeepTokens, done: make(chan struct{})}
 	state.current[sessionID] = job
 	state.mu.Unlock()
 
 	go func() {
 		defer close(job.done)
-		summary, evidence, source, err := a.summarizeCompactRange(context.WithoutCancel(ctx), messages, turnProvider, CompactSessionOptions{})
+		snap := a.resolveCompactProvider(turnProvider)
+		summary, evidence, source, err := a.summarizeCompactRange(context.WithoutCancel(ctx), messages, snap, CompactSessionOptions{})
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		if state.generation[sessionID] != generation {
@@ -398,6 +374,7 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 			return
 		}
 		state.failures[sessionID] = 0
+		job.model = compactModelName(snap)
 		job.summary = summary
 		job.evidence = evidence
 		job.source = source

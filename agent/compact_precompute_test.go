@@ -85,7 +85,7 @@ func TestPrecomputeSkipsWhenMeasuredPromptIsOlderThanCache(t *testing.T) {
 	agent.precompute.mu.Lock()
 	agent.precompute.measuredAt["s"] = time.Now().Add(-6 * time.Minute)
 	agent.precompute.mu.Unlock()
-	agent.maybeStartCompactPrecompute(context.Background(), "s", "anchor", "grok", 100, 100, []provider.Message{{Role: "user", Content: "stay"}}, providerSnapshot{})
+	agent.maybeStartCompactPrecompute(context.Background(), "s", "anchor", 100, 100, []provider.Message{{Role: "user", Content: "stay"}}, providerSnapshot{})
 	if agent.precompute.current["s"] != nil {
 		t.Fatal("stale measured prompt started a precompute")
 	}
@@ -94,7 +94,7 @@ func TestPrecomputeSkipsWhenMeasuredPromptIsOlderThanCache(t *testing.T) {
 func TestPrecomputeMeasurementGatesStart(t *testing.T) {
 	messages := []provider.Message{{Role: "user", Content: "stay"}}
 	start := func(agent *Agent, id string) {
-		agent.maybeStartCompactPrecompute(context.Background(), id, "anchor", "grok", 100, 100, messages, providerSnapshot{provider: &staticChatProvider{content: validCompactSummaryText()}, model: "grok"})
+		agent.maybeStartCompactPrecompute(context.Background(), id, "anchor", 100, 100, messages, providerSnapshot{provider: &staticChatProvider{content: validCompactSummaryText()}, model: "grok"})
 	}
 
 	missing := &Agent{}
@@ -122,6 +122,53 @@ func TestPrecomputeMeasurementGatesStart(t *testing.T) {
 	fresh.waitPrecompute("fresh")
 }
 
+func TestPrecomputeUsesCurrentCacheLifetimeAndMargin(t *testing.T) {
+	mgr, err := config.NewManagerWithDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &staticChatProvider{content: validCompactSummaryText()}
+	a := &Agent{cfg: mgr, contextEst: contextx.NewTokenEstimator(4096)}
+	messages := []provider.Message{{Role: "user", Content: "stay"}}
+	start := func(id string, age time.Duration) bool {
+		a.noteMeasuredPrompt(id, time.Now().Add(-age))
+		a.maybeStartCompactPrecompute(t.Context(), id, "anchor", 100, 100, messages, providerSnapshot{provider: p, model: "grok"})
+		a.waitPrecompute(id)
+		state := a.compactPrecompute()
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		job := state.current[id]
+		return job != nil && job.ready
+	}
+	set := func(key, value string) {
+		t.Helper()
+		if err := mgr.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if start("default-margin", 280*time.Second) {
+		t.Fatal("default margin admitted a nearly expired measurement")
+	}
+	set("context.compact_cache_margin_seconds", "5")
+	if !start("small-margin", 280*time.Second) {
+		t.Fatal("smaller margin did not admit a nearly expired measurement")
+	}
+	if start("expired", 310*time.Second) {
+		t.Fatal("smaller margin admitted an expired measurement")
+	}
+
+	set("context.compact_cache_lifetime_seconds", "360")
+	if !start("live-lifetime-override", 310*time.Second) {
+		t.Error("current lifetime override was ignored before another completed model round")
+	}
+	a.recordMeasuredPromptUsage("recorded", nil)
+	set("context.compact_cache_lifetime_seconds", "0")
+	if start("removed-lifetime-override", 310*time.Second) {
+		t.Error("removed lifetime override still applied after config changed")
+	}
+}
+
 func TestPrecomputeStopsAfterTwoFailures(t *testing.T) {
 	agent := &Agent{
 		provider:   &staticChatProvider{name: "fail", err: context.DeadlineExceeded},
@@ -130,11 +177,11 @@ func TestPrecomputeStopsAfterTwoFailures(t *testing.T) {
 	}
 	messages := []provider.Message{{Role: "user", Content: "again"}}
 	for i := 0; i < 2; i++ {
-		agent.maybeStartCompactPrecompute(context.Background(), "s", compactAnchor(messages)+string(rune('a'+i)), "grok", 100, 100, messages, providerSnapshot{provider: agent.provider, model: "grok"})
+		agent.maybeStartCompactPrecompute(context.Background(), "s", compactAnchor(messages)+string(rune('a'+i)), 100, 100, messages, providerSnapshot{provider: agent.provider, model: "grok"})
 		agent.waitPrecompute("s")
 	}
 	before := agent.precompute.generation["s"]
-	agent.maybeStartCompactPrecompute(context.Background(), "s", "later", "grok", 100, 100, messages, providerSnapshot{provider: agent.provider, model: "grok"})
+	agent.maybeStartCompactPrecompute(context.Background(), "s", "later", 100, 100, messages, providerSnapshot{provider: agent.provider, model: "grok"})
 	if agent.precompute.current["s"] != nil || agent.precompute.generation["s"] != before {
 		t.Fatal("precompute continued after two failures")
 	}
@@ -658,13 +705,12 @@ func TestPrecomputeLifecycleGeneratesCachesConsumesAndCommits(t *testing.T) {
 	}
 	a.noteMeasuredPrompt(sess.ID, time.Now())
 	turnProvider := a.baseProviderSnapshot()
-	model := compactModelName(a.resolveCompactProvider(turnProvider))
 	ceiling := estimateProviderMessages(a.contextEst, raw)
 	if ceiling < 2 {
 		ceiling = 2
 	}
 	callsBefore := prov.calls.Load()
-	a.maybeStartCompactPrecompute(context.Background(), sess.ID, compactAnchor(raw), model, ceiling, ceiling, raw, turnProvider)
+	a.maybeStartCompactPrecompute(context.Background(), sess.ID, compactAnchor(raw), ceiling, ceiling, raw, turnProvider)
 
 	deadline := time.Now().Add(5 * time.Second)
 	var job *precomputedCompact
@@ -827,18 +873,18 @@ func TestLoopRuntimeRecordsMeasurementWithoutUsage(t *testing.T) {
 	snap := providerSnapshot{provider: agent.provider, model: "grok"}
 
 	recordRuntimeUsage(runtime, "loop-session", nil, 0, false)
-	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", "grok", 100, 100, messages, snap)
+	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", 100, 100, messages, snap)
 	if precomputedJobOf(agent, "loop-session") != nil {
 		t.Fatal("incomplete loop runtime usage recorded a measurement")
 	}
 
 	recordRuntimeUsage(runtime, "loop-session", nil, 0, true)
-	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", "grok", 100, 100, messages, snap)
+	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", 100, 100, messages, snap)
 	defer agent.waitPrecompute("loop-session")
 	if precomputedJobOf(agent, "loop-session") == nil {
 		t.Fatal("loop end with nil usage did not record this session")
 	}
-	agent.maybeStartCompactPrecompute(context.Background(), "other", "anchor", "grok", 100, 100, messages, snap)
+	agent.maybeStartCompactPrecompute(context.Background(), "other", "anchor", 100, 100, messages, snap)
 	if precomputedJobOf(agent, "other") != nil {
 		t.Fatal("loop measurement was stored on another session")
 	}
@@ -929,7 +975,7 @@ func TestCompactPrecomputeConcurrentLifecycle(t *testing.T) {
 			}
 			for i := 0; i < iters; i++ {
 				agent.noteMeasuredPrompt(sid, time.Now())
-				agent.maybeStartCompactPrecompute(context.Background(), sid, anchor, "grok", 100, 100, messages, snap)
+				agent.maybeStartCompactPrecompute(context.Background(), sid, anchor, 100, 100, messages, snap)
 				agent.takePrecomputedCompact(sid, anchor, "grok", 10, 15000)
 				agent.waitPrecompute(sid)
 				if i%5 == 0 {

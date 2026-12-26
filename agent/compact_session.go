@@ -162,9 +162,11 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	var evidence string
 	var observed *compactSummaryObservation
 	anchor := compactAnchor(compactInput)
-	model := compactModelName(a.resolveCompactProvider(turnProvider))
-	tailTokens := estimateProviderMessages(est, retained)
 	manual := strings.Contains(trigger, "manual")
+	var compactProvider providerSnapshot
+	if !opts.ForceLocal {
+		compactProvider = a.resolveCompactProvider(turnProvider)
+	}
 	if opts.ForceLocal {
 		summarySource = "local"
 		summary = generateLocalCompactSummary(compactInput, est)
@@ -180,14 +182,15 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 		}
 		evidence = compactEvidenceBlock(compactInput)
 	} else if !manual {
-		if swapped, swappedEvidence, swappedSource, ok := a.takePrecomputedCompact(sess.ID, anchor, model, tailTokens, keepTokens); ok {
+		tailTokens := estimateProviderMessages(est, retained)
+		if swapped, swappedEvidence, swappedSource, ok := a.takePrecomputedCompact(sess.ID, anchor, compactModelName(compactProvider), tailTokens, keepTokens); ok {
 			summary, evidence, summarySource = swapped, swappedEvidence, "precomputed:"+swappedSource
 			logger.Info("compact path", "session_id", sess.ID, "mode", "precomputed")
 		}
 	}
 	if summary == "" && !opts.ForceLocal {
 		var err error
-		summary, evidence, summarySource, observed, err = a.generateCompactSummaryObserved(ctx, compactInput, turnProvider, opts)
+		summary, evidence, summarySource, observed, err = a.generateCompactSummaryObserved(ctx, compactInput, compactProvider, opts)
 		if evidence == "" {
 			evidence = compactEvidenceBlock(compactInput)
 		}
@@ -379,15 +382,15 @@ func (a *Agent) generateCompactSummary(ctx context.Context, messages []provider.
 // sliced on user-turn boundaries, summarized concurrently, then merged.
 // context.compact_model selects the summarizer model when set.
 func (a *Agent) generateCompactSummaryWithProvider(ctx context.Context, messages []provider.Message, turnProvider providerSnapshot, opts CompactSessionOptions) (string, string, error) {
-	summary, _, source, _, err := a.generateCompactSummaryObserved(ctx, messages, turnProvider, opts)
+	summary, _, source, _, err := a.generateCompactSummaryObserved(ctx, messages, a.resolveCompactProvider(turnProvider), opts)
 	return summary, source, err
 }
 
-func (a *Agent) generateCompactSummaryObserved(ctx context.Context, messages []provider.Message, turnProvider providerSnapshot, opts CompactSessionOptions) (string, string, string, *compactSummaryObservation, error) {
+func (a *Agent) generateCompactSummaryObserved(ctx context.Context, messages []provider.Message, snap providerSnapshot, opts CompactSessionOptions) (string, string, string, *compactSummaryObservation, error) {
 	observed := &compactSummaryObservation{}
 	observed.start()
 	opts.observe = observed
-	summary, evidence, source, err := a.summarizeCompactRange(ctx, messages, turnProvider, opts)
+	summary, evidence, source, err := a.summarizeCompactRange(ctx, messages, snap, opts)
 	observed.finish()
 	return summary, evidence, source, observed, err
 }

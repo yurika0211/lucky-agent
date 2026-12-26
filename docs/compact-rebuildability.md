@@ -30,12 +30,58 @@ LLM 摘要缺失标识符仍会被拒绝；自动压缩可以再走既有的本�
 只在能读回全文的会话附 `context_history_read` 引用。无会话不发不可读引用，
 prompt 保留原文。
 
-`context.compact_model` 为空时仍使用当前已配置的 turn provider。本仓不猜测
-一个未配置的更快模型。需要更快摘要时，显式设置已配置的 `compact_model`。
+## 摘要模型与端点
+
+`models.active.compact` 为空时，压缩沿用当前回合的 provider。旧的
+`context.compact_model` 仍可读取。只选择摘要模型时使用聊天端点，模型 ID
+相同则复用当前回合的 provider。
+
+配置 `models.endpoints.compact` 后，即使聊天和摘要使用同一模型 ID，摘要也
+使用自己的协议和推理设置。下面的配置沿用聊天端点的地址和凭据，并用 Chat
+Completions 发送顶层 `reasoning_effort: "none"`。
+
+```json
+{
+  "models": {
+    "active": {
+      "compact": "deepseek-flash"
+    },
+    "endpoints": {
+      "compact": {
+        "protocol": "chat_completions",
+        "reasoning_effort": "none"
+      }
+    }
+  }
+}
+```
+
+若把 `protocol` 改为 `responses`，请求会发送嵌套的
+`"reasoning": {"effort": "none"}`。摘要设置还可指定
+`reasoning_summary` 和 `prompt_cache_key`。
+
+保存旧配置时，运行时可能把当时聊天端点的 `provider`、`api_base`、`api_key`
+和 `protocol` 复制到 compact。摘要使用当前聊天端点的 provider、地址、凭据和请求头。
+只填 `protocol` 可以覆盖摘要协议。若旧记录仍包含复制的连接信息，
+同时设置 `reasoning_effort` 即可显式应用摘要设置。`"auto"` 使用上游默认的推理强度。
+
+可选的 `timeout_seconds` 限制单次摘要请求，父请求的取消和更早的截止时间仍然生效。
+
 摘要预算按本次 `TranscriptRunes` 从 45s 线性升到 180s：0 或负数是 45s，
 48000 rune 及以上是 180s。用户取消仍立即停止，不放宽已取消的 deadline。
 host 把这个函数传给 tools `Config.SummaryBudget`。实际选中的模块用
 `GOWORK=off go list -m` 核对，不把某次功能分支提交写进产品说明。
+
+## 预生成的缓存时限
+
+后台预生成先检查消息量是否进入提前窗口，再看该会话最近一次完成的模型响应。
+本地默认按 300 秒估算缓存寿命，并预留 30 秒。响应年龄达到 270 秒或缺少
+完成时间时，跳过预生成。
+
+`context.compact_cache_margin_seconds` 可设为更小的正整数。例如设为 5 秒后，
+在默认缓存寿命下，响应年龄小于 295 秒即可通过这项检查。已知端点的缓存寿命时，
+可用 `context.compact_cache_lifetime_seconds` 设为实际秒数。该可选键储存在
+`extra` 中，删除或设为 `0` 即恢复 300 秒。调整对下一次预生成判断生效。
 
 ## 指标口径
 
