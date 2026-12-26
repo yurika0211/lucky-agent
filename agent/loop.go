@@ -1483,6 +1483,12 @@ func (a *Agent) extractRequiredToolNames(input string) []string {
 		if !modelToolVisible(a.tools, t.Name) {
 			continue
 		}
+		if t.Name == "subagent" {
+			if d := parseDelegationIntent(input); d.requested {
+				hits = append(hits, hit{name: t.Name, pos: d.position})
+			}
+			continue
+		}
 		searchFrom := 0
 		for {
 			idx := strings.Index(input[searchFrom:], t.Name)
@@ -1577,7 +1583,7 @@ func toolMentionNegated(input string, pos int) bool {
 		return false
 	}
 	negatives := []string{
-		"不要调用", "不要用", "别调用", "别用", "禁止调用", "禁止用",
+		"不要使用", "禁止使用", "别使用", "不要调用", "不要用", "别调用", "别用", "禁止调用", "禁止用",
 		"不能调用", "不能用", "不可调用", "不可用", "不用调用",
 		"do not call", "do not use", "don't call", "don't use", "never call", "never use",
 	}

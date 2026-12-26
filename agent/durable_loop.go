@@ -602,20 +602,8 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			if ctx.Err() != nil {
 				return fmt.Errorf("%w: canceled before operation %s could be confirmed", autonomy.ErrBlocked, op.ID)
 			}
-			guardCall := pending.Call
-			guardCall.Name = a.canonicalToolName(pending.Call.Name)
-			blockMessage, blocked := a.modelCallBlocked(guard, guardCall)
-			if !blocked && a.hooks.Enabled() {
-				sessionID := ""
-				if sess != nil {
-					sessionID = sess.ID
-				}
-				executeArgs, blocked, blockMessage = a.hooks.RunPre(a.canonicalToolName(pending.Call.Name), executeArgs, cfg.Source, sessionID)
-				if !blocked {
-					guardCall.Arguments = executeArgs
-					blockMessage, blocked = a.modelCallBlocked(guard, guardCall)
-				}
-			}
+			prepared, blockMessage, blocked := a.prepareModelToolCall(guard, pending.Call, cfg.Source, sess)
+			executeArgs = prepared.Arguments
 			if blocked {
 				executed.Output = blockMessage
 				toolErr = fmt.Errorf("%s", blockMessage)

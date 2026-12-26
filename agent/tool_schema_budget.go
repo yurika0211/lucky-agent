@@ -9,6 +9,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/contextx"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
 // Core tools break ties only after relevance and cost. A fixed-name preference
@@ -55,7 +56,7 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 		required = map[string]struct{}{}
 	}
 	for _, name := range turnRequired {
-		required[name] = struct{}{}
+		required[tool.ToOpenAIName(name)] = struct{}{}
 	}
 	if forced := forcedToolChoiceName(opts.ToolChoice); forced != "" {
 		required[forced] = struct{}{}

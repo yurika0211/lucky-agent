@@ -2,6 +2,7 @@ package agent
 
 import (
 	"github.com/yurika0211/luckyagent-runtime/provider"
+	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
@@ -36,6 +37,28 @@ func (a *Agent) filterRegisteredSchemas(opts provider.CallOptions) provider.Call
 	opts.Tools = filtered
 	opts.ToolChoice = normalizeToolChoiceForTools(opts.ToolChoice, filtered)
 	return opts
+}
+
+// Both paths resolve model aliases to the policy name and recheck rewritten
+// arguments. Preserve the original name for provider tool-result pairing.
+func (a *Agent) prepareModelToolCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session) (provider.ToolCall, string, bool) {
+	canonical := call
+	canonical.Name = a.canonicalToolName(call.Name)
+	msg, blocked := a.modelCallBlocked(guard, canonical)
+	if blocked || !a.hooks.Enabled() {
+		return call, msg, blocked
+	}
+	sessionID := ""
+	if sess != nil {
+		sessionID = sess.ID
+	}
+	args, blocked, msg := a.hooks.RunPre(canonical.Name, call.Arguments, source, sessionID)
+	if blocked {
+		return call, msg, true
+	}
+	call.Arguments, canonical.Arguments = args, args
+	msg, blocked = a.modelCallBlocked(guard, canonical)
+	return call, msg, blocked
 }
 
 // Apply visibility only at the model boundary. Aggregate tools can still call

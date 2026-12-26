@@ -223,8 +223,11 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	opts := prepareLoopCallOptions(messages, a.filterRegisteredSchemas(base), forceSearchSynthesis)
-	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
+	opts, err := a.prepareTurnCallOptions(messages, base, forceSearchSynthesis, turnProvider)
+	if err != nil {
+		return nil, err
+	}
+	messages, opts, err = a.prepareModelRequest(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -305,8 +308,11 @@ func (a *Agent) streamLoopIteration(ctx context.Context, messages []provider.Mes
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	opts := prepareLoopCallOptions(messages, a.filterRegisteredSchemas(base), forceSearchSynthesis)
-	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
+	opts, err := a.prepareTurnCallOptions(messages, base, forceSearchSynthesis, turnProvider)
+	if err != nil {
+		return nil, err
+	}
+	messages, opts, err = a.prepareModelRequest(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -690,14 +696,8 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	if len(sourceOpt) > 0 && strings.TrimSpace(sourceOpt[0]) != "" {
 		source = strings.TrimSpace(sourceOpt[0])
 	}
-	hooksActive := a.hooks.Enabled()
-	if (guard == nil && !hooksActive) || len(toolCalls) == 0 {
-		return a.executeToolCallsOrderedContext(ctx, toolCalls, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, allowMixedParallel, sourceOpt...)
-	}
-
-	sessionID := ""
-	if sess != nil {
-		sessionID = sess.ID
+	if len(toolCalls) == 0 {
+		return nil
 	}
 
 	// blockedResults 按原始下标记录被拦截的调用；allowed 保存放行（PreToolUse
@@ -705,36 +705,14 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	blockedResults := make(map[int]executedToolCall, len(toolCalls))
 	allowed := make([]provider.ToolCall, 0, len(toolCalls))
 	for idx, tc := range toolCalls {
-		// Providers receive OpenAI-compatible names (for example
-		// demo_echo), while guard rules use the registry's canonical
-		// names (demo.echo). Resolve the name before policy checks so an
-		// aliased call cannot bypass the turn guard.
-		guardCall := tc
-		guardCall.Name = a.canonicalToolName(tc.Name)
-		if msg, blocked := a.modelCallBlocked(guard, guardCall); blocked {
-			result := executedToolCall{Index: idx, ToolCall: tc, Result: msg}
+		prepared, msg, blocked := a.prepareModelToolCall(guard, tc, source, sess)
+		if blocked {
+			result := executedToolCall{Index: idx, ToolCall: prepared, Result: msg}
 			blockedResults[idx] = result
 			a.recordProactiveToolEvent(sess, result, true)
 			continue
 		}
-		if hooksActive {
-			finalArgs, blocked, blockMsg := a.hooks.RunPre(a.canonicalToolName(tc.Name), tc.Arguments, source, sessionID)
-			if blocked {
-				result := executedToolCall{Index: idx, ToolCall: tc, Result: blockMsg}
-				blockedResults[idx] = result
-				a.recordProactiveToolEvent(sess, result, true)
-				continue
-			}
-			tc.Arguments = finalArgs
-			guardCall.Arguments = finalArgs
-			if msg, blocked := a.modelCallBlocked(guard, guardCall); blocked {
-				result := executedToolCall{Index: idx, ToolCall: tc, Result: msg}
-				blockedResults[idx] = result
-				a.recordProactiveToolEvent(sess, result, true)
-				continue
-			}
-		}
-		allowed = append(allowed, tc)
+		allowed = append(allowed, prepared)
 	}
 
 	// Preserve the serial barrier even if a computer-use call was blocked by a

@@ -16,13 +16,14 @@ import (
 // depend on scheduling.  A snapshot keeps the provider and the metadata that
 // describes it together for the whole turn.
 type providerSnapshot struct {
-	budget         *modelRequestBudget
-	requiredTools  []string
-	primaryVision  *bool
-	provider       provider.Provider
-	model          string
-	apiBase        string
-	requestTimeout time.Duration
+	budget           *modelRequestBudget
+	requiredTools    []string
+	nativeDelegation bool
+	primaryVision    *bool
+	provider         provider.Provider
+	model            string
+	apiBase          string
+	requestTimeout   time.Duration
 }
 
 func (s providerSnapshot) valid() bool {
@@ -46,6 +47,7 @@ func (a *Agent) providerSnapshotForTurn(userInput string) (snapshot providerSnap
 	defer func() {
 		snapshot.budget = budget
 		snapshot.requiredTools = required
+		snapshot.nativeDelegation = parseDelegationIntent(userInput).requested
 		if a != nil {
 			primary := newContextPlannerWithProvider(a, defaultContextBuildOptions(), snapshot).supportsImageContentParts()
 			snapshot.primaryVision = &primary
