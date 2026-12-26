@@ -8,7 +8,8 @@
       "transcription": "whisper-1",
       "image": "gpt-image-1.5",
       "tts": "gpt-4o-mini-tts",
-      "reranker": ""
+      "reranker": "",
+      "compact": ""
     },
     "endpoints": {
       "chat": {
@@ -24,6 +25,7 @@
           "User-Agent": "luckyagent"
         }
       },
+      "compact": {},
       "vision": {
         "provider": "openai",
         "api_key": "",
@@ -204,7 +206,6 @@
     "auto_compact_cooldown_turns": 8,
     "auto_compact_retain_turns": 6,
     "auto_compact_reserved_summary_tokens": 1200,
-    "compact_model": "",
     "compact_max_chunk_tokens": 12000,
     "compact_max_parallel": 4,
     "compact_background": true,

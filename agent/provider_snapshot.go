@@ -2,6 +2,7 @@ package agent
 
 import (
 	"strings"
+	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/provider"
@@ -15,12 +16,13 @@ import (
 // depend on scheduling.  A snapshot keeps the provider and the metadata that
 // describes it together for the whole turn.
 type providerSnapshot struct {
-	budget        *modelRequestBudget
-	requiredTools []string
-	primaryVision *bool
-	provider      provider.Provider
-	model         string
-	apiBase       string
+	budget         *modelRequestBudget
+	requiredTools  []string
+	primaryVision  *bool
+	provider       provider.Provider
+	model          string
+	apiBase        string
+	requestTimeout time.Duration
 }
 
 func (s providerSnapshot) valid() bool {

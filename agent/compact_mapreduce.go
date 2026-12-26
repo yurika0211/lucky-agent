@@ -36,13 +36,13 @@ func (a *Agent) compactConfigLimits() (maxChunkTokens, maxParallel int) {
 	return maxChunkTokens, maxParallel
 }
 
-// resolveCompactProvider returns a provider snapshot that uses context.compact_model
-// when configured; otherwise it keeps the turn provider.
+// resolveCompactProvider applies compact request settings to the configured
+// chat connection, even when the turn uses the same model ID.
 func (a *Agent) resolveCompactProvider(turnProvider providerSnapshot) providerSnapshot {
 	if !turnProvider.valid() {
 		return turnProvider
 	}
-	if a == nil || a.cfg == nil || a.registry == nil {
+	if a == nil || a.cfg == nil {
 		return turnProvider
 	}
 	cfg := a.cfg.Get()
@@ -56,35 +56,102 @@ func (a *Agent) resolveCompactProvider(turnProvider providerSnapshot) providerSn
 	if model == "" {
 		return turnProvider
 	}
-	if model == strings.TrimSpace(turnProvider.model) {
+	endpoint, configured := compactEndpointOverride(cfg)
+	if !configured && model == strings.TrimSpace(turnProvider.model) {
 		return turnProvider
 	}
-	if err := resolveConfiguredCredentials(a.cfg.HomeDir(), cfg); err != nil {
-		logger.Warn("compact model: resolve credentials failed, using turn provider", "error", err)
+	a.providerMu.RLock()
+	registry := a.registry
+	a.providerMu.RUnlock()
+	if registry == nil {
 		return turnProvider
 	}
+
 	pCfg := toProviderConfig(cfg, model, "")
-	if strings.TrimSpace(pCfg.LlmProvider.Name) == "" {
-		return turnProvider
+	credential := cfg.ModelEndpoint(config.ModelKindChat)
+	if configured {
+		// Normalization can persist a previous chat connection under compact.
+		// Apply only the compact request settings to the current connection.
+		if protocol := strings.TrimSpace(endpoint.Protocol); protocol != "" {
+			pCfg.LlmProvider.Protocol = protocol
+		}
+		pCfg.LlmProvider.ReasoningSummary = endpoint.ReasoningSummary
+		pCfg.LlmProvider.ReasoningEffort = endpoint.ReasoningEffort
+		pCfg.LlmProvider.PromptCacheKey = endpoint.PromptCacheKey
 	}
-	a.providerMu.Lock()
-	p, err := a.registry.Create(pCfg.LlmProvider.Name, pCfg)
-	a.providerMu.Unlock()
+	if strings.TrimSpace(pCfg.LlmProvider.Name) == "" {
+		if !configured {
+			return turnProvider
+		}
+		// Match Registry.Resolve's default for an omitted chat provider.
+		pCfg.LlmProvider.Name = "openai"
+	}
+	if strings.TrimSpace(credential.CredentialRef) != "" {
+		// Resolve only the chat connection's credential for this request.
+		authCfg := &config.Config{Models: config.ModelsConfig{
+			Endpoints: map[config.ModelKind]config.ModelEndpointConfig{config.ModelKindChat: credential},
+		}}
+		if err := resolveConfiguredCredentials(a.cfg.HomeDir(), authCfg); err != nil {
+			logger.Warn("compact model: resolve credentials failed, using turn provider", "error", err)
+			return turnProvider
+		}
+		credential = authCfg.Models.Endpoints[config.ModelKindChat]
+	}
+	pCfg.LlmProvider.APIKey = credential.APIKey
+
+	var p provider.Provider
+	var err error
+	if configured {
+		// Create replaces the provider cached by name. Use a separate registry
+		// for compact request settings so chat keeps its own provider.
+		p, err = provider.NewRegistry().Create(pCfg.LlmProvider.Name, pCfg)
+	} else {
+		// Model-only configurations historically use the caller's factory, which
+		// can be an override of a built-in name and cannot be copied by the runtime.
+		a.providerMu.Lock()
+		p, err = registry.Create(pCfg.LlmProvider.Name, pCfg)
+		a.providerMu.Unlock()
+	}
 	if err != nil || p == nil {
 		logger.Warn("compact model: create provider failed, using turn provider",
 			"model", model, "error", err)
 		return turnProvider
 	}
 	apiBase := strings.TrimSpace(pCfg.LlmProvider.BaseURL)
-	if apiBase == "" {
+	if !configured && apiBase == "" {
 		apiBase = turnProvider.apiBase
 	}
 	return providerSnapshot{
-		budget:   turnProvider.budget,
-		provider: wrapProviderWithMiddleware(p, cfg),
-		model:    model,
-		apiBase:  apiBase,
+		budget:         turnProvider.budget,
+		provider:       wrapProviderWithMiddleware(p, cfg),
+		model:          model,
+		apiBase:        apiBase,
+		requestTimeout: compactConfigDuration(endpoint.TimeoutSeconds),
 	}
+}
+
+func compactEndpointOverride(cfg *config.Config) (config.ModelEndpointConfig, bool) {
+	endpoint := cfg.Models.Endpoints[config.ModelKindCompact]
+	if strings.TrimSpace(endpoint.ReasoningEffort) != "" ||
+		strings.TrimSpace(endpoint.ReasoningSummary) != "" || strings.TrimSpace(endpoint.PromptCacheKey) != "" ||
+		endpoint.TimeoutSeconds > 0 {
+		return endpoint, true
+	}
+	// Legacy records may also contain a copied protocol. Treat a bare openai
+	// provider as a placeholder so config set still supports protocol alone.
+	name := strings.TrimSpace(endpoint.Provider)
+	hasConnection := (name != "" && name != "openai") ||
+		strings.TrimSpace(endpoint.APIBase) != "" || strings.TrimSpace(endpoint.APIKey) != ""
+	return endpoint, !hasConnection && strings.TrimSpace(endpoint.Protocol) != ""
+}
+
+func (a *Agent) callCompactProvider(ctx context.Context, messages []provider.Message, snap providerSnapshot) (*provider.Response, error) {
+	if snap.requestTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, snap.requestTimeout)
+		defer cancel()
+	}
+	return a.chatLoopIteration(ctx, messages, provider.CallOptions{}, true, snap)
 }
 
 // generateMapReduceCompactSummary owns only host provider/config assembly.
@@ -102,9 +169,9 @@ const compactSummaryMaxAttempts = 3
 // one summarizer request, retries the task on failure, and falls back to a
 // local (non-LLM) summary once the attempts are exhausted so the session still
 // gets a boundary instead of an error.
-func (a *Agent) summarizeCompactRange(ctx context.Context, messages []provider.Message, turnProvider providerSnapshot, opts CompactSessionOptions) (summary, evidence, source string, err error) {
+func (a *Agent) summarizeCompactRange(ctx context.Context, messages []provider.Message, snap providerSnapshot, opts CompactSessionOptions) (summary, evidence, source string, err error) {
 	for attempt := 1; attempt <= compactSummaryMaxAttempts; attempt++ {
-		summary, evidence, source, err = a.summarizeCompactRangeOnce(ctx, messages, turnProvider, opts)
+		summary, evidence, source, err = a.summarizeCompactRangeOnce(ctx, messages, snap, opts)
 		if err == nil {
 			return summary, evidence, source, nil
 		}
@@ -128,8 +195,7 @@ func (a *Agent) summarizeCompactRange(ctx context.Context, messages []provider.M
 // call. When the rendering is over the summarizer cap, Transcript drops its
 // oldest lines to fit; compactEvidenceBlock still records every range
 // identifier, so file and command evidence survives the trim.
-func (a *Agent) summarizeCompactRangeOnce(ctx context.Context, messages []provider.Message, turnProvider providerSnapshot, opts CompactSessionOptions) (string, string, string, error) {
-	snap := a.resolveCompactProvider(turnProvider)
+func (a *Agent) summarizeCompactRangeOnce(ctx context.Context, messages []provider.Message, snap providerSnapshot, opts CompactSessionOptions) (string, string, string, error) {
 	if !snap.valid() {
 		return "", "", "", fmt.Errorf("compact session: provider is not initialized")
 	}
@@ -170,7 +236,7 @@ func renderCompactTranscript(messages []provider.Message) string {
 // transcript cap; it is not cut again here.
 func (a *Agent) chatCompactSummary(ctx context.Context, body string, snap providerSnapshot, opts CompactSessionOptions) (string, error) {
 	prompt := compactlib.SegmentPrompt(body, "LuckyAgent")
-	response, err := a.chatLoopIteration(ctx, []provider.Message{{Role: "system", Content: "Summarize the conversation. Output the required headings only."}, {Role: "user", Content: prompt}}, provider.CallOptions{}, true, snap)
+	response, err := a.callCompactProvider(ctx, []provider.Message{{Role: "system", Content: "Summarize the conversation. Output the required headings only."}, {Role: "user", Content: prompt}}, snap)
 	if opts.observe != nil {
 		opts.observe.noteCall(response)
 	}
@@ -183,7 +249,7 @@ func (a *Agent) chatCompactSummary(ctx context.Context, body string, snap provid
 	text := strings.TrimSpace(response.Content)
 	if !compactSummaryAccepted(text) {
 		logger.Warn("compact summary missing headings, retrying once")
-		retry, retryErr := a.chatLoopIteration(ctx, []provider.Message{{Role: "user", Content: prompt + "\n\nThe previous summary missed a required heading. Repeat it with every heading present."}}, provider.CallOptions{}, true, snap)
+		retry, retryErr := a.callCompactProvider(ctx, []provider.Message{{Role: "user", Content: prompt + "\n\nThe previous summary missed a required heading. Repeat it with every heading present."}}, snap)
 		if opts.observe != nil {
 			opts.observe.noteCall(retry)
 		}
@@ -252,7 +318,7 @@ func (a *Agent) generateMapReduceCompactSummaryObserved(ctx context.Context, mes
 			if !ok {
 				return "", fmt.Errorf("compact request cannot carry the required source evidence within budget")
 			}
-			response, err := a.chatLoopIteration(ctx, []provider.Message{{Role: "system", Content: request.SystemPrompt}, {Role: "user", Content: request.UserPrompt}}, provider.CallOptions{}, true, snap)
+			response, err := a.callCompactProvider(ctx, []provider.Message{{Role: "system", Content: request.SystemPrompt}, {Role: "user", Content: request.UserPrompt}}, snap)
 			if observed != nil {
 				observed.add(response)
 			}
