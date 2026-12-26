@@ -45,7 +45,7 @@ func (a *Agent) pluginSkillHandler(skill *tool.SkillInfo, definition tool.SkillT
 			if err != nil {
 				return tool.ToolCallResult{}, fmt.Errorf("plugin tool arguments: %w", err)
 			}
-			guard := execpolicy.New(policy.UserRequest, execpolicy.Options{DisabledTools: policy.Config.DisabledTools, BlockedActions: policy.Config.BlockedActions})
+			guard := newExecPolicyGuard(policy.UserRequest, execpolicy.Options{DisabledTools: policy.Config.DisabledTools, BlockedActions: policy.Config.BlockedActions})
 			// Check the registered name before classifying it as a skill run.
 			// The plugin namespace must not bypass the turn's noSkillRun rule.
 			for _, policyName := range []string{name, "skill_" + strings.ReplaceAll(skill.Name, ":", "_") + "_run"} {

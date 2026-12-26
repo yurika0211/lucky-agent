@@ -1130,7 +1130,7 @@ func (a *Agent) processToolCallBatch(
 		if memoryGate != nil {
 			memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 		}
-		if delta, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); delta != nil {
+		if delta, note := takeOrBuildOpenUIDelta(execResult.ToolCall.Name, execResult.Result, loopCfg.Source); delta != nil {
 			if loopCfg.emit != nil {
 				loopCfg.emit(loopCfg.eventContext, ChatEvent{Type: ChatEventUIDelta, UI: delta})
 			}

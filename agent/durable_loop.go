@@ -669,7 +669,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			Result:   executed.Output,
 			Duration: executed.Duration,
 		}
-		if delta, note := takeOpenUIDelta(pending.Call.Name, executed.Output); delta != nil {
+		if delta, note := takeOrBuildOpenUIDelta(pending.Call.Name, executed.Output, cfg.Source); delta != nil {
 			emitForeground(cfg, ChatEvent{Type: ChatEventUIDelta, UI: delta})
 			executed.Output = note
 			observed.Result = note

@@ -884,7 +884,11 @@ func emitChatToolCallEvents(events chan<- ChatEvent, toolCalls []provider.ToolCa
 }
 
 func emitChatToolResultEvent(events chan<- ChatEvent, toolName, result string, metadata map[string]any, duration time.Duration) {
-	if delta, note := takeOpenUIDelta(toolName, result); delta != nil {
+	emitChatToolResultEventForSource(events, "", toolName, result, metadata, duration)
+}
+
+func emitChatToolResultEventForSource(events chan<- ChatEvent, source, toolName, result string, metadata map[string]any, duration time.Duration) {
+	if delta, note := takeOrBuildOpenUIDelta(toolName, result, source); delta != nil {
 		events <- ChatEvent{Type: ChatEventUIDelta, UI: delta}
 		result = note
 	}

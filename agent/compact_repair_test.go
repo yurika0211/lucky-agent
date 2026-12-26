@@ -139,14 +139,15 @@ func TestCompactSessionRepairsOverlongSummaryAndWritesBoundary(t *testing.T) {
 	body := "Fix internal/agent/context_planner.go and run go test ./internal/agent. " + strings.Repeat("planner-note ", 800)
 	a, sess, prov := compactBenefitHarness(t, body)
 	sess.AddToolMessage("terminal", "go test ./internal/agent passed after preserving latest user turn. "+strings.Repeat("pass-line ", 400))
+	sess.AddMessage("user", "Review the completed work.")
 	prov.summary = repairSectionSummary(200)
 	before := sess.MessageCount()
 
-	result, err := a.CompactSession(context.Background(), sess, "manual")
+	result, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
 	if err != nil {
 		t.Fatalf("over-long model summary was not repaired: %v", err)
 	}
-	if result.BoundaryID == "" || !strings.Contains(result.SummarySource, "repaired") {
+	if result.BoundaryID == "" || !strings.Contains(result.SummarySource, "repaired") || result.DroppedMessages != 3 || result.RetainedMessages != 1 {
 		t.Fatalf("unexpected compact result: %+v", result)
 	}
 	if got := sess.MessageCount(); got <= before {
@@ -164,12 +165,14 @@ func TestCompactSessionRepairsMissingIdentifiers(t *testing.T) {
 	body := "Fix internal/agent/context_planner.go and run go test ./internal/agent. " + strings.Repeat("planner-note ", 800)
 	a, sess, prov := compactBenefitHarness(t, body)
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: context planner dropped latest user turn. "+strings.Repeat("fail-line ", 400))
+	source := sess.GetMessages()
+	sess.AddMessage("user", "Investigate the failed command.")
 	summary := repairSectionSummary(2)
 	summary = strings.ReplaceAll(summary, "go test ./internal/agent failed: context planner dropped latest user turn", "the agent tests failed")
 	summary = strings.ReplaceAll(summary, "internal/agent/context_planner.go", "the context planner file")
 	prov.summary = summary
 
-	result, err := a.CompactSession(context.Background(), sess, "manual")
+	result, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
 	if err != nil {
 		t.Fatalf("summary missing identifiers was not repaired: %v", err)
 	}
@@ -181,7 +184,10 @@ func TestCompactSessionRepairsMissingIdentifiers(t *testing.T) {
 	if !session.IsCompactBoundary(last) {
 		t.Fatal("repaired summary did not write a boundary")
 	}
-	for _, id := range requiredCompactIdentifiers(sess.GetMessages()[:len(messages)-1]) {
+	if result.DroppedMessages != len(source) || result.RetainedMessages != 1 {
+		t.Fatalf("expected the whole failing exchange to be summarized: %+v", result)
+	}
+	for _, id := range requiredCompactIdentifiers(source) {
 		if !strings.Contains(result.Summary, id) {
 			t.Fatalf("stored summary dropped %q", id)
 		}
@@ -210,12 +216,16 @@ func TestCompactSessionStillRejectsLowQualitySummary(t *testing.T) {
 	sess := session.NewSession("compact-repair-blank", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and run go test ./internal/agent.")
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: context planner dropped latest user turn")
+	sess.AddMessage("user", "Explain the failure.")
 	before := sess.MessageCount()
 	a := &Agent{
 		provider:   &staticChatProvider{name: "static", content: "Looks good."},
 		contextEst: contextx.NewTokenEstimator(4096),
 	}
-	_, err := a.CompactSession(context.Background(), sess, "manual")
+	_, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
+	if a.provider.(*staticChatProvider).calls == 0 {
+		t.Fatal("invalid summary fixture never reached the provider")
+	}
 	if err == nil || (!strings.Contains(err.Error(), "invalid summary") && !strings.Contains(err.Error(), "headings incomplete") && !errors.Is(err, ErrCompactNoBenefit)) {
 		t.Fatalf("expected invalid summary error, got %v", err)
 	}

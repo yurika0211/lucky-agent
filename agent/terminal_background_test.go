@@ -14,6 +14,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 )
 
 func TestBackgroundTerminalStartReturnsTaskIDWithoutKill(t *testing.T) {
@@ -243,4 +244,18 @@ func killBackgroundTask(t *testing.T, a *Agent, sess *session.Session, id string
 		return
 	}
 	_ = runNamedTool(t, a, sess, "terminal_kill", map[string]any{"task_id": id})
+}
+
+func TestBackgroundTerminalSnapshotsDelegatesToShellBackgroundList(t *testing.T) {
+	var nilAgent *Agent
+	if got := nilAgent.BackgroundTerminalSnapshots(); got != nil {
+		t.Fatalf("expected nil from nil Agent, got %#v", got)
+	}
+
+	a := &Agent{}
+	got := a.BackgroundTerminalSnapshots()
+	want := toolkit.ShellBackgroundList()
+	if len(got) != len(want) {
+		t.Fatalf("snapshots len = %d, want %d", len(got), len(want))
+	}
 }

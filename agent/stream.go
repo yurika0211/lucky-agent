@@ -1088,7 +1088,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 				if state.memoryGate != nil {
 					state.memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 				}
-				emitChatToolResultEvent(events, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
+				emitChatToolResultEventForSource(events, state.source, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
 				emitChatObservationEvents(events, execResult)
 				if _, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); note != execResult.Result {
 					execResult.Result = note
@@ -1353,7 +1353,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 			if state.memoryGate != nil {
 				state.memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 			}
-			emitChatToolResultEvent(events, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
+			emitChatToolResultEventForSource(events, state.source, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
 			emitChatObservationEvents(events, execResult)
 			if _, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); note != execResult.Result {
 				execResult.Result = note

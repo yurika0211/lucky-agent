@@ -21,7 +21,7 @@ func (a *Agent) applyVisionToolPolicy(cfg *LoopConfig, snapshot providerSnapshot
 func newTurnToolGuard(text string, disabled []string, blocked map[string][]string, mode ...sandbox.Mode) *toolExecutionGuard {
 	opts := execpolicy.Options{DisabledTools: disabled, BlockedActions: blocked}
 	opts.RelaxReadOnly = len(mode) > 0 && mode[0] == sandbox.ModeDev
-	return &toolExecutionGuard{core: execpolicy.New(text, opts)}
+	return &toolExecutionGuard{core: newExecPolicyGuard(text, opts)}
 }
 
 func configuredTurnToolGuard(text string, cfg LoopConfig) *toolExecutionGuard {
