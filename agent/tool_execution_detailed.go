@@ -120,6 +120,9 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	if sess != nil {
 		sessionID = sess.ID
 	}
+	if policy, ok := pluginPolicyFromContext(ctx); ok && policy.Config.capabilities != nil && isCapabilityOperation(name) {
+		return a.runCapability(ctx, policy, name, arguments, autoApprove, sess, source)
+	}
 	if snapshot := sandbox.SnapshotFromContext(ctx); snapshot != nil && snapshot.Restricted() && a.tools != nil {
 		if registered, ok := a.tools.Get(name); ok && (registered.Category == tool.CatMCP || (registered.Category == pluginCategory && registered.Name != "plugin_info" && registered.Name != "plugin_agent")) {
 			return detailedToolExecutionResult{}, fmt.Errorf("tool %s is disabled in restricted sandbox", name)

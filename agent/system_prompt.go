@@ -91,6 +91,9 @@ func (a *Agent) buildSystemPromptWithOptions(sess *session.Session, opts systemP
 	if core := a.buildCorePromptBlock(); core != "" {
 		parts = append(parts, core)
 	}
+	if opts.turnProvider.capabilities != nil {
+		parts = append(parts, capabilityPrompt)
+	}
 	if len(toolNames) > 0 {
 		if toolPolicy := a.buildToolPolicyPromptBlockWithTools(toolNames); toolPolicy != "" {
 			parts = append(parts, toolPolicy)
@@ -104,8 +107,10 @@ func (a *Agent) buildSystemPromptWithOptions(sess *session.Session, opts systemP
 		if skillPolicy := a.buildSkillPolicyPromptBlock(); skillPolicy != "" {
 			parts = append(parts, skillPolicy)
 		}
-		if skillsBlock := a.buildSkillsPromptBlock(); skillsBlock != "" {
-			parts = append(parts, skillsBlock)
+		if opts.turnProvider.capabilities == nil {
+			if skillsBlock := a.buildSkillsPromptBlock(); skillsBlock != "" {
+				parts = append(parts, skillsBlock)
+			}
 		}
 	}
 	if slices.Contains(toolNames, "remember") || slices.Contains(toolNames, "recall") || slices.Contains(toolNames, "rag_search") || slices.Contains(toolNames, "rag_index") {

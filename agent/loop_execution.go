@@ -44,6 +44,9 @@ func iterationLimitFallback(calls []toolCallLog) string {
 
 // buildLoopCallOptions constructs the model-visible tool schema for one user input.
 func (a *Agent) buildLoopCallOptions(userInput string, loopCfg LoopConfig) provider.CallOptions {
+	if c := loopCfg.capabilities; c != nil {
+		return c.initial(a, userInput, loopCfg)
+	}
 	fcMgr := function.NewManager(a.tools)
 	modelTools := fcMgr.BuildTools()
 	opts := a.buildFunctionCallOptionsForInput(userInput, modelTools)
@@ -227,7 +230,7 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 	if err != nil {
 		return nil, err
 	}
-	messages, opts, err = a.prepareModelRequest(messages, opts, turnProvider)
+	messages, opts, err = a.prepareDispatch(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +315,7 @@ func (a *Agent) streamLoopIteration(ctx context.Context, messages []provider.Mes
 	if err != nil {
 		return nil, err
 	}
-	messages, opts, err = a.prepareModelRequest(messages, opts, turnProvider)
+	messages, opts, err = a.prepareDispatch(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
 	}

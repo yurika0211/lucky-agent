@@ -42,6 +42,11 @@ func (a *Agent) filterRegisteredSchemas(opts provider.CallOptions) provider.Call
 // Both paths resolve model aliases to the policy name and recheck rewritten
 // arguments. Preserve the original name for provider tool-result pairing.
 func (a *Agent) prepareModelToolCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session) (provider.ToolCall, string, bool) {
+	if guard != nil && guard.capabilities != nil {
+		if msg, blocked := guard.capabilities.checkCall(a, call.Name); blocked {
+			return call, msg, true
+		}
+	}
 	canonical := call
 	canonical.Name = a.canonicalToolName(call.Name)
 	msg, blocked := a.modelCallBlocked(guard, canonical)

@@ -19,6 +19,7 @@ type providerSnapshot struct {
 	budget           *modelRequestBudget
 	requiredTools    []string
 	nativeDelegation bool
+	capabilities     *capabilityTurn
 	primaryVision    *bool
 	provider         provider.Provider
 	model            string

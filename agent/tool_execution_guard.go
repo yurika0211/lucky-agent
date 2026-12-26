@@ -19,6 +19,7 @@ func newExecPolicyGuard(text string, opts execpolicy.Options) *execpolicy.Guard 
 type toolExecutionGuard struct {
 	core          *execpolicy.Guard
 	delegation    delegationIntent
+	capabilities  *capabilityTurn
 	restrictTools bool
 	allowedTools  map[string]struct{}
 }

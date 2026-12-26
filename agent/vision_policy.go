@@ -26,6 +26,7 @@ func newTurnToolGuard(text string, disabled []string, blocked map[string][]strin
 
 func configuredTurnToolGuard(text string, cfg LoopConfig) *toolExecutionGuard {
 	guard := newTurnToolGuard(text, cfg.DisabledTools, cfg.BlockedActions, snapshotMode(cfg.Sandbox))
+	guard.capabilities = cfg.capabilities
 	guard.restrictTools, guard.allowedTools = cfg.RestrictTools, makeToolNameSet(cfg.AllowedTools)
 	return guard
 }

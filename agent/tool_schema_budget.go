@@ -51,9 +51,9 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 		}
 	}
 	text := query.String()
-	required := makeToolNameSet(a.extractRequiredToolNames(text))
-	if required == nil {
-		required = map[string]struct{}{}
+	required := map[string]struct{}{}
+	for _, name := range a.extractRequiredToolNames(text) {
+		required[tool.ToOpenAIName(name)] = struct{}{}
 	}
 	for _, name := range turnRequired {
 		required[tool.ToOpenAIName(name)] = struct{}{}
@@ -85,6 +85,9 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 		return opts, fmt.Errorf("current task and pinned instructions exceed context input budget %d", b.limit)
 	}
 	limit := b.limit / 3
+	if b.schemaLimit > 0 {
+		limit = min(limit, b.schemaLimit)
+	}
 	if limit > available {
 		limit = available
 	}
@@ -119,7 +122,7 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 	if mandatory > limit {
 		limit = mandatory
 	}
-	if estimateToolSchemas(b.est, opts.Tools) <= limit {
+	if (b.countLimit <= 0 || len(opts.Tools) <= b.countLimit) && estimateToolSchemas(b.est, opts.Tools) <= limit {
 		return opts, nil
 	}
 	// Admit relevant schemas first, then fill gaps with smaller peers. A
@@ -143,7 +146,7 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 	selected := make(map[int]bool, len(entries))
 	used := 0
 	for _, item := range entries {
-		if item.required || used+item.cost <= limit {
+		if item.required || ((b.countLimit <= 0 || len(selected) < b.countLimit) && used+item.cost <= limit) {
 			selected[item.index] = true
 			used += item.cost
 		}
