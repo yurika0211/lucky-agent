@@ -561,7 +561,7 @@ func (a *Agent) enabledToolNamesExcept(disabled []string) []string {
 	tools := a.tools.ListModelVisible()
 	names := make([]string, 0, len(tools))
 	for _, t := range tools {
-		if t == nil || strings.TrimSpace(t.Name) == "" || toolNameInSet(disabledSet, t.Name) {
+		if t == nil || !modelToolVisible(a.tools, t.Name) || toolNameInSet(disabledSet, t.Name) {
 			continue
 		}
 		names = append(names, t.Name)

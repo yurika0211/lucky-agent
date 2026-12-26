@@ -604,7 +604,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			}
 			guardCall := pending.Call
 			guardCall.Name = a.canonicalToolName(pending.Call.Name)
-			blockMessage, blocked := guard.blockMessage(guardCall)
+			blockMessage, blocked := a.modelCallBlocked(guard, guardCall)
 			if !blocked && a.hooks.Enabled() {
 				sessionID := ""
 				if sess != nil {
@@ -613,7 +613,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 				executeArgs, blocked, blockMessage = a.hooks.RunPre(a.canonicalToolName(pending.Call.Name), executeArgs, cfg.Source, sessionID)
 				if !blocked {
 					guardCall.Arguments = executeArgs
-					blockMessage, blocked = guard.blockMessage(guardCall)
+					blockMessage, blocked = a.modelCallBlocked(guard, guardCall)
 				}
 			}
 			if blocked {

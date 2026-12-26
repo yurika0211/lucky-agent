@@ -1479,7 +1479,10 @@ func (a *Agent) extractRequiredToolNames(input string) []string {
 	}
 
 	var hits []hit
-	for _, t := range a.tools.ListEnabled() {
+	for _, t := range a.tools.ListModelVisible() {
+		if !modelToolVisible(a.tools, t.Name) {
+			continue
+		}
 		searchFrom := 0
 		for {
 			idx := strings.Index(input[searchFrom:], t.Name)

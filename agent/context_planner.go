@@ -794,7 +794,7 @@ func (p *contextPlanner) buildToolCatalog(disabled []string) string {
 	var b strings.Builder
 	b.WriteString("[Available Tools]\n")
 	for _, t := range tools {
-		if t == nil || toolNameInSet(disabledSet, t.Name) {
+		if t == nil || !modelToolVisible(p.agent.Tools(), t.Name) || toolNameInSet(disabledSet, t.Name) {
 			continue
 		}
 		permLabel := "🟢"

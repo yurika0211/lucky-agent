@@ -48,7 +48,7 @@ func (a *Agent) buildLoopCallOptions(userInput string, loopCfg LoopConfig) provi
 	modelTools := fcMgr.BuildTools()
 	opts := a.buildFunctionCallOptionsForInput(userInput, modelTools)
 	opts = a.appendEphemeralToolSchemas(opts, loopCfg.SessionID)
-	return applyToolAllowlist(opts, loopCfg)
+	return applyToolAllowlist(a.filterRegisteredSchemas(opts), loopCfg)
 }
 
 func applyToolAllowlist(opts provider.CallOptions, cfg LoopConfig) provider.CallOptions {
@@ -223,7 +223,7 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	opts := prepareLoopCallOptions(messages, base, forceSearchSynthesis)
+	opts := prepareLoopCallOptions(messages, a.filterRegisteredSchemas(base), forceSearchSynthesis)
 	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
@@ -305,7 +305,7 @@ func (a *Agent) streamLoopIteration(ctx context.Context, messages []provider.Mes
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	opts := prepareLoopCallOptions(messages, base, forceSearchSynthesis)
+	opts := prepareLoopCallOptions(messages, a.filterRegisteredSchemas(base), forceSearchSynthesis)
 	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
@@ -711,7 +711,7 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 		// aliased call cannot bypass the turn guard.
 		guardCall := tc
 		guardCall.Name = a.canonicalToolName(tc.Name)
-		if msg, blocked := guard.blockMessage(guardCall); blocked {
+		if msg, blocked := a.modelCallBlocked(guard, guardCall); blocked {
 			result := executedToolCall{Index: idx, ToolCall: tc, Result: msg}
 			blockedResults[idx] = result
 			a.recordProactiveToolEvent(sess, result, true)
@@ -727,7 +727,7 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 			}
 			tc.Arguments = finalArgs
 			guardCall.Arguments = finalArgs
-			if msg, blocked := guard.blockMessage(guardCall); blocked {
+			if msg, blocked := a.modelCallBlocked(guard, guardCall); blocked {
 				result := executedToolCall{Index: idx, ToolCall: tc, Result: msg}
 				blockedResults[idx] = result
 				a.recordProactiveToolEvent(sess, result, true)
