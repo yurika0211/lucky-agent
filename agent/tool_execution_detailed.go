@@ -138,7 +138,11 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 
 	// ask_user always waits for the host even when AutoApprove is on: the
 	// model is explicitly requesting free-form human input.
-	switch a.canonicalToolName(name) {
+	switch canonical := a.canonicalToolName(name); canonical {
+	case "memory", "memory_hygiene", "remember":
+		if err := validateMemoryBatch(canonical, args); err != nil {
+			return detailedToolExecutionResult{}, err
+		}
 	case "ask_user":
 		return a.executeAskUserHITL(ctx, sessionID, args)
 	case "request_credential":
@@ -306,10 +310,8 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 		default:
 			return true
 		}
-	case "memory_hygiene":
-		action, _ := args["action"].(string)
-		action = strings.ToLower(strings.TrimSpace(action))
-		return action == "quarantine" || action == "delete" || action == "restore"
+	case "memory", "memory_hygiene":
+		return memoryHygieneMutates(name, args)
 	case "opencli":
 		action, _ := args["action"].(string)
 		action = strings.ToLower(strings.TrimSpace(action))
