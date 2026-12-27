@@ -450,6 +450,7 @@ func phase1RequireDiskSession(t *testing.T, dir, id string, expect []phase1MsgEx
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseTestSessionManager(t, fresh)
 	reloaded, ok := fresh.Get(id)
 	if !ok || reloaded == nil {
 		t.Fatalf("new manager did not load session %s from %s", id, dir)
@@ -715,6 +716,7 @@ func TestPhase1DurableLegalProofPersistsAndResumesWithoutReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseTestSessionManager(t, mgr)
 	sess := mgr.New()
 	registry := tool.NewRegistry()
 	double := &phase1ToolDouble{}
@@ -864,6 +866,7 @@ func TestPhase1DurableIllegalProofDoesNotComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseTestSessionManager(t, mgr)
 	sess := mgr.New()
 	probe := &phase1ProbeProvider{}
 	probe.reply = &provider.Response{Content: "phase1-answer", Usage: &provider.UsageDetails{TotalTokens: 7}}
