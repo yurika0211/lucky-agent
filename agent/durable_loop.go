@@ -646,6 +646,9 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 					}
 				}
 			}
+			if errors.Is(toolErr, errMCPUnknown) {
+				return fmt.Errorf("%w: MCP outcome unknown; reconcile before resuming", autonomy.ErrBlocked)
+			}
 			if errors.Is(toolErr, context.Canceled) || errors.Is(toolErr, context.DeadlineExceeded) || (toolErr != nil && ctx.Err() != nil) {
 				return fmt.Errorf("%w: operation %s was interrupted and may have partial effects: %v", autonomy.ErrBlocked, op.ID, toolErr)
 			}
@@ -747,7 +750,7 @@ func (a *Agent) durableReplaySafeCall(name, arguments string) bool {
 	}
 	name = a.canonicalToolName(name)
 	registered, ok := a.Tools().Get(name)
-	if !ok || registered == nil || !registered.Enabled || !registered.ParallelSafe || registered.ShellAware {
+	if !ok || registered == nil || registered.Category == tool.CatMCP || !registered.Enabled || !registered.ParallelSafe || registered.ShellAware {
 		return false
 	}
 	var args map[string]any

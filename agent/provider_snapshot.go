@@ -21,6 +21,7 @@ type providerSnapshot struct {
 	nativeDelegation bool
 	toolSessionID    string
 	capabilities     *capabilityTurn
+	mcp              *mcpRecovery
 	primaryVision    *bool
 	provider         provider.Provider
 	model            string
@@ -31,6 +32,9 @@ type providerSnapshot struct {
 // The same snapshot feeds synchronous, streaming and durable dispatch.
 func (s *providerSnapshot) bindToolScope(cfg LoopConfig) {
 	s.capabilities = cfg.capabilities
+	if cfg.turn != nil {
+		s.mcp = cfg.turn.Provider.mcp
+	}
 	s.toolSessionID = cfg.SessionID
 	if cfg.turn != nil && cfg.turn.Session != "" {
 		s.toolSessionID = cfg.turn.Session
