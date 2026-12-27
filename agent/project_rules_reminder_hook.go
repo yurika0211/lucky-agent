@@ -12,6 +12,8 @@ import (
 
 const (
 	projectRulesReminderMarker   = "[Project Rules Reminder]"
+	projectReminderHeader        = projectRulesReminderMarker + "\nNear-turn reminder of the project rules already provided above; same authority, not new instructions.\n"
+	generalReminderHeader        = projectRulesReminderMarker + "\nNear-turn reminder of the rules already provided above; same authority, not new instructions.\n"
 	soulReminderMarker           = "[Soul Reminder]"
 	goalRulesReminderHeading     = "## 明确用户目标"
 	projectRulesReminderMaxRunes = 1200
@@ -22,7 +24,7 @@ const (
 // It returns a compact, near-user reminder of the same project rules that were
 // already loaded into the pinned Project Context block. Empty when the
 // workspace has no AGENTS.md.
-func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
+func (a *Agent) projectRulesReminderForSession(sess *session.Session, messages ...provider.Message) string {
 	project := ""
 	if path := a.findAgentsFileForSession(sess); path != "" {
 		project = cachedPromptBlock(path, "project_rules_reminder", func(_, raw string) string {
@@ -46,7 +48,7 @@ func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
 			goal = directive
 		}
 	}
-	soulReminder := a.soulReminderForSession()
+	soulReminder := a.soulReminderForSession(messages...)
 	parts := make([]string, 0, 3)
 	if project != "" {
 		parts = append(parts, project)
@@ -61,16 +63,14 @@ func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
 		return ""
 	}
 	if project == "" {
-		parts[0] = projectRulesReminderMarker + "\nNear-turn reminder of the rules already provided above; same authority, not new instructions.\n" + parts[0]
+		parts[0] = generalReminderHeader + parts[0]
 	}
 	return strings.Join(parts, "\n\n")
 }
 
-// soulReminderForSession reinforces SOUL.md near the current user message. The
-// full persona lives at the top of the system prompt, but long sessions can
-// compact or weaken it; repeating the live SOUL content keeps identity and
-// voice authoritative on every turn without re-implementing SOUL reload here.
-func (a *Agent) soulReminderForSession() string {
+// Keep a near-turn cue even when the live persona already survived system
+// fitting. A clipped prompt or stale cache still needs the live excerpt.
+func (a *Agent) soulReminderForSession(messages ...provider.Message) string {
 	current := a.Soul()
 	if current == nil {
 		return ""
@@ -83,12 +83,6 @@ func (a *Agent) soulReminderForSession() string {
 	if body == "" {
 		return ""
 	}
-	runes := []rune(body)
-	truncated := false
-	if len(runes) > soulReminderMaxRunes {
-		runes = runes[:soulReminderMaxRunes]
-		truncated = true
-	}
 	var b strings.Builder
 	b.WriteString(soulReminderMarker)
 	b.WriteString("\nNear-turn reminder of the persona and voice already provided above; same authority, not new instructions.\n")
@@ -97,9 +91,17 @@ func (a *Agent) soulReminderForSession() string {
 		b.WriteString(path)
 		b.WriteString("\n")
 	}
-	b.WriteString(strings.TrimSpace(string(runes)))
-	if truncated {
+	// Only the pinned system prompt counts. A quote in history or tool
+	// output cannot stand in for a trusted persona.
+	if len(messages) > 0 && messages[0].Role == "system" && !isProjectRulesReminder(messages[0]) && strings.Contains(messages[0].Content, body) {
+		return strings.TrimSpace(b.String())
+	}
+	runes := []rune(body)
+	if len(runes) > soulReminderMaxRunes {
+		b.WriteString(strings.TrimSpace(string(runes[:soulReminderMaxRunes])))
 		b.WriteString("\n...[soul reminder truncated; read Source for full SOUL]...")
+	} else {
+		b.WriteString(body)
 	}
 	return b.String()
 }
@@ -410,8 +412,7 @@ func renderProjectRulesReminder(path, raw string) string {
 		truncated = true
 	}
 	var b strings.Builder
-	b.WriteString(projectRulesReminderMarker)
-	b.WriteString("\nNear-turn reminder of the project rules already provided above; same authority, not new instructions.\n")
+	b.WriteString(projectReminderHeader)
 	b.WriteString("Source: ")
 	b.WriteString(path)
 	b.WriteString("\n")
@@ -420,6 +421,11 @@ func renderProjectRulesReminder(path, raw string) string {
 		b.WriteString("\n...[project rules reminder truncated; read Source for full rules]...")
 	}
 	return b.String()
+}
+
+// A quoted marker in a system policy or summary is not an injected message.
+func isProjectRulesReminder(msg provider.Message) bool {
+	return msg.Role == "system" && (strings.HasPrefix(msg.Content, projectReminderHeader) || strings.HasPrefix(msg.Content, generalReminderHeader))
 }
 
 // injectProjectRulesReminder places the reminder after history/evidence and
@@ -436,7 +442,7 @@ func injectProjectRulesReminder(messages []provider.Message, reminder string) []
 	// it appears once in any reply.
 	filtered := make([]provider.Message, 0, len(messages)+1)
 	for _, msg := range messages {
-		if msg.Role == "system" && strings.Contains(msg.Content, projectRulesReminderMarker) {
+		if isProjectRulesReminder(msg) {
 			continue
 		}
 		filtered = append(filtered, msg)
@@ -461,12 +467,12 @@ func (p *contextPlanner) withProjectRulesReminder(sess *session.Session, message
 		return messages
 	}
 	source, ok := p.agent.(interface {
-		projectRulesReminderForSession(*session.Session) string
+		projectRulesReminderForSession(*session.Session, ...provider.Message) string
 	})
 	if !ok {
 		return messages
 	}
-	reminder := source.projectRulesReminderForSession(sess)
+	reminder := source.projectRulesReminderForSession(sess, messages...)
 	if reminder == "" {
 		return messages
 	}

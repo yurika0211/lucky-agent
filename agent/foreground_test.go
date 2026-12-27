@@ -271,6 +271,14 @@ func TestForegroundContinuesInRequestAndStreams(t *testing.T) {
 			a, sess, cfg := foregroundHarness(t)
 			p := &foregroundProvider{}
 			scriptedForeground(p, 6)
+			scripted := p.chat
+			var summaries atomic.Int32
+			p.chat = func(ctx context.Context, messages []provider.Message) (*provider.Response, error) {
+				if len(messages) > 0 && strings.HasPrefix(messages[0].Content, "Summarize task progress") {
+					summaries.Add(1)
+				}
+				return scripted(ctx, messages)
+			}
 			a.provider = p
 			executed := 0
 			a.Tools().Register(&tool.Tool{Name: "perform_operation", Enabled: true, Permission: tool.PermAuto, Handler: func(args map[string]any) (string, error) { executed++; return fmt.Sprint(args["step"]), nil }})
@@ -307,6 +315,9 @@ func TestForegroundContinuesInRequestAndStreams(t *testing.T) {
 			}
 			if executed != 6 {
 				t.Fatalf("executed=%d", executed)
+			}
+			if n := summaries.Load(); n != 0 {
+				t.Fatalf("six short tool exchanges triggered %d checkpoint summaries", n)
 			}
 			q, err := a.openForeground(sess)
 			if err != nil {

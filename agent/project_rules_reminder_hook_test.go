@@ -142,7 +142,7 @@ func TestProjectRulesReminderSkippedInReadOnlyBuilds(t *testing.T) {
 }
 
 func RenderForTestReminder() string {
-	return projectRulesReminderMarker + "\nSource: /tmp/AGENTS.md\n规则A"
+	return renderProjectRulesReminder("/tmp/AGENTS.md", "规则A")
 }
 
 func TestProjectRulesReminderFallsBackToConfiguredWorkspaceRoot(t *testing.T) {
