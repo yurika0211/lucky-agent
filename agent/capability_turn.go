@@ -274,7 +274,7 @@ func (c *capabilityTurn) checkCall(a *Agent, name string) (string, bool) {
 		if c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls {
 			return "Discovery limit reached. Use available capabilities or report the gap.", true
 		}
-		return "Tool not loaded in this request. Use capability_find and the appropriate loader first.", true
+		return "Error: Tool not loaded in this request. Use capability_find and the appropriate loader first.", true
 	}
 	if isCapabilityOperation(name) {
 		if _, exists := a.tools.Get(name); exists {

@@ -274,11 +274,11 @@ func (a *Agent) buildToolPolicyPromptBlockWithTools(toolNames []string) string {
 	intentLines := make([]string, 0, 10)
 	switch {
 	case hasFileTools && hasTerminal:
-		intentLines = append(intentLines, "- File tools for repository truth. Terminal for commands, tests, and process inspection, not for printing a file. Long or blocking commands use terminal background=true (returns task_id), then terminal_output; stop with terminal_kill. Do not wait 900s in the foreground.")
+		intentLines = append(intentLines, "- File tools for repository truth. Terminal for commands, tests, and process inspection, not for printing a file. Run long/blocking commands with terminal background=true. Return task_id; OpenUI reads progress and exit is notified. Never poll. Only for decisions/errors use terminal_output with offset/limit and resume at next_offset. Stop with terminal_kill. Verify artifacts separately.")
 	case hasFileTools:
 		intentLines = append(intentLines, "- File tools for repository truth and inspected edits.")
 	case hasTerminal:
-		intentLines = append(intentLines, "- Terminal for commands, tests, and process inspection. Long or blocking commands use terminal background=true (returns task_id), then terminal_output; stop with terminal_kill. Do not wait 900s in the foreground.")
+		intentLines = append(intentLines, "- Terminal for commands, tests, and process inspection. Run long/blocking commands with terminal background=true. Return task_id; OpenUI reads progress and exit is notified. Never poll. Only for decisions/errors use terminal_output with offset/limit and resume at next_offset. Stop with terminal_kill. Verify artifacts separately.")
 	}
 	if hasWeb && hasOpenCLI {
 		intentLines = append(intentLines, "- Web and search tools for external or recent facts. opencli for OpenCLI access; terminal for shell commands.")

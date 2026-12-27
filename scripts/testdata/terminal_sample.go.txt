@@ -1,0 +1,37 @@
+package agent
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTerminalTokenSample(t *testing.T) {
+	a, s := newBackgroundTerminalAgent(t)
+	complete := make(chan string, 1)
+	a.SetSessionEventSink(func(sessionID, content string) { complete <- content })
+	start := time.Now()
+	out := runNamedTool(t, a, s, "terminal", map[string]any{"background": true, "command": "i=0; while [ $i -lt 400 ]; do printf 'build step %04d: checking example package ... OK\\n' $i; i=$((i+1)); done; sleep 2; exit 7"})
+	elapsed := time.Since(start)
+	id := backgroundTerminalTaskID(out.Result)
+	if id == "" {
+		t.Fatal(out.Result)
+	}
+	var notice string
+	select {
+	case notice = <-complete:
+	case <-time.After(8 * time.Second):
+		t.Fatal("no completion")
+	}
+	observation := runNamedTool(t, a, s, "terminal_output", map[string]any{"task_id": id})
+	delta := runNamedTool(t, a, s, "terminal_output", map[string]any{"task_id": id, "offset": 18944, "limit": 256})
+	if !strings.Contains(notice, id) {
+		t.Fatal("no task id")
+	}
+	data, _ := json.Marshal(map[string]any{"start": out.Result, "notice": notice, "status": observation.Result, "delta": delta.Result, "start_ms": elapsed.Milliseconds(), "elapsed_ms": time.Since(start).Milliseconds()})
+	if err := os.WriteFile(os.Getenv("SAMPLE"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
