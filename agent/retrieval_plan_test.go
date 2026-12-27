@@ -29,6 +29,8 @@ func TestRetrievalPlan(t *testing.T) {
 		{railCompound, []string{railQuestion, railAction}},
 		{railQuestion + " " + railAction, []string{railQuestion, railAction}},
 		{railQuestion + railAction, []string{railQuestion, railAction}},
+		{"新幹線の切符を買いたい？ 明天出门要带伞吗", []string{railAction, "明天出门要带伞吗"}},
+		{"明天出门要带伞吗？然后帮我买高铁票", []string{"明天出门要带伞吗", "帮我买高铁票"}},
 		{"荷物はどこ？そして天気を教えて", []string{"荷物はどこ", "天気を教えて"}},
 		{"查一下航班MU507几点然后帮我订票", []string{"查一下航班MU507几点", "帮我订票"}},
 		{"提醒我开会，同时查汇率，另外总结Q3报告", []string{"提醒我开会", "查汇率", "总结Q3报告"}},
@@ -181,5 +183,21 @@ func TestMultiIntentWaitAndFallback(t *testing.T) {
 	hits, err = a.RecallMemory(ctx, req)
 	if err != nil || len(hits) == 0 || calls.Load() != 3 {
 		t.Fatal("breaker or lexical fallback", calls.Load(), err)
+	}
+}
+
+func TestMultiIntentWeakChildMatch(t *testing.T) {
+	// An unrelated question can be nearly equidistant from every item
+	// in a small catalog. Expansion must not turn that tie into two hits.
+	flat := map[string]float64{"a": .463, "b": .501, "c": .534}
+	if got := semanticIDs(flat, true); len(got) != 0 {
+		t.Fatalf("weak child %v", got)
+	}
+	if got := semanticIDs(flat, false); !slices.Equal(got, []string{"c", "b"}) {
+		t.Fatal("original ranking changed")
+	}
+	flat["c"] = .68
+	if got := semanticIDs(flat, true); !slices.Equal(got, []string{"c"}) {
+		t.Fatalf("strong child %v", got)
 	}
 }

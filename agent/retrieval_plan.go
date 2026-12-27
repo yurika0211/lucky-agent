@@ -47,7 +47,7 @@ var intentBoundary = regexp.MustCompile(`(?i)[?？!！;；。\n]+|[.,，、]\s+|
 
 const englishIntent = `(?:who|what|when|where|why|how|which|check|find|show|list|look up|book|reserve|buy|send|summarize|translate|compare|track|read|write|search|forecast|schedule|remind|fetch|open|create|cancel|use)`
 
-var intentCue = regexp.MustCompile(`(?i)\b` + englishIntent + `\b|几点|何时|什么时候|哪里|在哪|多久|多少|怎么|如何|什么|谁|查|预订|预定|订票|订一|买|提醒|总结|翻译|打开|读取|发送|搜索|对比|安排|何時|いつ|どこ|いくら|ですか|たい|教えて|調べ|確認|予約して|探して|見せて|ください`)
+var intentCue = regexp.MustCompile(`(?i)\b` + englishIntent + `\b|几点|何时|什么时候|哪里|在哪|多久|多少|怎么|如何|什么|谁|(?:吗|呢)$|查|预订|预定|订票|订一|买|提醒|总结|翻译|打开|读取|发送|搜索|对比|安排|何時|いつ|どこ|いくら|ですか|たい|教えて|調べ|確認|予約して|探して|見せて|ください`)
 var englishConnector = regexp.MustCompile(`(?i)^\s+(?:and|then|also|plus)\b`)
 var englishPredicate = regexp.MustCompile(`(?i)^(?:(?:please|can you|could you|help me|i want to)\s+)?` + englishIntent + `\b`)
 var endQuestion = regexp.MustCompile(`^(何時|いつ|どこ|几点|什么时候)`)

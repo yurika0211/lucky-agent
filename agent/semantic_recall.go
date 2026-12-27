@@ -12,7 +12,10 @@ import (
 
 // Similarity is only a candidate-ranking signal. Retain lexical results for
 // weak or flat distributions. These cutoffs are heuristics for local Qwen. No thresholds grant permissions.
-func semanticIDs(scores map[string]float64) []string {
+// Expansion introduces more chances for a spurious match. For a child,
+// reject weak near-ties even when the catalog has just three entries.
+// Preserve the original query's cutoff and the single-intent path.
+func semanticIDs(scores map[string]float64, child bool) []string {
 	var ids []string
 	for id, s := range scores {
 		if s >= .50 {
@@ -29,7 +32,7 @@ func semanticIDs(scores map[string]float64) []string {
 		return nil
 	}
 	best := scores[ids[0]]
-	if len(scores) >= 4 && best < .60 {
+	if (len(scores) >= 4 || child && len(scores) == 3) && best < .60 {
 		var background []float64
 		for _, v := range scores {
 			background = append(background, v)
@@ -83,7 +86,7 @@ func (c *capabilityTurn) ranked(ctx context.Context, a *Agent, idx capabilityInd
 			}
 		}
 		if len(sets) > 0 {
-			for _, id := range semanticIDs(sets[i]) {
+			for _, id := range semanticIDs(sets[i], i > 0) {
 				if entry, ok := live[id]; ok && entry.capabilityVersion == idx[id].capabilityVersion && entry.ephemeral == nil {
 					groups[i] = append(groups[i], id)
 					if _, ok := byID[id]; !ok {
@@ -194,7 +197,7 @@ func (s *semanticMemory) notes(ctx context.Context, q string, opt memory.SearchO
 		return nil
 	}
 	for i, scores := range sets {
-		ids := semanticIDs(scores)
+		ids := semanticIDs(scores, i > 0)
 		if len(groups[i]) > 0 {
 			ids = append([]string{groups[i][0]}, ids...)
 			groups[i] = groups[i][1:]

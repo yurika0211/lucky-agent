@@ -71,8 +71,8 @@ func (i *descriptionIndex) Search(ctx context.Context, q string, refs []resource
 		return nil, errors.New("local description index unavailable")
 	}
 	out := map[resource.Ref]float64{}
-	for _, scores := range sets {
-		for _, id := range semanticIDs(scores) {
+	for n, scores := range sets {
+		for _, id := range semanticIDs(scores, n > 0) {
 			ref := allowed[id]
 			if i.permit(ref, resource.MetadataOnly) && i.permit(ref, resource.Description) {
 				out[ref] = max(out[ref], scores[id])
