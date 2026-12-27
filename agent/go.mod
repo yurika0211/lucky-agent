@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/yurika0211/aestus v0.1.2-0.20261226132852-57dd7e2d5d53
+	github.com/yurika0211/aestus v0.1.2-0.20261227144057-210d6d1bc827
 	github.com/yurika0211/luckyagent-orchestrator v0.1.4
 	github.com/yurika0211/luckyagent-plugins v0.1.0
 	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227133708-a4f1da9d1b88

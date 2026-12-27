@@ -107,6 +107,8 @@ github.com/yurika0211/aestus v0.1.2-0.20261223162305-c49fe9453bd9 h1:cveEP5r3PPg
 github.com/yurika0211/aestus v0.1.2-0.20261223162305-c49fe9453bd9/go.mod h1:G5DpcroIU6DDPJl80vmWnvWlq0NiueoF3Bh6vZFnB+g=
 github.com/yurika0211/aestus v0.1.2-0.20261226132852-57dd7e2d5d53 h1:Xovu5ICku8ZA+XZuLrd69VAKooSgmWoqXKmrqoCXo2c=
 github.com/yurika0211/aestus v0.1.2-0.20261226132852-57dd7e2d5d53/go.mod h1:G5DpcroIU6DDPJl80vmWnvWlq0NiueoF3Bh6vZFnB+g=
+github.com/yurika0211/aestus v0.1.2-0.20261227144057-210d6d1bc827 h1:m9yFSn0UIAPDOZb+om6DNw0Enxud2vvUTzZWpog0QEg=
+github.com/yurika0211/aestus v0.1.2-0.20261227144057-210d6d1bc827/go.mod h1:G5DpcroIU6DDPJl80vmWnvWlq0NiueoF3Bh6vZFnB+g=
 github.com/yurika0211/luckyagent-gateway v0.2.3 h1:AlByZWvb9zGUN23YG0m0a8/M/hZzfep+U/vBpibMsz4=
 github.com/yurika0211/luckyagent-gateway v0.2.3/go.mod h1:zog8ZaOyWKfJmM6MN43G5+ftyvjjxpiY3VsrcDR3+tE=
 github.com/yurika0211/luckyagent-orchestrator v0.1.4 h1:m+woZHwOqba3QbR/Zh4Oo5Jbe0P/9sZpHYBZ27ymfoc=
