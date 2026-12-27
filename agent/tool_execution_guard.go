@@ -18,6 +18,8 @@ func newExecPolicyGuard(text string, opts execpolicy.Options) *execpolicy.Guard 
 // toolExecutionGuard adapts provider calls to the shared turn policy.
 type toolExecutionGuard struct {
 	core          *execpolicy.Guard
+	delegation    delegationIntent
+	capabilities  *capabilityTurn
 	restrictTools bool
 	allowedTools  map[string]struct{}
 }
@@ -28,6 +30,9 @@ func (g *toolExecutionGuard) blockMessage(call provider.ToolCall) (string, bool)
 	}
 	if g.restrictTools && !toolNameInSet(g.allowedTools, call.Name) {
 		return fmt.Sprintf("Tool %q is outside this role's tool allowlist.", call.Name), true
+	}
+	if msg, blocked := g.delegation.block(call); blocked {
+		return msg, true
 	}
 	return g.core.BlockMessage(execpolicy.Call{Name: call.Name, Arguments: call.Arguments})
 }

@@ -89,6 +89,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 		cfg.Execution = cfg.task.Execution
 	}
+	snapshot.bindToolScope(cfg)
 	journal := checkpointWriter{dir: a.checkpointJournalDir(cfg)}
 	isInvestigate := isProactiveInvestigateMode(cfg, input.RoutingText, task.Description)
 	cp := durableCheckpoint{Version: 1}
@@ -602,20 +603,8 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			if ctx.Err() != nil {
 				return fmt.Errorf("%w: canceled before operation %s could be confirmed", autonomy.ErrBlocked, op.ID)
 			}
-			guardCall := pending.Call
-			guardCall.Name = a.canonicalToolName(pending.Call.Name)
-			blockMessage, blocked := guard.blockMessage(guardCall)
-			if !blocked && a.hooks.Enabled() {
-				sessionID := ""
-				if sess != nil {
-					sessionID = sess.ID
-				}
-				executeArgs, blocked, blockMessage = a.hooks.RunPre(a.canonicalToolName(pending.Call.Name), executeArgs, cfg.Source, sessionID)
-				if !blocked {
-					guardCall.Arguments = executeArgs
-					blockMessage, blocked = guard.blockMessage(guardCall)
-				}
-			}
+			prepared, blockMessage, blocked := a.prepareModelToolCall(guard, pending.Call, cfg.Source, sess)
+			executeArgs = prepared.Arguments
 			if blocked {
 				executed.Output = blockMessage
 				toolErr = fmt.Errorf("%s", blockMessage)

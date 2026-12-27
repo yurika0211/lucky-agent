@@ -13,7 +13,7 @@
 已禁用/不在 allowlist 中的工具不会重新加入。显式点名、强制工具和最新工具
 回合优先保留；必需定义本身过大时明确失败。放不下的定义会记入
 `tool schema budget trimmed request`，记录数量和预算；Debug 级别的
-`tool schema budget choices` 记录保留项、丢弃项和各自估算 token，避免默认日志输出长清单。
+`tool schema budget choices` 记录保留项、丢弃项和各自估算 token，供逐项排查。实际模型调用前另有 `provider request tool selection` 事件，记录最终名称、选择理由和 token 估算，不含参数。参见[按需加载与数量上限](capability-routing.md)。
 小窗口下仍可能放不下全部可选工具，指定需要的工具名或扩大合法模型上下文可以获得
 更多定义。剩余空间按完整工具回合裁剪历史，保留当前请求和最新操作证据；
 不会经由文本转换丢失图片、附件或 blob 元数据。

@@ -83,8 +83,41 @@ func TestAppendEphemeralToolSchemasUsesSessionScope(t *testing.T) {
 	if len(opts.Tools) != 1 || functionToolNameFromSchema(opts.Tools[0]) != name {
 		t.Fatalf("session-a tools = %#v", opts.Tools)
 	}
+	a.tools = registry
+	a.provider = &requestCaptureProvider{}
+	for _, id := range []string{"session-a", "session-b"} {
+		cfg, initial := capabilityFixture(t, "调用 "+name, a, LoopConfig{SessionID: id})
+		if _, err := a.chatLoopIteration(context.Background(), nil, initial, false, cfg.turn.Provider); err != nil {
+			t.Fatal(err)
+		}
+		if toolNamesIn(a.provider.(*requestCaptureProvider).opts.Tools)[name] != (id == "session-a") {
+			t.Fatalf("session %s temporary schema mismatch", id)
+		}
+		if _, blocked := a.modelCallBlocked(nil, provider.ToolCall{Name: name}, id); blocked != (id != "session-a") {
+			t.Fatalf("session %s execution scope mismatch", id)
+		}
+		_, found := cfg.capabilities.index(a)["tool:"+name]
+		if found != (id == "session-a") {
+			t.Fatalf("temporary tool visible in %s: %v", id, found)
+		}
+	}
 	if other := a.appendEphemeralToolSchemas(provider.CallOptions{}, "session-b"); len(other.Tools) != 0 {
 		t.Fatalf("session-b unexpectedly saw tools: %#v", other.Tools)
+	}
+	t.Setenv(capabilityRoutingEnv, "false")
+	cfg := LoopConfig{SessionID: "session-a", turn: &TurnContext{Provider: a.providerSnapshotForTurn("你好")}}
+	a.applyIntentToolGating(&cfg, "你好")
+	legacy := a.buildLoopCallOptions("你好", cfg)
+	for _, want := range []bool{true, false} {
+		if !want {
+			service.RevokeSession("session-a")
+		}
+		if _, err := a.chatLoopIteration(context.Background(), nil, legacy, false, cfg.turn.Provider); err != nil {
+			t.Fatal(err)
+		}
+		if toolNamesIn(a.provider.(*requestCaptureProvider).opts.Tools)[name] != want {
+			t.Fatal("legacy visibility after revoke")
+		}
 	}
 }
 

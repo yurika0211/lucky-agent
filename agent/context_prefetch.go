@@ -101,7 +101,7 @@ func (f *contextPrefetch) run(ctx context.Context, planner *contextPlanner, sess
 	planner.agent.runContextMemoryHygieneHook()
 	f.hygieneDone = true
 	if planner.agent.ContextMemory() != nil {
-		f.memoryRoute = planner.lookupMemoryRoute(f.query, f.scope)
+		f.memoryRoute = planner.lookupMemoryRoute(ctx, f.query, f.scope)
 		f.memoryOK = true
 	}
 	if planner.options.IncludeRAG && planner.ragHasDocuments() {
@@ -215,16 +215,38 @@ func (f *contextPrefetch) stop() {
 
 // lookupMemoryRoute runs the memory route for one context build. The caller
 // checks that ContextMemory is not nil.
-func (p *contextPlanner) lookupMemoryRoute(query string, scope TurnScope) memory.RouteAnalysis {
+func (p *contextPlanner) lookupMemoryRoute(ctx context.Context, query string, scope TurnScope) memory.RouteAnalysis {
 	started := time.Now()
-	route := p.agent.ContextMemory().RouteWithOptions(query, memory.RouteOptions{
+	opts := memory.RouteOptions{
 		EntryFilter: func(entry memory.Entry) bool {
 			return memoryEntryVisibleInScope(entry, scope)
 		},
-	})
-	if owner, ok := p.agent.(*Agent); ok {
+	}
+	var retrieval *semanticMemory
+	owner, _ := p.agent.(*Agent)
+	if owner != nil && owner.resources != nil {
+		retrieval = owner.resources.noteRetrieval
+	}
+	o, ctx := beginRetrieval(ctx, "context", owner.localVectors())
+	route := p.agent.ContextMemory().RouteWithOptions(query, opts)
+	if o != nil {
+		if retrieval == nil && o.enabled {
+			o.skip("unsupported_store")
+		}
+		for _, v := range route.Entries {
+			o.add(v.ID, routeSource)
+		}
+	}
+	if owner != nil {
+		retrieval.supplementRoute(ctx, &route, query, opts)
 		owner.recordMemoryRecall()
 		owner.recordContextLookup(contextLookupMemory, time.Since(started))
+	}
+	if o != nil {
+		for _, v := range route.Entries {
+			o.add(v.ID, selectedSource)
+		}
+		o.finish(ctx.Err())
 	}
 	return route
 }

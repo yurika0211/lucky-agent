@@ -10,7 +10,8 @@ import (
 const toolIntentGatingEnv = "LH_TOOL_INTENT_GATING"
 
 func (a *Agent) applyIntentToolGating(loopCfg *LoopConfig, routingText string) {
-	if !toolIntentGatingEnabled() {
+	// Relevance is advisory in discovery mode. Do not convert a miss into a denial.
+	if a.startCapabilityTurn(loopCfg, routingText) || !toolIntentGatingEnabled() {
 		return
 	}
 	if loopCfg == nil || a == nil || a.tools == nil {
