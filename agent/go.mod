@@ -4,6 +4,7 @@ go 1.25.0
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/yurika0211/aestus v0.1.2-0.20261226132852-57dd7e2d5d53
 	github.com/yurika0211/luckyagent-orchestrator v0.1.4
 	github.com/yurika0211/luckyagent-plugins v0.1.0
 	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261225185923-89af598f290e
@@ -21,7 +22,6 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mattn/go-sqlite3 v1.14.42 // indirect
 	github.com/rogpeppe/go-internal v1.16.0 // indirect
-	github.com/yurika0211/aestus v0.1.2-0.20261223162305-c49fe9453bd9 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.43.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.43.0 // indirect
 	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.43.0 // indirect

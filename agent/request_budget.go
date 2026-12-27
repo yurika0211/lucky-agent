@@ -13,8 +13,9 @@ import (
 // modelRequestBudget is an immutable policy for one provider request. It has no
 // dependency on Agent resources, storage, or backend construction.
 type modelRequestBudget struct {
-	limit int
-	est   *contextx.TokenEstimator
+	limit                   int
+	countLimit, schemaLimit int
+	est                     *contextx.TokenEstimator
 }
 
 func estimateToolSchemas(est *contextx.TokenEstimator, tools []map[string]any) int {
@@ -159,10 +160,20 @@ func (a *Agent) prepareModelRequest(messages []provider.Message, opts provider.C
 	if budget == nil {
 		budget = a.requestBudget()
 	}
+	required := snapshot.requiredTools
+	if c := snapshot.capabilities; c != nil {
+		if budget == nil {
+			budget = &modelRequestBudget{limit: 1 << 30, est: contextx.NewTokenEstimator(128000)}
+		}
+		local := *budget
+		local.countLimit, local.schemaLimit = c.countLimit, c.tokenLimit
+		budget = &local
+		required = c.pins()
+	}
 	if budget != nil {
 		priorities := a.requestPriorities(messages)
 		var err error
-		opts, err = a.selectRequestTools(budget, messages, priorities, opts, snapshot.requiredTools)
+		opts, err = a.selectRequestTools(budget, messages, priorities, opts, required)
 		if err != nil {
 			return nil, opts, err
 		}

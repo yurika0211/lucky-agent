@@ -50,8 +50,8 @@ require (
 	github.com/ugorji/go/codec v1.3.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.3.5 // indirect
-	github.com/yurika0211/aestus v0.1.2-0.20261223162305-c49fe9453bd9 // indirect
-	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261226035551-90ef42e8ee0e // indirect
+	github.com/yurika0211/aestus v0.1.2-0.20261226132852-57dd7e2d5d53 // indirect
+	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261227114250-2c8195760d3f // indirect
 	github.com/yurika0211/luckyagent-api v0.2.8 // indirect
 	github.com/yurika0211/luckyagent-gateway v0.2.4 // indirect
 	github.com/yurika0211/luckyagent-orchestrator v0.1.4 // indirect
