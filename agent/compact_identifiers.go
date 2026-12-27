@@ -69,17 +69,19 @@ func ephemeralToolStatusLine(identifier string) bool {
 // Paths, URLs, commits, and values are mutually exclusive shapes, and the result
 // is deduplicated and ordered so a failure can name a stable identifier.
 func compactIdentifiers(messages []provider.Message) []string {
-	seen := make(map[string]struct{}, maxCompactIdentifiers)
+	clipped := make(map[string]bool, maxCompactIdentifiers)
 	out := make([]string, 0, maxCompactIdentifiers)
-	add := func(candidate string) {
+	add := func(candidate string, truncated bool) {
 		candidate = strings.TrimSpace(strings.Trim(candidate, "\"'(),[]<>."))
 		if len(candidate) < 3 || len([]rune(candidate)) > 200 {
 			return
 		}
-		if _, ok := seen[candidate]; ok {
+		if wasClipped, ok := clipped[candidate]; ok {
+			// A complete occurrence takes precedence over a matching prefix.
+			clipped[candidate] = wasClipped && truncated
 			return
 		}
-		seen[candidate] = struct{}{}
+		clipped[candidate] = truncated
 		out = append(out, candidate)
 	}
 	for _, message := range messages {
@@ -88,7 +90,7 @@ func compactIdentifiers(messages []provider.Message) []string {
 			if toolLineIsCommand(line) {
 				command := strings.TrimSpace(line)
 				command = strings.TrimPrefix(strings.TrimPrefix(command, "$ "), "> ")
-				add(command)
+				add(command, false)
 			}
 			// The first line of an error is what a follow-up turn re-reads, so it
 			// counts as an identifier even without a path or a value on it.
@@ -102,41 +104,47 @@ func compactIdentifiers(messages []provider.Message) []string {
 				if (sourceRead && shapeNumberedLine.MatchString(trimmed)) || metricDeclaration.MatchString(trimmed) {
 					continue
 				}
+				// A bare stack header or Go source idiom carries no failure
+				// detail. Keep actual panic messages and process exit statuses.
+				if trimmed == "Traceback (most recent call last):" || trimmed == "panic(err)" {
+					continue
+				}
 				// A successful count can share a line with an actual diagnostic.
 				if zeroFailedCount.MatchString(trimmed) && !errorPattern.MatchString(zeroFailedCount.ReplaceAllString(trimmed, " ")) {
 					continue
 				}
 			}
 			if runes := []rune(trimmed); len(runes) > maxCompactErrorHeadRunes {
-				trimmed = string(runes[:maxCompactErrorHeadRunes])
+				add(string(runes[:maxCompactErrorHeadRunes]), true)
+			} else {
+				add(trimmed, false)
 			}
-			add(trimmed)
 		}
 		for _, match := range identifierURLPattern.FindAllString(message.Content, -1) {
-			add(match)
+			add(match, false)
 		}
 		for _, match := range identifierPathPattern.FindAllStringSubmatch(message.Content, -1) {
 			if len(match) > 1 {
-				add(match[1])
+				add(match[1], false)
 			}
 		}
 		for _, match := range identifierCommitPattern.FindAllString(strings.ToLower(message.Content), -1) {
 			// A bare hex word is only an identifier when it is not part of prose.
 			if len(match) >= 7 && len(match) <= 40 {
-				add(match)
+				add(match, false)
 			}
 		}
 		for _, match := range identifierValuePattern.FindAllString(message.Content, -1) {
-			add(match)
+			add(match, false)
 		}
 	}
-	return preferCompactIdentifiers(out)
+	return preferCompactIdentifiers(out, clipped)
 }
 
 // preferCompactIdentifiers keeps the check explainable. Alphabetical order
 // let a timestamp crowd out a path. Error heads, paths, URLs, commits, and
-// commands outrank bare measurements when the set is capped.
-func preferCompactIdentifiers(identifiers []string) []string {
+// commands outrank clipped error fragments, which still outrank measurements.
+func preferCompactIdentifiers(identifiers []string, clipped map[string]bool) []string {
 	kept := make([]string, 0, len(identifiers))
 	for _, identifier := range identifiers {
 		if ephemeralToolStatusLine(identifier) {
@@ -147,6 +155,8 @@ func preferCompactIdentifiers(identifiers []string) []string {
 	identifiers = kept
 	rank := func(identifier string) int {
 		switch {
+		case clipped[identifier]:
+			return 4
 		case errorPattern.MatchString(identifier):
 			return 0
 		case identifierURLPattern.MatchString(identifier) || identifierPathPattern.MatchString(" "+identifier):
@@ -156,7 +166,7 @@ func preferCompactIdentifiers(identifiers []string) []string {
 		case identifierCommitPattern.MatchString(identifier):
 			return 3
 		default:
-			return 4
+			return 5
 		}
 	}
 	sort.SliceStable(identifiers, func(i, j int) bool {
