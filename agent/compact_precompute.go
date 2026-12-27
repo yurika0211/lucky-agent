@@ -207,15 +207,19 @@ type precomputedCompact struct {
 	ready     bool
 	err       error
 	done      chan struct{}
+	cancel    context.CancelFunc
 }
 
 type compactPrecomputeState struct {
-	mu         sync.Mutex
-	current    map[string]*precomputedCompact
-	failures   map[string]int
-	stopped    map[string]bool
-	generation map[string]uint64
-	measuredAt map[string]time.Time
+	mu       sync.Mutex
+	current  map[string]*precomputedCompact
+	failures map[string]int
+	stopped  map[string]bool
+	// A local boundary can succeed while the summary provider is down.
+	// Track that signal separately from session write failures.
+	autoProviderFailures map[string]int
+	generation           map[string]uint64
+	measuredAt           map[string]time.Time
 	// logOnce keeps the resolved-settings line to one per Agent, not one per
 	// process, without adding a field to Agent itself.
 	logOnce sync.Once
@@ -303,6 +307,9 @@ func (a *Agent) invalidatePrecomputedCompact(sessionID, reason string) {
 		return
 	}
 	state.mu.Lock()
+	if job := state.current[sessionID]; job != nil && job.cancel != nil {
+		job.cancel()
+	}
 	delete(state.current, sessionID)
 	state.generation[sessionID]++
 	state.mu.Unlock()
@@ -331,7 +338,7 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 		state.mu.Unlock()
 		return
 	}
-	if held := state.current[sessionID]; held != nil && held.anchor == anchor {
+	if held := state.current[sessionID]; held != nil && (!held.ready || held.anchor == anchor) {
 		state.mu.Unlock()
 		return
 	}
@@ -350,20 +357,26 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 	}
 	state.generation[sessionID]++
 	generation := state.generation[sessionID]
-	job := &precomputedCompact{anchor: anchor, tailLimit: settings.KeepTokens, done: make(chan struct{})}
+	// A job may outlive its triggering turn, but cannot wait indefinitely or
+	// overlap another background request when the history grows.
+	jobCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), compactSummaryBudgetMax)
+	job := &precomputedCompact{anchor: anchor, tailLimit: settings.KeepTokens, done: make(chan struct{}), cancel: cancel}
 	state.current[sessionID] = job
 	state.mu.Unlock()
 
 	go func() {
 		defer close(job.done)
+		defer cancel()
 		snap := a.resolveCompactProvider(turnProvider)
-		summary, evidence, source, err := a.summarizeCompactRange(context.WithoutCancel(ctx), messages, snap, CompactSessionOptions{})
+		summary, evidence, source, err := a.summarizeCompactRange(jobCtx, messages, snap, CompactSessionOptions{})
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		if state.generation[sessionID] != generation {
 			return
 		}
-		if err != nil {
+		// A local fallback is usable by a foreground caller only. Publishing
+		// it as a ready model result would also reset the provider breaker.
+		if err != nil || isLocalCompactSource(source) {
 			state.failures[sessionID]++
 			job.err = err
 			delete(state.current, sessionID)
@@ -373,7 +386,7 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 			}
 			return
 		}
-		state.failures[sessionID] = 0
+		delete(state.failures, sessionID)
 		job.model = compactModelName(snap)
 		job.summary = summary
 		job.evidence = evidence
