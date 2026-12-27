@@ -162,3 +162,17 @@ func TestManagedCredentialCrossSession(t *testing.T) {
 		t.Fatal("unsafe discovery", err)
 	}
 }
+
+func TestCredentialCapabilityVisibility(t *testing.T) {
+	registry := tool.NewRegistry()
+	tool.NewEphemeralCredentialToolService(t.TempDir()).RegisterTools(registry)
+	a := &Agent{tools: registry}
+	c := &capabilityTurn{session: "test"}
+	if len(c.index(a).search("OAuth", "tool", 3)) != 1 {
+		t.Fatal("missing factory")
+	}
+	c.disabled = map[string]struct{}{"create_ephemeral_credential_tool": {}}
+	if len(c.index(a).search("OAuth", "tool", 3)) != 0 {
+		t.Fatal("hidden factory discovered")
+	}
+}
