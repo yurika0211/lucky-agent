@@ -384,8 +384,8 @@ func (a *Agent) generateCompactSummary(ctx context.Context, messages []provider.
 	return a.generateCompactSummaryWithProvider(ctx, messages, a.providerSnapshotForTurn(""), CompactSessionOptions{})
 }
 
-// generateCompactSummaryWithProvider summarizes compactInput. Long ranges are
-// sliced on user-turn boundaries, summarized concurrently, then merged.
+// generateCompactSummaryWithProvider sends one transcript when it fits and
+// processes oversized transcripts sequentially before merging their summaries.
 // context.compact_model selects the summarizer model when set.
 func (a *Agent) generateCompactSummaryWithProvider(ctx context.Context, messages []provider.Message, turnProvider providerSnapshot, opts CompactSessionOptions) (string, string, error) {
 	summary, _, source, _, err := a.generateCompactSummaryObserved(ctx, messages, a.resolveCompactProvider(turnProvider), opts)
