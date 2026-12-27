@@ -84,12 +84,19 @@ func providerNameForLog(p provider.Provider) string {
 	return p.Name()
 }
 
+func toolLogLabel(name string) string {
+	if strings.HasPrefix(name, "mcp_") {
+		return "mcp"
+	}
+	return name
+}
+
 func toolCallNamesForLog(calls []provider.ToolCall) []string {
 	names := make([]string, 0, len(calls))
 	for _, call := range calls {
 		name := strings.TrimSpace(call.Name)
 		if name != "" {
-			names = append(names, name)
+			names = append(names, toolLogLabel(name))
 		}
 	}
 	return names
@@ -98,6 +105,11 @@ func toolCallNamesForLog(calls []provider.ToolCall) []string {
 func formatToolCallsForLog(calls []provider.ToolCall) string {
 	if len(calls) == 0 {
 		return "[]"
+	}
+	for _, call := range calls {
+		if strings.HasPrefix(strings.TrimSpace(call.Name), "mcp_") || isCapabilityOperation(call.Name) {
+			return "[redacted capability batch]"
+		}
 	}
 	data, err := json.Marshal(calls)
 	if err != nil {

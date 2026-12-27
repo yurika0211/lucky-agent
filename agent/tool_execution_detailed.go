@@ -185,6 +185,13 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		a.rememberSkillMutationApproval(mutationKey)
 		autoApprove = true
 	}
+	attempt, err := a.reserveMCP(ctx, name)
+	if err != nil {
+		return detailedToolExecutionResult{}, err
+	}
+	if attempt != nil {
+		defer attempt.release()
+	}
 	if allowed, meta, gateErr := a.gateToolApproval(ctx, sessionID, name, args, autoApprove); !allowed {
 		if gateErr != nil {
 			return detailedToolExecutionResult{Metadata: meta}, gateErr
@@ -223,10 +230,21 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		// should set an explicit allowed_sources policy before enabling control.
 		Source: source, UserID: "", UserRequest: userRequest, AutoApprove: autoApprove, Sandbox: snapshot,
 	}
+	if attempt != nil {
+		if err := attempt.validate(ctx, a); err != nil {
+			return detailedToolExecutionResult{}, err
+		}
+		attempt.dispatched = true
+	}
 	if sc != nil {
 		result, err = a.gateway.ExecuteWithShellExecutionContext(name, args, "", sc, exec)
 	} else {
 		result, err = a.gateway.ExecuteWithContext(name, args, "", exec)
+	}
+	if attempt != nil {
+		if err := attempt.finish(ctx, result, err); err != nil {
+			return detailedToolExecutionResult{}, err
+		}
 	}
 	if err != nil {
 		var approvalErr *tool.ApprovalRequiredError

@@ -29,6 +29,7 @@ func positiveSetting(name string, fallback int) int {
 // Only the current user turn holds this pointer. Tool calls from a single
 // model response can run concurrently. Never hold mu while invoking a tool.
 type capabilityTurn struct {
+	mcp                     *mcpRecovery
 	mu                      sync.Mutex
 	session                 string
 	restricted              bool
@@ -49,6 +50,7 @@ func (a *Agent) startCapabilityTurn(cfg *LoopConfig, input string) bool {
 		return false
 	}
 	cfg.capabilities = nil
+	cfg.turn.Provider.mcp = &mcpRecovery{}
 	cfg.turn.Provider.bindToolScope(*cfg)
 	setting := strings.TrimSpace(os.Getenv(capabilityRoutingEnv))
 	on, _ := strconv.ParseBool(setting)
@@ -64,6 +66,7 @@ func (a *Agent) startCapabilityTurn(cfg *LoopConfig, input string) bool {
 		}
 	}
 	c := &capabilityTurn{
+		mcp:        cfg.turn.Provider.mcp,
 		countLimit: positiveSetting("LH_TOOL_SCHEMA_LIMIT", 20),
 		tokenLimit: positiveSetting("LH_TOOL_SCHEMA_TOKENS", 0),
 		loaded:     map[string]capabilityVersion{}, seen: map[string]capabilityVersion{}, searches: map[string]bool{},
@@ -151,6 +154,9 @@ func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabili
 		kinds[e.Kind] = true
 	}
 	for _, name := range capabilityOperations {
+		if c.loadsUsed >= maxLoadCalls || (name == "capability_find" && c.searchesUsed >= maxFindCalls) {
+			continue
+		}
 		if !c.allows(name) || name != "capability_find" && !kinds[strings.TrimSuffix(name, "_load")] {
 			continue
 		}
@@ -179,6 +185,11 @@ func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabili
 	for id, version := range c.loaded {
 		e, ok := idx[id]
 		if !ok || version != e.capabilityVersion {
+			reason := "changed"
+			if !ok {
+				reason = "unavailable"
+			}
+			c.mcp.trace(strings.TrimPrefix(id, "tool:"), version.registered).record("selection", reason, "not_executed")
 			delete(c.loaded, id)
 			continue
 		}
@@ -228,6 +239,17 @@ func (c *capabilityTurn) recordSent(opts provider.CallOptions) {
 		name := functionToolNameFromSchema(schema)
 		c.sent[name] = c.offered[name]
 	}
+	for name, v := range c.offered {
+		if v.registered == nil || v.registered.Category != tool.CatMCP {
+			continue
+		}
+		t := c.mcp.trace(name, nil)
+		if _, selected := c.sent[name]; selected {
+			t.record("selection", "selected", "not_executed")
+		} else {
+			t.record("selection", "trimmed", "not_executed")
+		}
+	}
 	c.pending = slices.DeleteFunc(c.pending, func(name string) bool {
 		_, sent := c.sent[name]
 		_, valid := c.loaded["tool:"+name]
@@ -241,6 +263,17 @@ func (c *capabilityTurn) checkCall(a *Agent, name string) (string, bool) {
 	name = tool.ToOpenAIName(name)
 	version, ok := c.sent[name]
 	if !ok {
+		reason := "not_selected"
+		if slices.Contains(c.pending, name) {
+			reason = "queued"
+		}
+		c.mcp.trace(name, nil).record("call", reason, "not_executed")
+		if c.mcp.unresolved(name) {
+			return errMCPUnknown.Error(), true
+		}
+		if c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls {
+			return "Discovery limit reached. Use available capabilities or report the gap.", true
+		}
 		return "Tool not loaded in this request. Use capability_find and the appropriate loader first.", true
 	}
 	if isCapabilityOperation(name) {
@@ -250,6 +283,17 @@ func (c *capabilityTurn) checkCall(a *Agent, name string) (string, bool) {
 		return "", false
 	}
 	if current, ok := c.index(a)["tool:"+name]; !ok || current.capabilityVersion != version {
+		reason := "changed"
+		if !ok {
+			reason = "unavailable"
+		}
+		c.mcp.trace(name, version.registered).record("call", reason, "not_executed")
+		if c.mcp.unresolved(name) {
+			return errMCPUnknown.Error(), true
+		}
+		if c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls {
+			return "Tool unavailable. Use available capabilities or report the gap.", true
+		}
 		return "Tool unavailable or changed. Search again before use.", true
 	}
 	return "", false

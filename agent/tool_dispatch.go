@@ -20,6 +20,8 @@ func (a *Agent) prepareDispatch(messages []provider.Message, opts provider.CallO
 	if c := s.capabilities; c != nil {
 		pins = c.pins()
 		c.recordSent(opts)
+	} else if _, ok := s.provider.(provider.FunctionCallingProvider); ok {
+		s.mcp.recordLegacy(opts)
 	}
 	registered := 0
 	if a != nil && a.tools != nil {
@@ -41,7 +43,7 @@ func (a *Agent) prepareDispatch(messages []provider.Message, opts provider.CallO
 			case s.capabilities != nil:
 				reason = "relevant"
 			}
-			labels = append(labels, name+"="+reason)
+			labels = append(labels, toolLogLabel(name)+"="+reason)
 		}
 		est := a.contextEst
 		if s.budget != nil {
