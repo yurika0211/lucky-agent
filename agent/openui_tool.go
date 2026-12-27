@@ -262,6 +262,9 @@ func maybeBuildFileSendOpenUIDelta(rawResult string, source string) (*openui.Del
 		"file_size":       payload.FileSize,
 		"file_size_label": sizeLabel,
 	}
+	if kind := fileSendPreviewKind(payload); kind != "" {
+		initialState["preview_kind"] = kind
+	}
 	htmlDoc := buildFileSendCardHTML(initialState, fileName, mimeType, sizeLabel)
 	candidate := openui.Delta{
 		TreeID: treeID,
