@@ -62,6 +62,8 @@ type retrievalObservation struct {
 func beginRetrieval(ctx context.Context, op string, engine *localEmbedding) (*retrievalObservation, context.Context) {
 	domain, lane, sample := "memory", noteLane, 0
 	switch op {
+	case "credential_find":
+		domain, lane, sample = "tool", credentialLane, 1
 	case "capability_find":
 		domain, lane, sample = "tool", capLane, 1
 	case "tool_load", "skill_load", "plugin_load":

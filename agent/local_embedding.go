@@ -76,6 +76,7 @@ type embeddingJob struct {
 
 const (
 	capLane          = "capabilities-v1"
+	credentialLane   = "credential-recipes-v1"
 	noteLane         = "aestus-notes-v1"
 	resourceLane     = "aestus-descriptions-v1"
 	queryLane        = "query-v1"
@@ -131,7 +132,7 @@ func newLocalEmbedding(c localEmbeddingConfig) *localEmbedding {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &localEmbedding{config: c, client: client, ctx: ctx, cancel: cancel, pending: map[embeddingKey]*embeddingJob{}, caches: map[string]*vectorCache{}}
-	for _, lane := range []string{capLane, noteLane, resourceLane, queryLane} {
+	for _, lane := range []string{capLane, credentialLane, noteLane, resourceLane, queryLane} {
 		e.caches[lane] = &vectorCache{values: map[embeddingKey][]float32{}}
 	}
 	return e

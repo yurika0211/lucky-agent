@@ -150,3 +150,7 @@ Agent 在 INFO 级别输出检索汇总。无需新增模型请求，不修改�
 6. `elapsed_us` 为检索总耗时，`embedding_us` 含前台缓存、等待和打分，`request_us` 为后台批次耗时。`wait_timeout` 后同一调用的批次仍可能 `result=success`。`request_timeout`、`http_error`、`transport_error`、`shape_mismatch` 属于请求失败，`batch_aborted` 表示尚未发送的排队任务被清除。外层召回超时显示 `incomplete`，只统计已返回的部分条目，此时无法从汇总判断后台向量参与情况。
 
 新增事件仅记录固定枚举、进程内序号、计数和时长，不记录查询、内容、条目名称或 ID、向量、路径、模型自定义字符串、工具参数、密钥和错误正文。无需启用向量服务的请求日志。使用隔离的两维向量和聊天模拟端点可运行 `GOWORK=off go test -mod=readonly -tags=e2e -run '^TestLauncherRetrievalObservation$' ./e2e`。核心回归和 JSON 序列化微基准在 `agent/` 下运行 `GOWORK=off go test -mod=readonly -run '^TestRetrievalObservation' -bench '^BenchmarkRetrievalObservation$' -benchmem .`。
+
+### 凭据模板
+
+工厂可见且获批后，`search_service` 先尝试精确匹配。可选的语义回退复用同一回环模型和限流队列，文档使用独立内存索引 `credential-recipes-v1`。日志中 `operation=credential_find` 记录向量阶段的计数、状态和耗时。不会记录服务、用途、凭据引用、问题文本或 URL。详见[本机浏览器授权与凭据查找](tools/basic/create_ephemeral_credential_tool.md#本机浏览器授权)。

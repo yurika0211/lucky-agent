@@ -82,6 +82,14 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 		entry := capabilityEntry{name: wire, tags: t.Name + " " + string(t.Category) + " " + t.Source,
 			capabilityDescriptor: capabilityDescriptor{ID: id, Kind: "tool", Summary: briefCapability(t.Description)},
 			capabilityVersion:    capabilityVersion{registered: t}}
+		// Route to the visible factory only. Its separately approved lookup
+		// never contributes individual profiles to this shared index.
+		if t.Name == "create_ephemeral_credential_tool" && t.Category == tool.CatBuiltin {
+			if _, ok := t.Parameters["search_service"]; ok {
+				entry.tags += " OAuth 凭据 凭证 授权 查找 服务"
+				entry.Summary = "Search approved HTTP credential recipes by service (search_service), or create a session tool with a separate approval."
+			}
+		}
 		if t.Category == pluginCategory || t.Category == tool.CatMCP {
 			entry.generation = generation
 			owner, _, _ := strings.Cut(t.Source, ":")
