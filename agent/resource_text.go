@@ -25,7 +25,9 @@ type descriptionIndex struct {
 	permit   resource.Permit
 }
 
-func (i *descriptionIndex) Search(ctx context.Context, q string, refs []resource.Ref) (map[resource.Ref]float64, error) {
+func (i *descriptionIndex) Search(ctx context.Context, q string, refs []resource.Ref) (results map[resource.Ref]float64, err error) {
+	o, ctx := beginRetrieval(ctx, "resource", i.engine)
+	defer func() { o.finish(err) }()
 	remaining := int64(256 << 10)
 	docs := []embeddingDoc{}
 	allowed := map[string]resource.Ref{}
@@ -61,6 +63,7 @@ func (i *descriptionIndex) Search(ctx context.Context, q string, refs []resource
 		docs = append(docs, embeddingDoc{id, strings.Join(texts, "\n")})
 	}
 	if len(docs) == 0 {
+		o.skip("empty_index")
 		return nil, ctx.Err()
 	}
 	sets := i.engine.scoreQueries(ctx, resourceLane, i.engine.planner.queries(q), docs)
@@ -75,6 +78,8 @@ func (i *descriptionIndex) Search(ctx context.Context, q string, refs []resource
 		for _, id := range semanticIDs(scores, n > 0) {
 			ref := allowed[id]
 			if i.permit(ref, resource.MetadataOnly) && i.permit(ref, resource.Description) {
+				o.add(id, vectorSource)
+				o.add(id, selectedSource)
 				out[ref] = max(out[ref], scores[id])
 			}
 		}
