@@ -54,7 +54,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.3.5 // indirect
 	github.com/yurika0211/aestus v0.1.2-0.20261227152906-e397dd54cf06 // indirect
-	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261227154201-223b1504d79d // indirect
+	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261227155224-9e32a8c5659c // indirect
 	github.com/yurika0211/luckyagent-api v0.2.9-0.20261227152858-5404c84a148a // indirect
 	github.com/yurika0211/luckyagent-gateway v0.2.5-0.20261227152734-8be6904a165b // indirect
 	github.com/yurika0211/luckyagent-orchestrator v0.1.5-0.20261227152715-2db236aa2343 // indirect
