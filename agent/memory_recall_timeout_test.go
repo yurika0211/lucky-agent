@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yurika0211/luckyagent-tools/memory"
@@ -98,8 +99,13 @@ func TestRecallEmptyResultReturnsWithoutHanging(t *testing.T) {
 }
 
 func TestRecallRecordsScanGraphAndReadPhases(t *testing.T) {
+	synctest.Test(t, checkRecallRecordsScanGraphAndReadPhases)
+}
+
+func checkRecallRecordsScanGraphAndReadPhases(t *testing.T) {
 	inner := &scriptRecallStore{
-		count: 122,
+		count:      122,
+		phaseDelay: time.Millisecond,
 		hits: []memory.SearchResult{{
 			Entry:      memory.Entry{ID: "mem-9"},
 			GraphScore: 0.2,
@@ -124,13 +130,27 @@ func TestRecallRecordsScanGraphAndReadPhases(t *testing.T) {
 	if seen.ScanScope != 122 || seen.GraphHits != 1 || seen.ReadCount != 1 || seen.Hits != 1 {
 		t.Fatalf("observation=%+v", seen)
 	}
-	if seen.Scan <= 0 || seen.Graph <= 0 || seen.Read <= 0 {
+	if seen.Scan != time.Millisecond || seen.Graph != seen.Scan || seen.Read != time.Millisecond {
 		t.Fatalf("phase timings missing: %+v", seen)
 	}
 }
 
+// Give the scan a measurable duration in virtual time, even on coarse clocks.
+type timedBlockingRecallStore struct{ *blockingRecallStore }
+
+func (s timedBlockingRecallStore) Recall(ctx context.Context, req memory.RecallRequest) ([]memory.SearchResult, error) {
+	time.Sleep(time.Millisecond)
+	return s.blockingRecallStore.Recall(ctx, req)
+}
+
 func TestRecallReadTimeoutReturnsNotesAlreadyOpened(t *testing.T) {
+	synctest.Test(t, checkRecallReadTimeoutReturnsNotesAlreadyOpened)
+}
+
+func checkRecallReadTimeoutReturnsNotesAlreadyOpened(t *testing.T) {
 	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	inner := &blockingRecallStore{
 		phase:   "read",
 		release: release,
@@ -142,7 +162,7 @@ func TestRecallReadTimeoutReturnsNotesAlreadyOpened(t *testing.T) {
 	}
 	seen := &lockRecallObserver{}
 	store := &recallTimeoutStore{
-		RuntimeStore: inner,
+		RuntimeStore: timedBlockingRecallStore{inner},
 		timeout:      60 * time.Millisecond,
 		observer:     seen,
 	}
@@ -156,26 +176,18 @@ func TestRecallReadTimeoutReturnsNotesAlreadyOpened(t *testing.T) {
 	if len(results) != 1 || results[0].Entry.ID != "open" {
 		t.Fatalf("results=%+v", results)
 	}
-	if elapsed > time.Second {
-		t.Fatalf("read timeout blocked for %s", elapsed)
+	if elapsed != store.timeout {
+		t.Fatalf("read timeout took %s, want %s", elapsed, store.timeout)
 	}
 	lines := seen.snapshot()
 	if len(lines) == 0 || !lines[0].Partial || lines[0].TimeoutPhase != "read" || lines[0].ReadCount != 1 {
 		t.Fatalf("lines=%+v err=%v", lines, err)
 	}
-	close(release)
-	wait := time.NewTimer(time.Second)
-	defer wait.Stop()
-	for {
-		lines := seen.snapshot()
-		if len(lines) >= 2 && lines[1].Read > 0 && lines[1].Scan > 0 && lines[1].TimeoutPhase == "read" && lines[1].Hits == 1 {
-			break
-		}
-		select {
-		case <-wait.C:
-			t.Fatalf("finished read was not recorded: %+v", seen.snapshot())
-		case <-time.After(5 * time.Millisecond):
-		}
+	unblock()
+	synctest.Wait()
+	lines = seen.snapshot()
+	if len(lines) != 2 || !lines[1].TimedOut || lines[1].Read != store.timeout-time.Millisecond || lines[1].Scan != time.Millisecond || lines[1].TimeoutPhase != "read" || lines[1].Hits != 1 {
+		t.Fatalf("finished read was not recorded: %+v", lines)
 	}
 }
 
@@ -244,17 +256,20 @@ func (c captureRecallObserver) observeRecall(obs recallObservation) {
 // read phase has something to time.
 type scriptRecallStore struct {
 	memory.RuntimeStore
-	hits  []memory.SearchResult
-	err   error
-	count int
+	hits       []memory.SearchResult
+	err        error
+	count      int
+	phaseDelay time.Duration
 }
 
 func (s *scriptRecallStore) Recall(context.Context, memory.RecallRequest) ([]memory.SearchResult, error) {
+	time.Sleep(s.phaseDelay)
 	return s.hits, s.err
 }
 
 func (s *scriptRecallStore) Count() int { return s.count }
 
 func (s *scriptRecallStore) Get(id string) (*memory.Entry, error) {
+	time.Sleep(s.phaseDelay)
 	return &memory.Entry{ID: id, Content: "filled " + id, Path: "50_Facts/" + id + ".md"}, nil
 }
