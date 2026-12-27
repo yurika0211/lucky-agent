@@ -36,15 +36,17 @@ type ChatEvent struct {
 	Result  string // 工具结果
 	// Duration is the finished tool call's wall clock. It is set only on
 	// ChatEventToolResult. Zero means the call was not measured.
-	Duration    time.Duration
-	Round       int // 所属轮次（Type=ChatEventReasoningContent 时使用）
-	Observation *ObservationEvent
-	Approval    *ApprovalEvent
-	Compact     *CompactProgress     // session compact progress (Type=ChatEventCompact)
-	UI          *openui.Delta        // catalog-validated tree (Type=ChatEventUIDelta)
-	Usage       *provider.TokenUsage // aggregate provider usage for ChatEventDone
-	CreatedAt   *time.Time           // server timestamp of the final assistant message
-	Err         error
+	Duration        time.Duration
+	Round           int // 所属轮次（Type=ChatEventReasoningContent 时使用）
+	Observation     *ObservationEvent
+	Approval        *ApprovalEvent
+	Compact         *CompactProgress     // session compact progress (Type=ChatEventCompact)
+	UI              *openui.Delta        // catalog-validated tree (Type=ChatEventUIDelta)
+	Usage           *provider.TokenUsage // aggregate provider usage for ChatEventDone
+	UsageKey        string               // opaque ID for reconciling this in-process completion
+	UsageIncomplete bool
+	CreatedAt       *time.Time // server timestamp of the final assistant message
+	Err             error
 }
 
 // ObservationEvent is safe-to-serialize metadata for a computer frame. The
@@ -155,6 +157,7 @@ type streamConvergenceState struct {
 	pendingDelegateTaskIDs         map[string]struct{}
 	backgroundDelegateTaskIDs      map[string]struct{}
 	usage                          *provider.TokenUsage
+	usageIncomplete                bool
 	roundUsage                     *provider.TokenUsage
 	roundStarted                   time.Time
 	firstChunkAt                   time.Time
@@ -685,7 +688,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventError, Err: err})
 			} else {
 				a.finishForegroundMemory(sess, input, result)
-				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventDone, Content: result.Response, Usage: result.Usage, CreatedAt: result.CreatedAt})
+				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventDone, Content: result.Response, Usage: result.Usage, UsageKey: result.UsageKey, UsageIncomplete: result.UsageIncomplete, CreatedAt: result.CreatedAt})
 			}
 			return
 		}
@@ -985,6 +988,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		}
 	}
 	recordIterationUsage()
+	state.usageIncomplete = state.usageIncomplete || state.roundUsage == nil
 
 	response := content.String()
 	// The stream is complete: unclosed tags and held partial tags become visible.
@@ -1271,6 +1275,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		return
 	}
 	state.addResponseUsage(resp)
+	state.usageIncomplete = state.usageIncomplete || resp == nil || resp.Usage == nil && resp.TokensUsed <= 0
 	if resp != nil && (resp.Usage != nil || resp.TokensUsed > 0) {
 		roundUsage := &provider.TokenUsage{}
 		roundUsage.AddResponse(resp)
@@ -1487,6 +1492,9 @@ func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *sess
 		msg := provider.Message{Role: "assistant", Content: response, ReasoningContent: reasoningContent}
 		msg.CreatedAt = &createdAt
 		msg.Usage = assistantUsage(usage)
+		if state != nil {
+			msg.RunID = state.runID
+		}
 		msg.DurationMS = durationMS
 		msg.TTFTMS = ttftMS
 		if err := sess.AddProviderMessageWithError(msg); err != nil {
@@ -1521,10 +1529,18 @@ func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *sess
 	// Cancellation and timeout still persist a partial answer, but they are not
 	// a finished provider round. Refreshing the timestamp here made a cancelled
 	// request look like a warm cache.
-	if state == nil || state.stopErr == nil || *state.stopErr == nil || !isStreamInterruption(*state.stopErr) {
-		a.recordUsageAndTTFT(sessionIDOf(sess), usage, ttftMS)
+	var key string
+	partial := usage == nil
+	if state != nil {
+		key = usageKey(runKeyPrefix, sessionIDOf(sess), state.runID)
+		partial = partial || state.usageIncomplete
 	}
-	events <- ChatEvent{Type: ChatEventDone, Content: response, Usage: assistantUsage(usage), CreatedAt: &createdAt}
+	if state == nil || state.stopErr == nil || *state.stopErr == nil || !isStreamInterruption(*state.stopErr) {
+		a.recordTurnUsage(sessionIDOf(sess), key, usage, ttftMS, partial)
+	} else {
+		partial = true
+	}
+	events <- ChatEvent{Type: ChatEventDone, Content: response, Usage: assistantUsage(usage), UsageKey: key, UsageIncomplete: partial, CreatedAt: &createdAt}
 }
 
 func (a *Agent) finalizeStreamWithState(events chan<- ChatEvent, sess *session.Session, turnInput UserTurnInput, response string, state *streamConvergenceState, reasoning ...string) {
@@ -1600,6 +1616,7 @@ func (a *Agent) finalizeStreamAfterInterruption(
 	resp, synthErr := a.chatLoopIteration(synthesisCtx, synthesisMessages, callOpts, true, state.provider)
 	if synthErr == nil && resp != nil && len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) != "" {
 		state.addResponseUsage(resp)
+		state.usageIncomplete = true // partial provider attempt preceded this recovery
 		if resp.Usage != nil || resp.TokensUsed > 0 {
 			roundUsage := &provider.TokenUsage{}
 			roundUsage.AddResponse(resp)

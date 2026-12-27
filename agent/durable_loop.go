@@ -42,6 +42,7 @@ type durableCheckpoint struct {
 	Pending               []durablePendingCall  `json:"pending,omitempty"`
 	Batch                 int                   `json:"batch"`
 	Tokens                int                   `json:"tokens"`
+	Meter                 durableUsage          `json:"usage_meter,omitempty"`
 	Candidate             string                `json:"candidate,omitempty"`
 	Reasoning             string                `json:"reasoning,omitempty"`
 	Verification          *durableVerification  `json:"verification,omitempty"`
@@ -115,6 +116,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			return result, msgErr
 		}
 	}
+	cp.restoreMeter(cfg, result, sess)
+	cfg.RunID = cp.Meter.RunID
 	cp.migrateResultDigests()
 	// Model stalls bound retries within one execution slice, not every later
 	// slice to a single attempt after a persisted stall count reaches the cap.
@@ -166,61 +169,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 	}
 	opts := a.buildLoopCallOptions(input.RoutingText, cfg)
 	finish := func() (*LoopResult, error) {
-		current, err := cfg.Execution.Snapshot()
-		if err != nil {
-			return result, err
-		}
-		result.ToolCalls = nil
-		for _, op := range current.Operations {
-			result.ToolCalls = append(result.ToolCalls, toolCallLog{Name: op.Name, Arguments: op.Arguments, Result: op.Output})
-		}
-		result.TokensUsed = cp.Tokens
-		if result.Usage == nil && result.TokensUsed > 0 {
-			result.Usage = &provider.TokenUsage{TotalTokens: result.TokensUsed}
-		}
-		if len(cp.Pending) != 0 {
-			return result, fmt.Errorf("%w: pending tools prevent completion", autonomy.ErrBlocked)
-		}
-		if message, blocked := artifactGuard.BlockMessage(cp.Candidate); blocked {
-			return result, fmt.Errorf("%w: %s", autonomy.ErrBlocked, message)
-		}
-		cp.Candidate, cp.Reasoning = detachInlineThinking(cp.Candidate, cp.Reasoning)
-		result.Response = a.appendNaturalCitationsIfEnabled(cp.Candidate, result.ToolCalls)
-		result.State = StateDone
-		createdAt := time.Now().UTC()
-		result.CreatedAt = &createdAt
-		result.LastRound = cp.LastRoundMS
-		if cp.Verification != nil {
-			result.Verified = true
-			result.Verification = cp.Verification.Reason + "\n" + strings.Join(cp.Verification.Evidence, "\n")
-		}
-		if sess != nil {
-			all, err := sess.GetMessagesWithError()
-			if err != nil {
-				return result, sessionError(err)
-			}
-			// Compare against the stripped body and reasoning. Session storage
-			// sanitizes assistant content, and an earlier writer may have saved
-			// the body before inline thinking was attached to reasoning.
-			lastMatches := len(all) > 0 && all[len(all)-1].Role == "assistant" && all[len(all)-1].Content == result.Response && all[len(all)-1].ReasoningContent == cp.Reasoning
-			if !lastMatches {
-				msg := provider.Message{Role: "assistant", Content: result.Response, ReasoningContent: cp.Reasoning, CreatedAt: result.CreatedAt, DurationMS: result.LastRound}
-				if result.Usage != nil {
-					usage := *result.Usage
-					msg.Usage = &usage
-				}
-				if err := sess.AddProviderMessageWithError(msg); err != nil {
-					return result, sessionError(err)
-				}
-			}
-		}
-		if err := save(); err != nil {
-			return result, err
-		}
-		if !cfg.Ephemeral {
-			a.queueSessionRecap(sess)
-		}
-		return result, nil
+		return a.finishDurableAnswer(&cp, cfg, sess, result, artifactGuard, save)
 	}
 	for i := 0; i < cfg.MaxIterations; i++ {
 		if err := checkSessionHistory(ctx, sess); err != nil {
@@ -331,12 +280,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		a.finishProactiveModelCall(cfg, &cp, modelReserveTokens, resp.TokensUsed, roundElapsed)
 		cp.Tokens += resp.TokensUsed
 		result.TokensUsed += resp.TokensUsed
-		if resp.Usage != nil || resp.TokensUsed > 0 {
-			if result.Usage == nil {
-				result.Usage = &provider.TokenUsage{}
-			}
-			result.Usage.AddResponse(resp)
-		}
+		cp.Meter.observe(resp)
+		result.Usage = assistantUsage(cp.Meter.Total)
 		textcall.ApplyToResponse(resp, cfg.DisabledTools)
 		if computerObserveOnlyBatch(resp.ToolCalls) {
 			cp.ObserveOnlyBatches++
@@ -362,7 +307,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			cp.ProactiveToolCalls += len(resp.ToolCalls)
 			cp.ModelStalls = 0
 			cp.Continuation, cp.ContinuationReasoning = "", ""
-			msg := provider.Message{Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent, ToolCalls: resp.ToolCalls, DurationMS: cp.LastRoundMS}
+			msg := provider.Message{Role: "assistant", RunID: cfg.RunID, Content: resp.Content, ReasoningContent: resp.ReasoningContent, ToolCalls: resp.ToolCalls, DurationMS: cp.LastRoundMS}
 			if resp.Usage != nil || resp.TokensUsed > 0 {
 				roundUsage := &provider.TokenUsage{}
 				roundUsage.AddResponse(resp)
@@ -424,6 +369,92 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 	}
 	return finishInvestigateLoop(isInvestigate, &cp, finish, result)
+}
+
+// Finish from the operation ledger and full checkpoint usage, including a
+// verified replay that made no new provider call in the current slice.
+func (a *Agent) finishDurableAnswer(cp *durableCheckpoint, cfg LoopConfig, sess *session.Session, result *LoopResult, artifactGuard *artifact.Guard, save func() error) (*LoopResult, error) {
+	current, err := cfg.Execution.Snapshot()
+	if err != nil {
+		return result, err
+	}
+	result.ToolCalls = nil
+	for _, op := range current.Operations {
+		result.ToolCalls = append(result.ToolCalls, toolCallLog{Name: op.Name, Arguments: op.Arguments, Result: op.Output})
+	}
+	result.TokensUsed = cp.Tokens
+	result.Usage = assistantUsage(cp.Meter.Total)
+	result.UsageIncomplete = cp.Meter.Incomplete
+	if result.Usage == nil && result.TokensUsed > 0 {
+		result.Usage = &provider.TokenUsage{TotalTokens: result.TokensUsed}
+	}
+	if len(cp.Pending) != 0 {
+		return result, fmt.Errorf("%w: pending tools prevent completion", autonomy.ErrBlocked)
+	}
+	if message, blocked := artifactGuard.BlockMessage(cp.Candidate); blocked {
+		return result, fmt.Errorf("%w: %s", autonomy.ErrBlocked, message)
+	}
+	cp.Candidate, cp.Reasoning = detachInlineThinking(cp.Candidate, cp.Reasoning)
+	result.Response = a.appendNaturalCitationsIfEnabled(cp.Candidate, result.ToolCalls)
+	result.State = StateDone
+	createdAt := time.Now().UTC()
+	result.CreatedAt = &createdAt
+	result.LastRound = cp.LastRoundMS
+	if cp.Verification != nil {
+		result.Verified = true
+		result.Verification = cp.Verification.Reason + "\n" + strings.Join(cp.Verification.Evidence, "\n")
+	}
+	if err := cp.persistAnswer(sess, result); err != nil {
+		return result, err
+	}
+	if err := save(); err != nil {
+		return result, err
+	}
+	if !cfg.Ephemeral {
+		a.queueSessionRecap(sess)
+	}
+	return result, nil
+}
+
+// Match replays by run identity and retain the body check for old checkpoints.
+func (cp *durableCheckpoint) persistAnswer(sess *session.Session, result *LoopResult) error {
+	if sess != nil {
+		all, err := sess.GetMessagesWithError()
+		if err != nil {
+			return sessionError(err)
+		}
+		// Compare against the stripped body and reasoning. Session storage
+		// sanitizes assistant content, and an earlier writer may have saved
+		// the body before inline thinking was attached to reasoning.
+		lastMatches := len(all) > 0 && (all[len(all)-1].RunID == cp.Meter.RunID || all[len(all)-1].RunID == "") && all[len(all)-1].Role == "assistant" && all[len(all)-1].Content == result.Response && all[len(all)-1].ReasoningContent == cp.Reasoning
+		if !lastMatches {
+			msg := provider.Message{Role: "assistant", RunID: cp.Meter.RunID, Content: result.Response, ReasoningContent: cp.Reasoning, CreatedAt: result.CreatedAt, DurationMS: result.LastRound}
+			if result.Usage != nil {
+				usage := *result.Usage
+				msg.Usage = &usage
+			}
+			if err := sess.AddProviderMessageWithError(msg); err != nil {
+				return sessionError(err)
+			}
+		}
+	}
+
+	return nil
+}
+
+func (cp *durableCheckpoint) restoreMeter(cfg LoopConfig, result *LoopResult, sess *session.Session) {
+	if cp.Meter.RunID == "" {
+		cp.Meter.RunID = cfg.RunID
+		if cp.Tokens > 0 || cp.Batch > 0 {
+			cp.Meter.Incomplete = true // pre-meter checkpoint: only a historical scalar survives
+			if cp.Tokens > 0 {
+				cp.Meter.Total = &provider.TokenUsage{TotalTokens: cp.Tokens}
+			}
+		}
+	}
+
+	result.UsageKey = usageKey(runKeyPrefix, sessionIDOf(sess), cp.Meter.RunID)
+
 }
 
 func (a *Agent) runDurableVerifyStep(ctx context.Context, input UserTurnInput, cfg LoopConfig, snapshot providerSnapshot, cp *durableCheckpoint, result *LoopResult, save func() error) (bool, error) {
@@ -792,7 +823,11 @@ func (a *Agent) verifyDurableCandidate(ctx context.Context, goal string, criteri
 	callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	verifier := completionVerifier{budget: a.durableContextBudget(), call: func(ctx context.Context, messages []provider.Message) (*provider.Response, error) {
-		return a.chatLoopIteration(ctx, messages, provider.CallOptions{}, true, snapshot)
+		resp, err := a.chatLoopIteration(ctx, messages, provider.CallOptions{}, true, snapshot)
+		if err == nil {
+			cp.Meter.observe(resp)
+		}
+		return resp, err
 	}}
 	return verifier.verify(callCtx, completionReviewInput{Goal: goal, Criteria: criteria, Candidate: cp.Candidate, Summary: cp.Summary, Operations: task.Operations})
 }
@@ -881,6 +916,7 @@ func (a *Agent) compactDurableCheckpoint(ctx context.Context, goal string, cp *d
 	p := newContextPlannerWithProvider(a, defaultContextBuildOptions(), snapshot)
 	cp.Summary, cp.SummarizedThrough = p.fitTextToBudget(resp.Content, a.contextInputLimit()/5), cut
 	cp.Tokens += resp.TokensUsed
+	cp.Meter.observe(resp)
 	return save()
 }
 
