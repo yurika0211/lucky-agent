@@ -131,6 +131,7 @@ type LoopConfig struct {
 	Timeout                time.Duration       // 单次循环超时
 	AutoApprove            bool                // 自动批准工具调用 (--yolo)
 	RepeatToolCallLimit    int                 // 相同工具签名重复上限
+	NoProgressWindow       int                 // stagnant tool batches before one review, 0 inherits tool-only cadence (4..8), negative disables
 	ToolOnlyIterationLimit int                 // 连续纯工具轮次上限
 	DuplicateFetchLimit    int                 // 同一 URL 抓取上限
 	DisabledTools          []string            // 本轮对模型隐藏的工具名
@@ -800,6 +801,9 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 
 		var finalized bool
 		var finalResponse string
+		if loopState.progress.Review {
+			return result, finalizer.Finalize(progressGap, "")
+		}
 		messages, finalized, finalResponse = l.runtime.processDirectResponse(resp, messages, loopState)
 		if !finalized {
 			continue
@@ -851,6 +855,7 @@ loopRuntimeState 收纳 RunLoopWithSession 在单次执行过程中的临时状�
 把它们集中到一个结构体里，能让主循环更容易阅读和后续拆分。
 */
 type loopRuntimeState struct {
+	progress   evidenceWindow
 	sessionErr error
 	// provider is captured once when the turn starts and must not be replaced
 	// while iterations or tool-recovery paths are running.
@@ -1192,6 +1197,13 @@ func (a *Agent) processToolCallBatch(
 
 	messages = maybeAppendSearchSynthesisMessage(messages, &loopState.forceSearchSynthesis, loopState.successfulSearchEvidence, loopState.consecutiveToolOnlyIters)
 	messages = a.maybeHandOffExploration(messages, executed, loopCfg, loopState, sess, userRequest)
+	if memoryGate == nil || !memoryGate.shouldBlockFinal() {
+		remaining := loopCfg.MaxIterations - result.Iterations
+		if loopState.progress.batch(a, executed, loopCfg.evidenceLimit()) || loopState.progress.Review && remaining == 0 {
+			return messages, true, progressGap
+		}
+		messages = loopState.progress.prompt(messages, remaining)
+	}
 
 	return messages, false, ""
 }

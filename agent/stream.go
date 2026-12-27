@@ -126,7 +126,9 @@ func (a *Agent) getStreamMode() StreamMode {
 streamConvergenceState 保存流式对话在多轮推理中的收敛与去重状态。
 */
 type streamConvergenceState struct {
-	ephemeral bool
+	progress      evidenceWindow
+	progressLimit int
+	ephemeral     bool
 	// provider is captured at stream-turn start and reused by every recursive
 	// iteration. It must remain immutable for the lifetime of the stream.
 	provider                       providerSnapshot
@@ -733,6 +735,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		callOpts := a.buildLoopCallOptions(routingText, loopCfg)
 
 		state := &streamConvergenceState{
+			progressLimit:          loopCfg.evidenceLimit(),
 			ephemeral:              loopCfg.Ephemeral,
 			provider:               loopCfg.turn.Provider,
 			autoApprove:            loopCfg.AutoApprove,
@@ -915,7 +918,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 			if thought := thinking.feed(content.String(), false, reasoning.String()); thought != "" {
 				events <- ChatEvent{Type: ChatEventReasoningContent, Content: thought, Round: round}
 			}
-			if !synthesizeAtLimit && (state.memoryGate == nil || !state.memoryGate.shouldBlockFinal()) && !state.hasPendingDelegateTasks() {
+			if !synthesizeAtLimit && !state.progress.Review && (state.memoryGate == nil || !state.memoryGate.shouldBlockFinal()) && !state.hasPendingDelegateTasks() {
 				if pending := thinking.release(); pending != "" {
 					events <- ChatEvent{Type: ChatEventContent, Content: pending}
 				}
@@ -1121,6 +1124,9 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 			if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 				return
 			}
+			if a.checkStreamProgress(state, events, sess, turnInput, executed, &messages, remaining) {
+				return
+			}
 			if remaining <= 1 {
 				if message, blocked := state.pendingDelegateWaitMessage(); blocked {
 					a.finalizeStreamWithState(events, sess, turnInput, message, state)
@@ -1154,6 +1160,10 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		return
 	}
 	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, finalReasoning) {
+		return
+	}
+	if state.progress.Review {
+		a.finishProgressGap(events, sess, turnInput, state)
 		return
 	}
 	if tail != "" {
@@ -1386,6 +1396,9 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 			return
 		}
+		if a.checkStreamProgress(state, events, sess, turnInput, executed, &messages, remaining) {
+			return
+		}
 		if remaining <= 1 {
 			if message, blocked := state.pendingDelegateWaitMessage(); blocked {
 				a.finalizeStreamWithState(events, sess, turnInput, message, state)
@@ -1408,6 +1421,10 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		return
 	}
 	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, inlineReasoning) {
+		return
+	}
+	if state.progress.Review {
+		a.finishProgressGap(events, sess, turnInput, state)
 		return
 	}
 

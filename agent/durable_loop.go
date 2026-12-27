@@ -32,6 +32,7 @@ type durableToolEvidence struct {
 }
 
 type durableCheckpoint struct {
+	Progress              evidenceWindow        `json:"progress,omitempty"`
 	ObserveOnlyBatches    int                   `json:"observe_only_batches,omitempty"`
 	MemorySynthesis       bool                  `json:"memory_synthesis,omitempty"`
 	ProactiveModelCalls   int                   `json:"proactive_model_calls,omitempty"`
@@ -116,6 +117,9 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 	}
 	cp.migrateResultDigests()
+	if cfg.evidenceLimit() < 1 {
+		cp.Progress = evidenceWindow{}
+	}
 	// Model stalls bound retries within one execution slice, not every later
 	// slice to a single attempt after a persisted stall count reaches the cap.
 	cp.ModelStalls = 0
@@ -261,6 +265,14 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			}
 			continue
 		}
+		// Consume the entire batch, including observations restored after a crash.
+		if cp.Progress.Read || cp.Progress.Novel {
+			if cp.Progress.finishBatch(cfg.evidenceLimit()) {
+				return result, cp.blockForProgress(save)
+			}
+			// The last persisted snapshot already has these batch flags.
+			// On interruption the transition can be recomputed without a tool replay.
+		}
 		// Required live checks must survive the transition into the durable
 		// loop; rebuild their status from recorded results after every slice.
 		if memoryGate != nil && (cp.Candidate != "" || cp.Batch > 0) {
@@ -308,6 +320,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		if err != nil {
 			return result, err
 		}
+		messages = cp.Progress.prompt(messages, cfg.MaxIterations-i)
 		callMessages, callOpts, modelReserveTokens, err := prepareProactiveModelStep(ctx, a, cfg, &cp, messages, opts, isInvestigate, save)
 		if err != nil {
 			if isInvestigate && strings.TrimSpace(cp.Candidate) != "" {
@@ -317,7 +330,17 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 		callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 		durableRoundStarted := time.Now()
-		resp, err := a.foregroundModelCall(callCtx, callMessages, callOpts, cfg, snapshot)
+		modelCfg := cfg
+		if cp.Progress.Review && cfg.emit != nil {
+			// A proposed conclusion is not a verified answer. Hold visible content
+			// until the review yields an observation, or report the missing evidence.
+			modelCfg.emit = func(ctx context.Context, ev ChatEvent) {
+				if ev.Type != ChatEventContent {
+					emitForeground(cfg, ev)
+				}
+			}
+		}
+		resp, err := a.foregroundModelCall(callCtx, callMessages, callOpts, modelCfg, snapshot)
 		cancel()
 		roundElapsed := time.Since(durableRoundStarted)
 		cp.LastRoundMS = measuredMillis(roundElapsed)
@@ -351,7 +374,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			}
 			return result, fmt.Errorf("%w: %s", autonomy.ErrBlocked, computerObservationLoopMessage)
 		}
-		if cfg.emit != nil && a.getStreamMode() != StreamModeNative {
+		if !cp.Progress.Review && cfg.emit != nil && a.getStreamMode() != StreamModeNative {
 			emitDurableVisibleContent(cfg, resp)
 		}
 		// Closed thinking blocks are reasoning, not content, in every round:
@@ -377,6 +400,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			for j, call := range resp.ToolCalls {
 				cp.Pending = append(cp.Pending, durablePendingCall{ID: fmt.Sprintf("step-%d-%d", cp.Batch, j+1), Call: call})
 			}
+		} else if cp.Progress.Review {
+			return result, cp.blockForProgress(save)
 		} else if strings.EqualFold(resp.FinishReason, "length") {
 			// A truncated reply is a stalled model turn, not a finished answer. Keep
 			// the partial text and ask for the rest instead of handing it to the
@@ -679,6 +704,12 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			cp.NoProgress = 0
 		}
 		cp.LastResultDigests[sig] = digest
+		if cp.Progress.Review {
+			cp.Progress.Read = true
+		}
+		if toolErr == nil && cfg.evidenceLimit() > 0 {
+			cp.Progress.observe(a, pending.Call, executed.Output)
+		}
 		cp.Pending = cp.Pending[1:]
 		if err := save(); err != nil {
 			return err
