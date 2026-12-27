@@ -594,7 +594,9 @@ func delegateTaskWasCancelled(mgr *tool.DelegateManager, taskID string) bool {
 	if json.Unmarshal([]byte(raw), &payload) != nil {
 		return false
 	}
-	return strings.EqualFold(payload.Status, "cancelled")
+	// A stop request precedes executor exit. Preserve the checkout while
+	// stopping, including when a final model turn happened to succeed.
+	return strings.EqualFold(payload.Status, "cancelled") || strings.EqualFold(payload.Status, "cancelling")
 }
 
 func delegateTaskIDFromOutput(output string) string {

@@ -464,3 +464,44 @@ func fieldAfter(text, key string) string {
 	}
 	return strings.TrimSpace(rest)
 }
+
+// A child may finish a successful model turn just as the owner requests a
+// stop. Even a clean worktree must remain available for manual continuation.
+func TestDelegateCancellationKeepsCleanWorktree(t *testing.T) {
+	repo := initTempGitRepo(t)
+	entered := make(chan string, 1)
+	a := newWorktreeTestAgent(t, func(ctx context.Context, sess *session.Session) error {
+		entered <- sess.GetCwd()
+		<-ctx.Done()
+		return nil
+	})
+	started := delegateInRepo(t, a, repo, map[string]any{"description": "wait for stop", "isolation": "worktree", "timeout": 30})
+	var path string
+	select {
+	case path = <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child did not enter worktree")
+	}
+	if err := a.delegate.CancelTask(started.TaskID, "manual stop"); err != nil {
+		t.Fatal(err)
+	}
+	status := waitDelegate(t, a, started.TaskID)
+	if status.Status != "cancelled" {
+		t.Fatalf("status %s", status.Status)
+	}
+	// Older engines may acknowledge before the executor has returned.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(a.delegateTasksForSession("parent")) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("executor has not returned")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	saved, ok := a.worktrees.get(started.TaskID)
+	if !ok || saved.Path != path || path == repo {
+		t.Fatalf("worktree was not retained: %v %+v", ok, saved)
+	}
+	if _, err := os.Stat(filepath.Join(path, ".git")); err != nil {
+		t.Fatal(err)
+	}
+}

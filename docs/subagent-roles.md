@@ -16,3 +16,9 @@ A whitelist is applied to the child tool schema before the loop starts. `delegat
 `explore` and `plan` are built in when `delegate.builtin_agents` is true, the default. Their prompts are `agent/subagents/explore.md` and `agent/subagents/plan.md`. Both allow only `file_read`, `file_list`, `rag_search`, `memory`, `web_search`, and `web_fetch`. Builtin `explore` sets `max_iterations` to 10. A project or user role with the same name replaces the builtin and still cannot turn `delegate.child.disabled_tools` back on. `delegate.builtin_agents: false` makes `explore` and `plan` unknown roles.
 
 `thoroughness` is only valid on `subagent_type=explore`, with values `quick`, `medium`, and `very_thorough`. It changes the search-scope sentence in the child prompt. It does not change the tool list or `max_iterations`. Passing it to `plan` or to a delegate without a type fails before a task is created.
+
+## Manual stop
+
+A child checkout is retained during both `cancelling` and `cancelled`, even
+if a successful last model turn left it clean. This allows manual inspection
+and continuation without affecting the parent checkout.
