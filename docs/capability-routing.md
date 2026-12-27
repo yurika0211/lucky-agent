@@ -52,7 +52,8 @@ OpenAI 兼容服务，端点必须是同一网络命名空间中的 HTTP 回环 
 | `LH_EMBEDDING_MODEL` | `qwen3-embedding-0.6b` | 服务请求和返回的模型别名 |
 | `LH_EMBEDDING_REVISION` | 空 | 同名权重替换时指定新版本，重新创建 Agent |
 | `LH_EMBEDDING_DIMS` | 1024 | 校验向量维数，最大 4096 |
-| `LH_EMBEDDING_WAIT_MS` | 220 | 已建索引时前台查询等待，最多 500 ms |
+| `LH_MULTI_INTENT_RETRIEVAL` | 关闭 | 设为 `true` 启用本地多意图规划，依赖 `LH_LOCAL_EMBEDDING` |
+| `LH_EMBEDDING_WAIT_MS` | 单问 220，复合 450 | 已建索引后，整批查询共享一次等待。显式配置同时覆盖两种默认值，最多 500 ms |
 | `LH_EMBEDDING_TIMEOUT_MS` | 12000 | 后台单次请求超时，最多 30 秒 |
 | `LH_EMBEDDING_COOLDOWN_MS` | 30000 | 失败后暂停请求，最多 300 秒 |
 
@@ -78,13 +79,36 @@ OpenAI 兼容服务，端点必须是同一网络命名空间中的 HTTP 回环 
 - 打开功能后，授权的查询、可见目录摘要和可检索记忆文字会发给本地回环服务。
   评估服务的日志和保留策略后再启用。关闭开关并重建 Agent 可恢复原路径。
 
+### 多意图检索
+
+例如，`新幹線の予約は何時？ 新幹線の切符を買いたい` 同时询问发车时间和购票方法。
+启用后，检索保留完整原问，另外以 `新幹線の予約は何時` 和 `新幹線の切符を買いたい`
+分别查找证据。前者可以召回英文发车笔记，后者可以找到购票指南。找到指南不会执行购票。
+
+- 本地规则检查中英日问句、动作谓词和连接语，兼顾缺少标点但重复主语的问句。
+  引号、代码、括号和 URL 里的分隔符受到保护。保留原始拼写，避免重写专名。
+  该方法可能漏掉隐含意图、代词省略或陌生表达，也可能误判并列短语。
+- 仅对不超过 768 字节、至少含两个不同意图的查询扩展，最多三个子问题。
+  过长或不确定的输入沿用原路径及长度限制。每个 Agent 缓存最多 128 份查询哈希与
+  子句位置。不同检索入口只在文本一致时共享计划及查询向量。模型自行改写的
+  `capability_find` 按其实际参数独立检索。规划不会额外调用聊天模型。
+- 文档快照只计算一次。未命中缓存的查询一起入队，每批最多四条。
+  记忆子查询复用原范围、时态和图选项，每个最多取三条，不更新访问统计。
+  子查询共享 40 ms 的文字和拓扑检索预算。Aestus 在同步检索前后检查取消，
+  已经开始的读操作可能超过该预算。向量故障、冷启动或超时仍可返回已有文字和图结果。
+- 结果按稳定 ID 去重，优先保留完整原问的头部记忆和精确能力名，再轮流补入各意图候选。
+  原有返回数量、上下文和权限上限始终有效。记忆路由策略与必需工具仅使用完整请求。
+  子问题不会产生新的授权、加载或执行。技能和插件仍分别通过对应加载器使用。
+- 新建索引时首轮可能只有文字结果。首次复合检索可能增加向量输入和命中后的上下文
+  token 数。使用独立数据目录比较开启和关闭时的召回、延迟与误召回，再决定是否启用。
+
 ### 隔离验证
 
 在 agent 模块执行下列命令。第二条仅用于已准备好上述回环服务的环境。
 测试使用临时目录、合成笔记和脚本化聊天 provider，实际调用本地 Embedding。
 
 ```bash
-GOWORK=off go test -mod=readonly -race -count=1 -run 'TestLocalEmbedding|TestCapability|TestDelegation' .
+GOWORK=off go test -mod=readonly -race -count=1 -run 'TestLocalEmbedding|TestCapability|TestDelegation|TestRetrievalPlan|TestMultiIntent' .
 LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -v -run '^TestLocalEmbeddingLive$' .
 ```
 
@@ -98,5 +122,5 @@ LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -v -run '^Te
 聊天模型为本地脚本，Embedding 请求使用上表默认服务。
 
 ```bash
-LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -tags=e2e -run '^TestLauncherLocalSemanticRecall$' -v ./e2e
+LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -tags=e2e -run '^TestLauncher(LocalSemantic|MultiIntent)Recall$' -v ./e2e
 ```
