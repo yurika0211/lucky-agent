@@ -17,7 +17,7 @@ func fileSendPreviewKind(p fileSendOpenUIPayload) string {
 		return ""
 	}
 	switch typ {
-	case "image/png", "image/jpeg", "image/webp", "image/gif", "video/mp4", "video/webm", "audio/mpeg", "audio/wav", "audio/x-wav", "audio/wave":
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "video/mp4", "video/webm", "audio/mpeg", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
 	default:
 		return ""
 	}
@@ -46,7 +46,7 @@ func fileSendPreviewKind(p fileSendOpenUIPayload) string {
 func fileSendMediaSignature(typ string, header []byte) string {
 	detected := http.DetectContentType(header)
 	switch typ {
-	case "audio/wav", "audio/x-wav", "audio/wave":
+	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
 		if detected == "audio/wave" {
 			return "audio"
 		}

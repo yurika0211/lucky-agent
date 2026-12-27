@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"mime"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,11 +18,18 @@ func TestFileSendMediaBinding(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the WAV type returned by some system MIME databases without
+	// replacing the host's normal .wav mapping for other tests.
+	if err := mime.AddExtensionType(".vndwav", "audio/vnd.wave"); err != nil {
+		t.Fatal(err)
+	}
 	registry := toolkit.NewRegistry()
 	registry.Register(toolkit.FileSendTool())
 	for _, tc := range []struct{ name, content, want string }{
 		{"pic.png", "\x89PNG\r\n\x1a\n", "image"},
 		{"audio.wav", "RIFF\x04\x00\x00\x00WAVE", "audio"},
+		{"audio.vndwav", "RIFF\x04\x00\x00\x00WAVE", "audio"},
+		{"bad.vndwav", "<html>not audio</html>", ""},
 		{"clip.mp4", "\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp42", "video"},
 		{"bad.png", "<html>not an image</html>", ""},
 		{"page.svg", "<svg/>", ""},
@@ -46,6 +54,13 @@ func TestFileSendMediaBinding(t *testing.T) {
 			var p fileSendOpenUIPayload
 			if err := json.Unmarshal([]byte(raw), &p); err != nil {
 				t.Fatal(err)
+			}
+			if p.MimeType == "audio/vnd.wave" {
+				mismatch := p
+				mismatch.MimeType = "audio/wav"
+				if fileSendPreviewKind(mismatch) != "" {
+					t.Fatal("accepted MIME alias different from the registered value")
+				}
 			}
 			p.FileSize++
 			if fileSendPreviewKind(p) != "" {
