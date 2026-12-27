@@ -191,8 +191,12 @@ func TestCompactSessionUsesConfiguredEndpoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a := &Agent{cfg: mgr, contextEst: contextx.NewTokenEstimator(4096), registry: registry,
-				provider: chat, activeModel: cfg.Model, activeAPIBase: cfg.APIBase}
+			// This test requires a committed LLM boundary. Give both candidates
+			// room for all eight exchanges so a budget trim cannot manufacture
+			// (or mask) savings before the routing assertions run.
+			a := &Agent{cfg: mgr, contextEst: contextx.NewTokenEstimator(16000), registry: registry,
+				contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
+				provider:   chat, activeModel: cfg.Model, activeAPIBase: cfg.APIBase}
 			if got := a.resolveCompactProvider(a.baseProviderSnapshot()); !strings.HasPrefix(got.apiBase, server.URL+"/") {
 				t.Fatalf("compact API base = %q, want loopback fixture", got.apiBase)
 			}
