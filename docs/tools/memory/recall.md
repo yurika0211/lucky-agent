@@ -2,7 +2,7 @@
 
 记忆搜索现在是 `memory` 的 `action=recall`。它搜索 LuckyAgent 的 Obsidian-compatible Markdown memory vault，找回稳定的用户偏好、项目事实或已保存的结论。
 
-这是只读操作，自动放行。
+查询模式 `mode` 仅支持 `recent` 和 `search`。省略模式时，空查询默认使用 `recent`，有查询词时默认使用 `search`。更新或替代请使用 [remember](remember.md)。
 
 一次 recall 自己的上限是 15 秒，到点返回已经打开的笔记，并带 `memory recall timed out`。空结果在搜索结束时返回，不等这 15 秒。
 
