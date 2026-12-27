@@ -121,6 +121,8 @@ github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227121953-1e91104ff8a8 h
 github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227121953-1e91104ff8a8/go.mod h1:XnPIef0h7RB9CaRra0IJtZRXxAhXJqB1N+viZYVsABk=
 github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227133708-a4f1da9d1b88 h1:2fDJyQfG4cDr1JnGyjnVkimKRp2xC1biQip5H0mNP5M=
 github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227133708-a4f1da9d1b88/go.mod h1:XnPIef0h7RB9CaRra0IJtZRXxAhXJqB1N+viZYVsABk=
+github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227152756-655d3d6742d6 h1:58AZ369FbV25qScNxl6g1GtJ73QARzH/siHyx90wdHo=
+github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227152756-655d3d6742d6/go.mod h1:XnPIef0h7RB9CaRra0IJtZRXxAhXJqB1N+viZYVsABk=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261225185924-5474a152c5c9 h1:fAaPdVwQwliDThcRKTy4vyRCkC4OJn9PkKVr9G/efB4=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261225185924-5474a152c5c9/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227121904-ce941c0a0048 h1:MfHFh6nPVpjvwjL/OkTxjOWl+TuN03CaeC1afAjAof0=

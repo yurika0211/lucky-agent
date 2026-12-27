@@ -143,6 +143,14 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		if err := validateMemoryBatch(canonical, args); err != nil {
 			return detailedToolExecutionResult{}, err
 		}
+	case metadataTool:
+		f, e := parseLookup(args)
+		if e != nil {
+			return detailedToolExecutionResult{}, e
+		}
+		if !a.lookupAllowed(ctx, sess, source, f) {
+			return detailedToolExecutionResult{}, errMetadataDenied
+		}
 	case "ask_user":
 		return a.executeAskUserHITL(ctx, sessionID, args)
 	case "request_credential":
@@ -194,6 +202,13 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 			Metadata: meta,
 		}, fmt.Errorf("tool %s denied by user", name)
 	} else if meta != nil {
+		if a.canonicalToolName(name) == metadataTool {
+			f, e := parseLookup(args)
+			if e != nil || !a.lookupAllowed(ctx, sess, source, f) {
+				return detailedToolExecutionResult{}, errMetadataDenied
+			}
+			ctx = context.WithValue(ctx, metadataKey{}, &lookupApproval{owner: a, session: sess, source: source, home: a.cfg.HomeDir(), filter: f})
+		}
 		// Allowed after interactive approval: force AutoApprove so nested
 		// computer_act gates do not re-prompt for the same action.
 		autoApprove = true
@@ -323,7 +338,7 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 
 func requiresCredentialToolApproval(name string) bool {
 	name = strings.TrimSpace(name)
-	return name == "create_ephemeral_credential_tool" ||
+	return name == metadataTool || name == "create_ephemeral_credential_tool" ||
 		name == "create_ephemeral_credential_terminal_tool" ||
 		strings.HasPrefix(name, "tmp_credential_") ||
 		strings.HasPrefix(name, "tmp_terminal_credential_")
@@ -523,6 +538,9 @@ func askUserNoReply(prompt string, waited time.Duration) detailedToolExecutionRe
 }
 
 func toolApprovalReason(name string, args map[string]any) string {
+	if name == metadataTool {
+		return metadataReason(args)
+	}
 	if args == nil {
 		return name
 	}

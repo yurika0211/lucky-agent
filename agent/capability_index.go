@@ -84,6 +84,15 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 			capabilityVersion:    capabilityVersion{registered: t}}
 		// Route to the visible factory only. Its separately approved lookup
 		// never contributes individual profiles to this shared index.
+		if t.Category == tool.CatBuiltin {
+			switch t.Name {
+			case metadataTool:
+				entry.tags += " terminal sudo admin password 凭据 密码 提权 管理员 终端 查找 别名"
+			case terminalFactory:
+				entry.tags += " terminal sudo admin password 凭据 密码 提权 管理员 终端"
+				entry.Summary = "Create a session terminal tool after credential_find locates an approved reference. Never guess a ref or read the vault."
+			}
+		}
 		if t.Name == "create_ephemeral_credential_tool" && t.Category == tool.CatBuiltin {
 			if _, ok := t.Parameters["search_service"]; ok {
 				entry.tags += " OAuth 凭据 凭证 授权 查找 服务"
@@ -219,6 +228,8 @@ func (idx capabilityIndex) search(query, kind string, limit int) []capabilityHit
 			score = 10000
 		case query == "":
 			score = 1
+		case query == "terminal" && e.name == metadataTool && e.registered != nil && e.registered.Category == tool.CatBuiltin:
+			score = 120
 		case strings.Contains(name, query):
 			score = 100
 		case strings.Contains(meta, query):

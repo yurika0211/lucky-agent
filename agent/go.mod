@@ -7,7 +7,7 @@ require (
 	github.com/yurika0211/aestus v0.1.2-0.20261227144057-210d6d1bc827
 	github.com/yurika0211/luckyagent-orchestrator v0.1.4
 	github.com/yurika0211/luckyagent-plugins v0.1.0
-	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227133708-a4f1da9d1b88
+	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227152756-655d3d6742d6
 	go.opentelemetry.io/otel v1.43.0
 	go.opentelemetry.io/otel/trace v1.43.0
 	gopkg.in/yaml.v3 v3.0.1
