@@ -37,6 +37,15 @@ func TestRequiredCompactIdentifiersSkipEphemeralStatusLine(t *testing.T) {
 }
 
 func TestAutoCompactCancelStillForceLocal(t *testing.T) {
+	testAutoCompactLocalProgress(t, true)
+}
+
+func TestAutoCompactProviderFallbackReportsDegraded(t *testing.T) {
+	testAutoCompactLocalProgress(t, false)
+}
+
+func testAutoCompactLocalProgress(t *testing.T, cancelParent bool) {
+	t.Helper()
 	// Originally verified that a canceled parent still writes a local
 	// boundary through ForceLocal. It still does that, and identifier
 	// validation stays on. The old three-message fixture fit inside an
@@ -66,23 +75,36 @@ func TestAutoCompactCancelStillForceLocal(t *testing.T) {
 		sess.AddMessage("assistant", fmt.Sprintf("turn %d noted /srv/app/main.go", i))
 	}
 
+	providerErr := context.DeadlineExceeded
+	if cancelParent {
+		providerErr = context.Canceled
+	}
 	a := &Agent{
 		cfg:        mgr,
-		provider:   &staticChatProvider{name: "static", err: context.Canceled},
+		provider:   &staticChatProvider{name: "static", err: providerErr},
 		contextEst: contextx.NewTokenEstimator(16000),
 		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
+	if cancelParent {
+		cancel()
+	}
 	before := sess.MessageCount()
-	a.maybeAutoCompactSessionWithProvider(ctx, sess, "keep /srv/app/main.go", false, a.providerSnapshotForTurn(""), nil)
+	var progress CompactProgress
+	a.maybeAutoCompactSessionWithProvider(ctx, sess, "keep /srv/app/main.go", false, a.providerSnapshotForTurn(""), func(event CompactProgress) {
+		progress = event
+	})
 	if sess.MessageCount() <= before {
-		t.Fatal("canceled parent did not write a local compact boundary")
+		t.Fatal("automatic fallback did not write a local compact boundary")
 	}
 	last := sess.GetMessages()[sess.MessageCount()-1]
 	meta, ok := session.ParseCompactMetadata(last)
 	if !ok || meta.SummarySource != "local" || meta.ID == "" {
 		t.Fatalf("expected local boundary, ok=%t meta=%+v", ok, meta)
+	}
+	if progress.Trigger != "auto" || progress.SummarySource != "local" || progress.Phase != "degraded" {
+		t.Fatalf("final progress = %+v, want auto trigger, local summary, degraded phase", progress)
 	}
 }
 
