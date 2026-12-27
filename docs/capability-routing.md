@@ -92,3 +92,11 @@ LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -v -run '^Te
 运行 `python3 scripts/verify-agent-graph.py` 并构建
 `GOWORK=off go build -mod=readonly -o /tmp/lh-check ./cmd/la`。
 默认工作区构建会选择本地 agent 源码，不能单独用来判定发布图已包含变更。
+
+在仓库根目录还可用以下命令验证编译后的启动器。它只启动临时回环服务并使用独立 HOME，
+通过 HTTP 写入合成笔记，再验证跨语言召回、发现、加载和下一轮实际工具调用。
+聊天模型为本地脚本，Embedding 请求使用上表默认服务。
+
+```bash
+LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -tags=e2e -run '^TestLauncherLocalSemanticRecall$' -v ./e2e
+```
