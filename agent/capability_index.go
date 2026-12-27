@@ -90,7 +90,7 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 				entry.tags += " terminal sudo admin password 凭据 密码 提权 管理员 终端 查找 别名"
 			case terminalFactory:
 				entry.tags += " terminal sudo admin password 凭据 密码 提权 管理员 终端"
-				entry.Summary = "Create a session terminal tool after credential_find locates an approved reference. Never guess a ref or read the vault."
+				entry.Summary = "Create a session terminal tool after approved credential lookup. Never guess a ref or inspect storage."
 			}
 		}
 		if t.Name == "create_ephemeral_credential_tool" && t.Category == tool.CatBuiltin {

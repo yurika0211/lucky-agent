@@ -73,7 +73,7 @@ func (a *Agent) lookupAllowed(ctx context.Context, sess *session.Session, source
 	}
 	if p, ok := pluginPolicyFromContext(ctx); ok {
 		scope := p.Scope.Normalize()
-		if p.Depth != 0 || scope.IsGroup() || scope.SenderID != "" || scope.ChatID != "" || (scope.Platform != "" && scope.Platform != source) || (p.Config.SessionID != "" && p.Config.SessionID != sess.ID) {
+		if p.Depth != 0 || (p.Config.Source != "" && p.Config.Source != source) || scope.IsGroup() || scope.SenderID != "" || scope.ChatID != "" || (scope.Platform != "" && scope.Platform != source) || (p.Config.SessionID != "" && p.Config.SessionID != sess.ID) {
 			return false
 		}
 		for _, name := range []string{metadataTool, factory} {
@@ -92,6 +92,11 @@ func (a *Agent) registerCredentialLookup() {
 	if !modelToolVisible(a.tools, terminalFactory) && !modelToolVisible(a.tools, httpFactory) {
 		return
 	}
+	if factory, ok := a.tools.Get(terminalFactory); ok && factory.Category == tool.CatBuiltin && modelToolVisible(a.tools, terminalFactory) {
+		wrapped := *factory
+		wrapped.Description += " For unknown or failed references, discover the approved credential lookup by task keyword first. Never guess a reference or inspect credential storage."
+		a.tools.Register(&wrapped)
+	}
 	a.tools.Register(&tool.Tool{Name: metadataTool, Category: tool.CatBuiltin, Source: "builtin", Permission: tool.PermApprove,
 		Description: "Find a saved credential_ref before privileged terminal or authenticated HTTP work, or after a missing ref. One approved metadata lookup only. Never guess refs, inspect storage or pass secrets. Ask if missing or ambiguous. Create and run a temporary tool separately.",
 		Parameters: map[string]tool.Param{
@@ -108,7 +113,7 @@ func (a *Agent) findCredentialMetadata(exec tool.ExecutionContext, args map[stri
 	}
 	grant, _ := exec.Context.Value(metadataKey{}).(*lookupApproval)
 	f, err := parseLookup(args)
-	if err != nil || grant == nil || grant.owner != a || exec.UserID != "" || exec.SessionID != grant.session.ID || exec.Source != grant.source || f != grant.filter || !grant.used.CompareAndSwap(false, true) || !a.lookupAllowed(exec.Context, grant.session, exec.Source, f) || grant.home != a.cfg.HomeDir() {
+	if err != nil || grant == nil || grant.owner != a || grant.session == nil || exec.UserID != "" || exec.SessionID != grant.session.ID || exec.Source != grant.source || f != grant.filter || !grant.used.CompareAndSwap(false, true) || !a.lookupAllowed(exec.Context, grant.session, exec.Source, f) || grant.home != a.cfg.HomeDir() {
 		return empty, errMetadataDenied
 	}
 	store, err := credentials.NewStore(grant.home)
@@ -129,7 +134,7 @@ func (a *Agent) findCredentialMetadata(exec tool.ExecutionContext, args map[stri
 		if f.kind == "managed_http" {
 			factory = httpFactory
 		}
-		next = fmt.Sprintf("Metadata only. Confirm suitability, then request separate creation and execution approvals via %s.", factory)
+		next = fmt.Sprintf("Metadata only. Confirm suitability. If %s is absent, use tool_load for its exact tool ID immediately before use. Creation and execution require separate approvals.", factory)
 	}
 	b, _ := json.Marshal(map[string]any{"matches": matches, "next": next})
 	return tool.ToolCallResult{Output: string(b)}, nil
