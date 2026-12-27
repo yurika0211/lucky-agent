@@ -124,8 +124,10 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 	}
 	local := embeddingFromEnv()
 	store := withSemanticMemory(in.Memory.Store, local)
+	retrieval, _ := store.(*semanticMemory)
 	resources := &RuntimeResources{
 		localEmbedding:   local,
+		noteRetrieval:    retrieval,
 		Config:           in.Config,
 		Provider:         in.Provider,
 		ProviderRegistry: in.ProviderRegistry,

@@ -63,18 +63,20 @@ func (i *descriptionIndex) Search(ctx context.Context, q string, refs []resource
 	if len(docs) == 0 {
 		return nil, ctx.Err()
 	}
-	scores := i.engine.scores(ctx, resourceLane, q, docs)
+	sets := i.engine.scoreQueries(ctx, resourceLane, i.engine.planner.queries(q), docs)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if scores == nil {
+	if len(sets) == 0 {
 		return nil, errors.New("local description index unavailable")
 	}
 	out := map[resource.Ref]float64{}
-	for _, id := range semanticIDs(scores) {
-		ref := allowed[id]
-		if i.permit(ref, resource.MetadataOnly) && i.permit(ref, resource.Description) {
-			out[ref] = scores[id]
+	for _, scores := range sets {
+		for _, id := range semanticIDs(scores) {
+			ref := allowed[id]
+			if i.permit(ref, resource.MetadataOnly) && i.permit(ref, resource.Description) {
+				out[ref] = max(out[ref], scores[id])
+			}
 		}
 	}
 	return out, nil

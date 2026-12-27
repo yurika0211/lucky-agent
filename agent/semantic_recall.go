@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/yurika0211/luckyagent-tools/memory"
 )
@@ -65,31 +66,43 @@ func (c *capabilityTurn) ranked(ctx context.Context, a *Agent, idx capabilityInd
 	if a == nil || a.localVectors() == nil || len(hits) > 0 && hits[0].score >= 10000 {
 		return hits
 	}
-	scores := a.localVectors().scores(ctx, capLane, q, capabilityDocs(idx, kind))
+	engine := a.localVectors()
+	queries := engine.planner.queries(q)
+	sets := engine.scoreQueries(ctx, capLane, queries, capabilityDocs(idx, kind))
 	// Never return a stale snapshot after waiting for a query vector.
 	live := c.index(a)
-	hits = live.search(q, kind, limit)
-	if scores == nil {
-		return hits
+	groups := make([][]string, len(queries))
+	byID := make(map[string]capabilityHit)
+	var exact []string
+	for i, query := range queries {
+		lexical := live.search(query, kind, limit)
+		if len(lexical) > 0 && lexical[0].score >= 40 {
+			groups[i] = append(groups[i], lexical[0].entry.ID)
+			if lexical[0].score >= 10000 {
+				exact = append(exact, lexical[0].entry.ID)
+			}
+		}
+		if len(sets) > 0 {
+			for _, id := range semanticIDs(sets[i]) {
+				if entry, ok := live[id]; ok && entry.capabilityVersion == idx[id].capabilityVersion && entry.ephemeral == nil {
+					groups[i] = append(groups[i], id)
+					if _, ok := byID[id]; !ok {
+						byID[id] = capabilityHit{entry: entry}
+					}
+				}
+			}
+		}
+		for _, h := range lexical {
+			groups[i] = append(groups[i], h.entry.ID)
+			byID[h.entry.ID] = h
+		}
 	}
+	// Prefer explicit names first, then cover independent intents. Retain
+	// whole-query hits for cross-clause context and ambiguous pronouns.
+	order := append(groups[1:], groups[0])
 	var ranked []capabilityHit
-	seen := map[string]bool{}
-	add := func(h capabilityHit) {
-		if len(ranked) < limit && !seen[h.entry.ID] {
-			ranked = append(ranked, h)
-			seen[h.entry.ID] = true
-		}
-	}
-	if len(hits) > 0 && hits[0].score >= 40 {
-		add(hits[0])
-	}
-	for _, id := range semanticIDs(scores) {
-		if e, ok := live[id]; ok && e.capabilityVersion == idx[id].capabilityVersion && e.ephemeral == nil {
-			add(capabilityHit{entry: e})
-		}
-	}
-	for _, h := range hits {
-		add(h)
+	for _, id := range coverIntents(order, limit, exact...) {
+		ranked = append(ranked, byID[id])
 	}
 	return ranked
 }
@@ -136,22 +149,67 @@ func noteSnapshot(store memory.ContextReader, opt memory.SearchOptions) (map[str
 	return entries, docs
 }
 
-func (e *localEmbedding) notes(ctx context.Context, store memory.ContextReader, q string, opt memory.SearchOptions) []memory.Entry {
-	if e == nil || strings.TrimSpace(q) == "" || opt.IncludeInactive || opt.IncludeExpired || !opt.AsOf.IsZero() || ctx.Err() != nil {
+// Child lookups use the underlying Markdown store directly, never the
+// semantic decorator or route analysis. No recursive plans, policy matches
+// or access-count writes. The caller's scope, tier and graph options survive.
+func (s *semanticMemory) notes(ctx context.Context, q string, opt memory.SearchOptions) []memory.SearchResult {
+	if strings.TrimSpace(q) == "" || opt.IncludeInactive || opt.IncludeExpired || !opt.AsOf.IsZero() || ctx.Err() != nil {
 		return nil
 	}
-	entries, docs := noteSnapshot(store, opt)
-	ids := semanticIDs(e.scores(ctx, noteLane, q, docs))
-	if len(ids) == 0 || ctx.Err() != nil {
+	e := s.engine
+	queries := e.planner.queries(q)
+	entries, docs := noteSnapshot(s.RuntimeStore, opt)
+	if len(docs) == 0 {
 		return nil
 	}
-	// Recheck deletion, scope and content after the bounded wait. Never use
-	// cached text or synthesize confidence, graph evidence or route policy.
-	live, _ := noteSnapshot(store, opt)
-	var out []memory.Entry
-	for _, id := range ids {
+	groups := make([][]string, len(queries))
+	lexical := map[string]memory.SearchResult{}
+	if len(queries) > 1 {
+		childCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+		defer cancel()
+		opt.SkipAccessStats = true
+		if opt.Limit <= 0 || opt.Limit > 3 {
+			opt.Limit = 3
+		}
+		for i, sub := range queries[1:] {
+			if childCtx.Err() != nil {
+				break
+			}
+			hits, err := s.RuntimeStore.Recall(childCtx, memory.RecallRequest{Query: sub, Options: opt})
+			if err != nil {
+				continue
+			}
+			for _, hit := range hits {
+				id := hit.Entry.ID
+				if _, ok := entries[id]; !ok {
+					continue
+				}
+				groups[i+1] = append(groups[i+1], id)
+				lexical[id] = hit
+			}
+		}
+	}
+	sets := e.scoreQueries(ctx, noteLane, queries, docs)
+	if ctx.Err() != nil || len(sets) == 0 && len(lexical) == 0 {
+		return nil
+	}
+	for i, scores := range sets {
+		ids := semanticIDs(scores)
+		if len(groups[i]) > 0 {
+			ids = append([]string{groups[i][0]}, ids...)
+			groups[i] = groups[i][1:]
+		}
+		groups[i] = append(ids, groups[i]...)
+	}
+	// Recheck deletion, scope and content after waiting. Similarity never
+	// becomes an explanation, graph edge, confidence or tool requirement.
+	live, _ := noteSnapshot(s.RuntimeStore, opt)
+	var out []memory.SearchResult
+	for _, id := range coverIntents(append(groups[1:], groups[0]), 12) {
 		if v, ok := live[id]; ok && v.Content == entries[id].Content {
-			out = append(out, v)
+			r := lexical[id]
+			r.Entry = v
+			out = append(out, r)
 		}
 	}
 	return out
@@ -162,7 +220,7 @@ func (s *semanticMemory) Recall(ctx context.Context, r memory.RecallRequest) ([]
 	if err != nil {
 		return base, err
 	}
-	extra := s.engine.notes(ctx, s.RuntimeStore, r.Query, r.Options)
+	extra := s.notes(ctx, r.Query, r.Options)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -185,11 +243,11 @@ func (s *semanticMemory) Recall(ctx context.Context, r memory.RecallRequest) ([]
 	if len(base) > 0 {
 		add(base[0])
 	}
-	for _, entry := range extra {
-		if v, ok := byID[entry.ID]; ok {
+	for _, hit := range extra {
+		if v, ok := byID[hit.Entry.ID]; ok {
 			add(v)
 		} else {
-			add(memory.SearchResult{Entry: entry})
+			add(hit)
 		}
 	}
 	for _, v := range base {
@@ -200,12 +258,13 @@ func (s *semanticMemory) Recall(ctx context.Context, r memory.RecallRequest) ([]
 
 // Context evidence is separate from buildMemoryToolGate. Never run route
 // policies or create tool requirements from a similarity match.
-func (e *localEmbedding) supplementRoute(store memory.RuntimeStore, route *memory.RouteAnalysis, q string, opts memory.RouteOptions) {
-	if e == nil || store == nil || store.Source().Kind != "markdown" || len(route.Entries) >= 12 {
+func (s *semanticMemory) supplementRoute(ctx context.Context, route *memory.RouteAnalysis, q string, opts memory.RouteOptions) {
+	if s == nil || len(route.Entries) >= 12 {
 		return
 	}
-	extra := e.notes(context.Background(), store, q, memory.SearchOptions{EntryFilter: opts.EntryFilter})
-	for _, v := range extra {
+	extra := s.notes(ctx, q, memory.SearchOptions{EntryFilter: opts.EntryFilter, IncludeGraph: true, GraphDepth: 1})
+	for _, hit := range extra {
+		v := hit.Entry
 		if len(route.Entries) < 12 && !slices.ContainsFunc(route.Entries, func(x memory.Entry) bool { return v.ID == x.ID }) {
 			route.Entries = append(route.Entries, v)
 		}

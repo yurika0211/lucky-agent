@@ -371,7 +371,7 @@ func (p *contextPlanner) frozenNonHistoryContext(ctx context.Context, sess *sess
 	if project := p.fitPinnedProjectPrompt(sess); project.Content != "" {
 		stable = append(stable, project)
 	}
-	evidence = p.buildMemoryMessagesForSession(sess, routingText, scope)
+	evidence = p.buildMemoryMessagesForSession(ctx, sess, routingText, scope)
 	if p.options.IncludeRAG {
 		if ragMsg := p.buildRAGMessage(ctx, sess, routingText); ragMsg.Content != "" {
 			evidence = append(evidence, ragMsg)
@@ -810,13 +810,13 @@ func (p *contextPlanner) buildToolCatalog(disabled []string) string {
 	return p.fitTextToBudget(content, utils.MaxInt(96, p.budget.System/4))
 }
 
-func (p *contextPlanner) buildMemoryMessagesForSession(sess *session.Session, query string, scope TurnScope) []provider.Message {
+func (p *contextPlanner) buildMemoryMessagesForSession(ctx context.Context, sess *session.Session, query string, scope TurnScope) []provider.Message {
 	var messages []provider.Message
 
 	if core := p.buildCoreMemoryMessage(query, scope); core.Content != "" {
 		messages = append(messages, core)
 	}
-	if relevant := p.buildRelevantMemoryMessage(query, scope); relevant.Content != "" {
+	if relevant := p.buildRelevantMemoryMessage(ctx, query, scope); relevant.Content != "" {
 		messages = append(messages, relevant)
 	}
 	if midterm := p.buildMidtermSummaryMessage(query); midterm.Content != "" {
@@ -862,7 +862,7 @@ func (p *contextPlanner) buildCoreMemoryMessage(query string, scope TurnScope) p
 /*
 buildRelevantMemoryMessage 构造与当前问题相关的普通记忆消息。
 */
-func (p *contextPlanner) buildRelevantMemoryMessage(query string, scope TurnScope) provider.Message {
+func (p *contextPlanner) buildRelevantMemoryMessage(ctx context.Context, query string, scope TurnScope) provider.Message {
 	if p.agent == nil || p.agent.ContextMemory() == nil {
 		return provider.Message{}
 	}
@@ -871,7 +871,7 @@ func (p *contextPlanner) buildRelevantMemoryMessage(query string, scope TurnScop
 	}
 	route, ok := p.prefetch.takeMemoryRoute(query, scope)
 	if !ok {
-		route = p.lookupMemoryRoute(query, scope)
+		route = p.lookupMemoryRoute(ctx, query, scope)
 	}
 	results := route.Entries
 	if len(results) == 0 {

@@ -97,6 +97,7 @@ type TaskExecutionContext struct {
 // pointers for legacy callers until those callers read RuntimeResources directly.
 type RuntimeResources struct {
 	localEmbedding   *localEmbedding
+	noteRetrieval    *semanticMemory
 	Config           *config.Manager
 	Provider         provider.Provider
 	ProviderRegistry *provider.Registry

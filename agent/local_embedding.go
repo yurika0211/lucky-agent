@@ -21,9 +21,9 @@ import (
 // The host owns one immutable model configuration. Only derived vectors
 // survive a batch. There is no persisted copy of a vault or capability list.
 type localEmbeddingConfig struct {
-	endpoint, model, revision string
-	dimensions                int
-	timeout, wait, cooldown   time.Duration
+	endpoint, model, revision             string
+	dimensions                            int
+	timeout, wait, compoundWait, cooldown time.Duration
 }
 
 func (a *Agent) localVectors() *localEmbedding {
@@ -47,15 +47,20 @@ func embeddingFromEnv() *localEmbedding {
 	millis := func(k string, def, maximum int) time.Duration {
 		return time.Duration(min(positiveSetting(k, def), maximum)) * time.Millisecond
 	}
-	return newLocalEmbedding(localEmbeddingConfig{
-		endpoint:   env("LH_EMBEDDING_URL", "http://127.0.0.1:8088/v1/embeddings"),
-		model:      env("LH_EMBEDDING_MODEL", "qwen3-embedding-0.6b"),
-		revision:   os.Getenv("LH_EMBEDDING_REVISION"),
-		dimensions: positiveSetting("LH_EMBEDDING_DIMS", 1024),
-		timeout:    millis("LH_EMBEDDING_TIMEOUT_MS", 12000, 30000),
-		wait:       millis("LH_EMBEDDING_WAIT_MS", 220, 500),
-		cooldown:   millis("LH_EMBEDDING_COOLDOWN_MS", 30000, 300000),
+	e := newLocalEmbedding(localEmbeddingConfig{
+		endpoint:     env("LH_EMBEDDING_URL", "http://127.0.0.1:8088/v1/embeddings"),
+		model:        env("LH_EMBEDDING_MODEL", "qwen3-embedding-0.6b"),
+		revision:     os.Getenv("LH_EMBEDDING_REVISION"),
+		dimensions:   positiveSetting("LH_EMBEDDING_DIMS", 1024),
+		timeout:      millis("LH_EMBEDDING_TIMEOUT_MS", 12000, 30000),
+		wait:         millis("LH_EMBEDDING_WAIT_MS", 220, 500),
+		compoundWait: millis("LH_EMBEDDING_WAIT_MS", 450, 500),
+		cooldown:     millis("LH_EMBEDDING_COOLDOWN_MS", 30000, 300000),
 	})
+	if enabled, _ := strconv.ParseBool(os.Getenv("LH_MULTI_INTENT_RETRIEVAL")); enabled && e != nil {
+		e.planner = &retrievalPlanner{}
+	}
+	return e
 }
 
 type embeddingKey [32]byte
@@ -93,6 +98,7 @@ func (c *vectorCache) put(k embeddingKey, v []float32, capacity int) {
 }
 
 type localEmbedding struct {
+	planner       *retrievalPlanner
 	slow          *embeddingJob // suppress repeated foreground waits during a cold wake
 	config        localEmbeddingConfig
 	client        *http.Client
@@ -164,7 +170,17 @@ func embeddingText(s string) string {
 // The caller supplies the current authorized snapshot every time. Cached
 // keys alone cannot enumerate IDs, revive deleted entries or confer scope.
 func (e *localEmbedding) scores(ctx context.Context, lane, q string, docs []embeddingDoc) map[string]float64 {
-	if e == nil || ctx.Err() != nil || len(docs) == 0 || len(docs) > maxEmbeddingDocs || strings.TrimSpace(q) == "" {
+	sets := e.scoreQueries(ctx, lane, []string{q}, docs)
+	if len(sets) == 0 {
+		return nil
+	}
+	return sets[0]
+}
+
+// Hash and authorize the document snapshot once. All missing queries enter
+// the same queue under one lock and share one foreground wait budget.
+func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries []string, docs []embeddingDoc) []map[string]float64 {
+	if e == nil || ctx.Err() != nil || len(docs) == 0 || len(docs) > maxEmbeddingDocs || len(queries) == 0 || len(queries) > maxIntentQueries || strings.TrimSpace(queries[0]) == "" {
 		return nil
 	}
 	keys := make([]embeddingKey, len(docs))
@@ -172,8 +188,10 @@ func (e *localEmbedding) scores(ctx context.Context, lane, q string, docs []embe
 		d.text = embeddingText(d.text)
 		keys[i] = e.key(lane, d)
 	}
-	query := embeddingDoc{text: embeddingText(q)}
-	qkey := e.key(queryLane, query)
+	qkeys := make([]embeddingKey, len(queries))
+	for i, q := range queries {
+		qkeys[i] = e.key(queryLane, embeddingDoc{text: embeddingText(q)})
+	}
 	e.mu.Lock()
 	if e.ctx.Err() != nil || time.Now().Before(e.retryAt) {
 		e.mu.Unlock()
@@ -191,36 +209,53 @@ func (e *localEmbedding) scores(ctx context.Context, lane, q string, docs []embe
 			}
 		}
 	}
-	pending := e.pending[qkey]
-	if e.caches[queryLane].values[qkey] == nil && pending == nil && len(e.queries) < 32 {
-		pending = &embeddingJob{key: qkey, lane: queryLane, text: query.text, done: make(chan struct{})}
-		e.pending[qkey] = pending
-		e.queries = append(e.queries, pending)
+	var pending []*embeddingJob
+	for i, k := range qkeys {
+		if e.caches[queryLane].values[k] != nil {
+			continue
+		}
+		job := e.pending[k]
+		if job == nil {
+			if len(e.queries) >= 32 {
+				ready = false
+				break
+			}
+			job = &embeddingJob{key: k, lane: queryLane, text: embeddingText(queries[i]), done: make(chan struct{})}
+			e.pending[k] = job
+			e.queries = append(e.queries, job)
+		}
+		pending = append(pending, job)
 	}
 	if !e.running && len(e.pending) > 0 {
 		e.running = true
 		e.wg.Add(1)
 		go e.run()
 	}
-	slow := e.slow != nil && pending != nil
+	slow := e.slow != nil && len(pending) > 0
 	e.mu.Unlock()
 	if !ready || slow {
 		return nil
 	}
-	if pending != nil {
-		t := time.NewTimer(e.config.wait)
+	if len(pending) > 0 {
+		wait := e.config.wait
+		if len(queries) > 1 && e.config.compoundWait > 0 {
+			wait = e.config.compoundWait
+		}
+		t := time.NewTimer(wait)
 		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-t.C:
-			e.mu.Lock()
-			if e.pending[qkey] == pending {
-				e.slow = pending
+		for _, job := range pending {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-t.C:
+				e.mu.Lock()
+				if e.pending[job.key] == job {
+					e.slow = job
+				}
+				e.mu.Unlock()
+				return nil
+			case <-job.done:
 			}
-			e.mu.Unlock()
-			return nil
-		case <-pending.done:
 		}
 	}
 	e.mu.Lock()
@@ -228,8 +263,15 @@ func (e *localEmbedding) scores(ctx context.Context, lane, q string, docs []embe
 		e.mu.Unlock()
 		return nil
 	}
-	vec := e.caches[queryLane].values[qkey]
-	if vec == nil || ctx.Err() != nil || time.Now().Before(e.retryAt) {
+	vecs := make([][]float32, len(qkeys))
+	for i, k := range qkeys {
+		vecs[i] = e.caches[queryLane].values[k]
+		if vecs[i] == nil {
+			e.mu.Unlock()
+			return nil
+		}
+	}
+	if ctx.Err() != nil || time.Now().Before(e.retryAt) {
 		e.mu.Unlock()
 		return nil
 	}
@@ -242,15 +284,22 @@ func (e *localEmbedding) scores(ctx context.Context, lane, q string, docs []embe
 		}
 	}
 	e.mu.Unlock()
-	out := make(map[string]float64, len(keys))
-	for i, v := range vectors {
-		var dot float64
-		for j, x := range v {
-			dot += float64(x) * float64(vec[j])
+	sets := make([]map[string]float64, len(vecs))
+	for n, vec := range vecs {
+		if ctx.Err() != nil {
+			return nil
 		}
-		out[docs[i].id] = dot
+		out := make(map[string]float64, len(keys))
+		for i, v := range vectors {
+			var dot float64
+			for j, x := range v {
+				dot += float64(x) * float64(vec[j])
+			}
+			out[docs[i].id] = dot
+		}
+		sets[n] = out
 	}
-	return out
+	return sets
 }
 
 // A single lazy worker bounds CPU load. Queries jump ahead of bulk indexing.

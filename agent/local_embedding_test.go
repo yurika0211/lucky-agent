@@ -125,7 +125,7 @@ func TestLocalEmbeddingIncrementalIsolation(t *testing.T) {
 		t.Fatal("scoped recall missing")
 	}
 	planner := &contextPlanner{agent: a, est: a.contextEst}
-	msg := planner.buildRelevantMemoryMessage("天気", scope)
+	msg := planner.buildRelevantMemoryMessage(context.Background(), "天気", scope)
 	if !strings.Contains(msg.Content, "rain is expected") || strings.Contains(msg.Content, "SECRET_NOTE") {
 		t.Fatal("incorrect evidence in context")
 	}

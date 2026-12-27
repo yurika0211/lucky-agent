@@ -51,6 +51,10 @@ type capabilityArgs struct {
 
 func (c *capabilityTurn) find(ctx context.Context, a *Agent, idx capabilityIndex, args capabilityArgs) (any, error) {
 	q := strings.ToLower(strings.Join(strings.Fields(args.Query), " "))
+	normalized := q
+	if e := a.localVectors(); e != nil && e.planner != nil {
+		q = strings.TrimSpace(args.Query)
+	}
 	if q == "" || len(q) > 512 {
 		return nil, fmt.Errorf("provide a short non-empty query")
 	}
@@ -83,7 +87,7 @@ func (c *capabilityTurn) find(ctx context.Context, a *Agent, idx capabilityIndex
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	key := fmt.Sprintf("%s/%d/%s", kind, limit, q)
+	key := fmt.Sprintf("%s/%d/%s", kind, limit, normalized)
 	results := []capabilityDescriptor{}
 	changed := false
 	for _, hit := range hits {

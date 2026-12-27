@@ -768,7 +768,7 @@ func TestContextPlannerInjectsLinkedBlockNotWholeNote(t *testing.T) {
 	}
 
 	planner := newContextPlanner(a, defaultContextBuildOptions())
-	msg := planner.buildRelevantMemoryMessage("排障指向", TurnScope{})
+	msg := planner.buildRelevantMemoryMessage(context.Background(), "排障指向", TurnScope{})
 	if !strings.Contains(msg.Content, "凭据过期") {
 		t.Fatalf("linked block was not injected:\n%s", msg.Content)
 	}
@@ -784,7 +784,7 @@ func TestContextPlannerFiltersRawConversationShortMemory(t *testing.T) {
 	fixtureMemory(a).SaveWithTier("Project deploy constraint: run tests before release", "project", memory.TierShort, 0.9)
 
 	planner := newContextPlanner(a, defaultContextBuildOptions())
-	msg := planner.buildRelevantMemoryMessage("deploy", TurnScope{})
+	msg := planner.buildRelevantMemoryMessage(context.Background(), "deploy", TurnScope{})
 	if msg.Content == "" {
 		t.Fatal("expected filtered working memory to keep project fact")
 	}
@@ -824,7 +824,7 @@ func TestContextPlannerFiltersOtherUserScopedMemory(t *testing.T) {
 	}
 
 	planner := newContextPlanner(a, defaultContextBuildOptions())
-	msg := planner.buildRelevantMemoryMessage("deploy constraint", scopeA)
+	msg := planner.buildRelevantMemoryMessage(context.Background(), "deploy constraint", scopeA)
 	if !strings.Contains(msg.Content, "user A") {
 		t.Fatalf("expected user A memory in scoped context:\n%s", msg.Content)
 	}

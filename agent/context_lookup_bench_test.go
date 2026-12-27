@@ -56,7 +56,7 @@ func BenchmarkContextLookups(b *testing.B) {
 		planner := newContextPlanner(a, defaultContextBuildOptions())
 		b.Run(fmt.Sprintf("memory_route/entries=%d", n), func(b *testing.B) {
 			for b.Loop() {
-				planner.lookupMemoryRoute(prefetchQuery, TurnScope{})
+				planner.lookupMemoryRoute(context.Background(), prefetchQuery, TurnScope{})
 			}
 		})
 		b.Run(fmt.Sprintf("rag_search/docs=%d", n), func(b *testing.B) {
