@@ -75,6 +75,10 @@ func (c *capabilityTurn) find(ctx context.Context, a *Agent, idx capabilityIndex
 		return nil, fmt.Errorf("limit must be 1..%d", maxFindResults)
 	}
 	c.mu.Lock()
+	if c.loadsUsed >= maxLoadCalls {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("load limit reached; continue or report the capability gap")
+	}
 	if c.searchesUsed >= maxFindCalls {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("search limit reached; continue with available capabilities or report the gap")
@@ -145,6 +149,9 @@ func (c *capabilityTurn) load(idx capabilityIndex, kind string, args capabilityA
 	}
 	c.mu.Lock()
 	if c.loadsUsed >= maxLoadCalls {
+		for _, id := range args.IDs {
+			c.mcp.trace(strings.TrimPrefix(id, "tool:"), nil).record("load", "limit", "not_executed")
+		}
 		c.mu.Unlock()
 		return nil, fmt.Errorf("load limit reached; continue or report the capability gap")
 	}
@@ -154,7 +161,18 @@ func (c *capabilityTurn) load(idx capabilityIndex, kind string, args capabilityA
 		entry, ok := idx[id]
 		old, known := c.seen[id]
 		if !ok || entry.Kind != kind || (known && old != entry.capabilityVersion) {
+			reason := "changed"
+			if !ok {
+				reason = "unavailable"
+			} else if entry.Kind != kind {
+				reason = "wrong_type"
+			}
+			c.mcp.trace(strings.TrimPrefix(id, "tool:"), entry.registered).record("load", reason, "not_executed")
+			exhausted := c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls
 			c.mu.Unlock()
+			if exhausted {
+				return nil, fmt.Errorf("capability unavailable; continue or report the gap")
+			}
 			return nil, fmt.Errorf("capability unavailable or changed; use capability_find again")
 		}
 		if !slices.Contains(batch, id) {
@@ -166,6 +184,9 @@ func (c *capabilityTurn) load(idx capabilityIndex, kind string, args capabilityA
 	for _, id := range batch {
 		entry := idx[id]
 		c.mu.Lock()
+		if kind == "tool" {
+			c.mcp.trace(entry.name, entry.registered).record("load", "queued", "not_executed")
+		}
 		previous, exists := c.loaded[id]
 		if exists && previous == entry.capabilityVersion && kind != "plugin" {
 			if kind == "tool" && !slices.Contains(c.pending, entry.name) {

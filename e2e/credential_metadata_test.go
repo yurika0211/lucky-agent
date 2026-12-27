@@ -154,15 +154,16 @@ func TestLauncherLegacyCredentialDiscovery(t *testing.T) {
 				t.Fatal("mediation or redaction failed")
 			}
 			return
-		case <-time.After(250 * time.Millisecond):
-			// Keep polling below the API limit to reserve capacity for approval writes.
+		// Leave room for setup, chat and all three approval POSTs in the
+		// shared 60-request window even when the full 35s deadline is used.
+		case <-time.After(750 * time.Millisecond):
 			resp, err := http.Get(url)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if resp.StatusCode != http.StatusOK {
 				resp.Body.Close()
-				t.Fatal("approval poll status", resp.StatusCode)
+				t.Fatalf("approval GET status=%d stage=%d approvals=%d", resp.StatusCode, stage.Load(), count)
 			}
 			var pending struct{ Approvals []tool.PendingApproval }
 			err = json.NewDecoder(resp.Body).Decode(&pending)

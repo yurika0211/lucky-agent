@@ -47,6 +47,9 @@ func (a *Agent) buildLoopCallOptions(userInput string, loopCfg LoopConfig) provi
 	if c := loopCfg.capabilities; c != nil {
 		return c.initial(a, userInput, loopCfg)
 	}
+	if loopCfg.turn != nil {
+		loopCfg.turn.Provider.mcp.pinLegacyCatalog(a.tools)
+	}
 	fcMgr := function.NewManager(a.tools)
 	modelTools := fcMgr.BuildTools()
 	opts := a.buildFunctionCallOptionsForInput(userInput, modelTools)

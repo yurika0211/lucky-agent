@@ -658,9 +658,7 @@ func (a *Agent) chatWithSessionInput(ctx context.Context, sess *session.Session,
 	if !streamRecordsChatAtEntry(input.Scope.Platform) && a.metrics != nil {
 		a.metrics.RecordChatRequest()
 	}
-	if err == nil && (ctx == nil || ctx.Err() == nil) {
-		a.recordUsageAndTTFT(sessionIDOf(sess), result.Usage, result.LastTTFT)
-	}
+	// The loop owns accounting for completed sync calls, including foreground runs.
 	a.recordProactiveChatEvent(sess, input, response, len(result.ToolCalls), nil)
 
 	return response, nil
