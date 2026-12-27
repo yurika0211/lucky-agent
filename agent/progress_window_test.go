@@ -39,6 +39,11 @@ func TestProgressWindowEntryPoints(t *testing.T) {
 				if strings.HasPrefix(msgs[0].Content, "Review whether") {
 					return &provider.Response{Content: verifiedAssessment}, nil
 				}
+				// Ignore auxiliary completions such as a checkpoint summary or a
+				// generated status update. Only task calls carry the pinned goal.
+				if cfg.Foreground && !strings.Contains(providerMessagesContent(msgs), "[Current Task]") {
+					return &provider.Response{Content: "fixture auxiliary response"}, nil
+				}
 				if strings.Contains(msgs[len(msgs)-1].Content, "[progress review]") {
 					plans.Add(1)
 				}
@@ -119,6 +124,11 @@ func TestLongTaskVerifiesTwoArtifactsPastFiftyCalls(t *testing.T) {
 	a.provider = &foregroundProvider{chat: func(_ context.Context, msgs []provider.Message) (*provider.Response, error) {
 		if isIntentClassifyCall(msgs) {
 			return &provider.Response{Content: `{"profile":"long_task","confidence":1}`}, nil
+		}
+		// Ignore auxiliary completions such as a checkpoint summary or a
+		// generated status update. Only task calls carry the pinned goal.
+		if cfg.Foreground && !strings.Contains(providerMessagesContent(msgs), "[Current Task]") {
+			return &provider.Response{Content: "fixture auxiliary response"}, nil
 		}
 		if strings.Contains(msgs[len(msgs)-1].Content, "[progress review]") {
 			reviews.Add(1)

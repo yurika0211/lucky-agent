@@ -118,3 +118,52 @@ func (cp *durableCheckpoint) blockForProgress(save func() error) error {
 	}
 	return fmt.Errorf("%w: %s", autonomy.ErrBlocked, progressGap)
 }
+
+// The existing signature and failure limits apply before execution. A search
+// synthesis handles the batch without ending the turn.
+func (loopState *loopRuntimeState) checkRepeatedBatch(resp *provider.Response, loopCfg LoopConfig) (synthesize bool, reason string) {
+	repeatedSigs := make([]string, 0, len(resp.ToolCalls))
+	allRepeated := true
+	failureStopped := false
+	for _, tc := range resp.ToolCalls {
+		sig := toolCallSignature(tc.Name, tc.Arguments)
+		repeatedSigs = append(repeatedSigs, sig)
+		if loopState.failureRepeated(tc.Name, tc.Arguments) {
+			failureStopped = true
+			continue
+		}
+		loopState.toolCallRepeatCount[sig]++
+		if key := normalizedToolTarget(tc.Name, tc.Arguments); key != "" {
+			loopState.toolURLRepeatCount[key]++
+		}
+		if loopState.toolCallRepeatCount[sig] >= loopCfg.RepeatToolCallLimit {
+			continue
+		}
+		allRepeated = false
+	}
+	if failureStopped && (strings.TrimSpace(resp.Content) == "" || loopState.consecutiveToolOnlyIters >= loopCfg.ToolOnlyIterationLimit) {
+		return false, formatRepeatedToolStop(repeatedSigs, loopState.toolCallLastResult)
+	}
+	if allRepeated && (strings.TrimSpace(resp.Content) == "" || loopState.consecutiveToolOnlyIters >= loopCfg.ToolOnlyIterationLimit) {
+		if !loopState.forceSearchSynthesis && loopState.successfulSearchEvidence > 0 {
+			loopState.forceSearchSynthesis = true
+			return true, ""
+		}
+		return false, formatRepeatedToolStop(repeatedSigs, loopState.toolCallLastResult)
+	}
+
+	return false, ""
+}
+
+func (loopState *loopRuntimeState) rememberBatchResult(tcLog toolCallLog) {
+	sig := toolCallSignature(tcLog.Name, tcLog.Arguments)
+	if previous, seen := loopState.toolCallLastResult[sig]; !seen || previous != tcLog.Result {
+		loopState.toolCallRepeatCount[sig] = 0
+	}
+	loopState.toolCallLastResult[sig] = tcLog.Result
+	if key := normalizedToolTarget(tcLog.Name, tcLog.Arguments); key != "" {
+		loopState.toolURLLastResult[key] = tcLog.Result
+	}
+	loopState.noteFailureRepeat(tcLog.Name, tcLog.Result)
+
+}

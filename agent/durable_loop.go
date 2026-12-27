@@ -273,38 +273,10 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			// The last persisted snapshot already has these batch flags.
 			// On interruption the transition can be recomputed without a tool replay.
 		}
-		// Required live checks must survive the transition into the durable
-		// loop; rebuild their status from recorded results after every slice.
-		if memoryGate != nil && (cp.Candidate != "" || cp.Batch > 0) {
-			current, err := cfg.Execution.Snapshot()
-			if err != nil {
-				return result, err
-			}
-			for _, op := range current.Operations {
-				if op.State == "completed" {
-					memoryGate.markExecuted(op.Name, op.Output)
-				}
-			}
-			if calls := memoryGate.nextToolCalls(); len(calls) > 0 {
-				cp.Batch++
-				cp.Messages = append(cp.Messages, memoryGate.assistantToolCallMessage(calls))
-				for j, call := range calls {
-					cp.Pending = append(cp.Pending, durablePendingCall{ID: fmt.Sprintf("step-%d-%d", cp.Batch, j+1), Call: call})
-				}
-				cp.Candidate, cp.Reasoning = "", ""
-				if err := save(); err != nil {
-					return result, err
-				}
-				continue
-			}
-			if !cp.MemorySynthesis && (len(memoryGate.attemptedTools()) > 0 || memoryGate.shouldBlockFinal()) {
-				cp.Messages = append(cp.Messages, memoryGate.synthesisPrompt())
-				cp.MemorySynthesis = true
-				cp.Candidate, cp.Reasoning = "", ""
-				if err := save(); err != nil {
-					return result, err
-				}
-			}
+		if queued, err := cp.restoreMemoryChecks(memoryGate, cfg, save); err != nil {
+			return result, err
+		} else if queued {
+			continue
 		}
 		if cp.Candidate != "" {
 			done, err := a.runDurableVerifyStep(ctx, input, cfg, snapshot, &cp, result, save)
@@ -330,17 +302,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		}
 		callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 		durableRoundStarted := time.Now()
-		modelCfg := cfg
-		if cp.Progress.Review && cfg.emit != nil {
-			// A proposed conclusion is not a verified answer. Hold visible content
-			// until the review yields an observation, or report the missing evidence.
-			modelCfg.emit = func(ctx context.Context, ev ChatEvent) {
-				if ev.Type != ChatEventContent {
-					emitForeground(cfg, ev)
-				}
-			}
-		}
-		resp, err := a.foregroundModelCall(callCtx, callMessages, callOpts, modelCfg, snapshot)
+		resp, err := a.foregroundModelCall(callCtx, callMessages, callOpts, cp.reviewConfig(cfg), snapshot)
 		cancel()
 		roundElapsed := time.Since(durableRoundStarted)
 		cp.LastRoundMS = measuredMillis(roundElapsed)
@@ -361,18 +323,8 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			result.Usage.AddResponse(resp)
 		}
 		textcall.ApplyToResponse(resp, cfg.DisabledTools)
-		if computerObserveOnlyBatch(resp.ToolCalls) {
-			cp.ObserveOnlyBatches++
-		} else {
-			cp.ObserveOnlyBatches = 0
-		}
-		if cp.ObserveOnlyBatches >= computerObserveOnlyLimit(a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
-			cp.Messages = append(cp.Messages, provider.Message{Role: "user", Content: computerObservationLoopMessage})
-			cp.ObserveOnlyBatches = 0
-			if err := save(); err != nil {
-				return result, err
-			}
-			return result, fmt.Errorf("%w: %s", autonomy.ErrBlocked, computerObservationLoopMessage)
+		if err := cp.checkComputerObservations(a, resp, save); err != nil {
+			return result, err
 		}
 		if !cp.Progress.Review && cfg.emit != nil && a.getStreamMode() != StreamModeNative {
 			emitDurableVisibleContent(cfg, resp)
@@ -697,19 +649,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			}
 		}
 		artifacts.RecordToolResult(pending.Call.Name, executeArgs, executed.Output)
-		digest := durableResultDigest(executed.Output)
-		if previous, ok := cp.LastResultDigests[sig]; ok && previous == digest {
-			cp.NoProgress++
-		} else {
-			cp.NoProgress = 0
-		}
-		cp.LastResultDigests[sig] = digest
-		if cp.Progress.Review {
-			cp.Progress.Read = true
-		}
-		if toolErr == nil && cfg.evidenceLimit() > 0 {
-			cp.Progress.observe(a, pending.Call, executed.Output)
-		}
+		cp.observeDurableResult(a, cfg, sig, pending.Call, executed.Output, toolErr)
 		cp.Pending = cp.Pending[1:]
 		if err := save(); err != nil {
 			return err
@@ -955,4 +895,92 @@ func (a *Agent) durableContext(history []provider.Message, goal string, criteria
 		}
 	}
 	return out, nil
+}
+
+func (cp *durableCheckpoint) restoreMemoryChecks(memoryGate *memoryToolGate, cfg LoopConfig, save func() error) (bool, error) {
+	// Required live checks must survive the transition into the durable
+	// loop; rebuild their status from recorded results after every slice.
+	if memoryGate != nil && (cp.Candidate != "" || cp.Batch > 0) {
+		current, err := cfg.Execution.Snapshot()
+		if err != nil {
+			return false, err
+		}
+		for _, op := range current.Operations {
+			if op.State == "completed" {
+				memoryGate.markExecuted(op.Name, op.Output)
+			}
+		}
+		if calls := memoryGate.nextToolCalls(); len(calls) > 0 {
+			cp.Batch++
+			cp.Messages = append(cp.Messages, memoryGate.assistantToolCallMessage(calls))
+			for j, call := range calls {
+				cp.Pending = append(cp.Pending, durablePendingCall{ID: fmt.Sprintf("step-%d-%d", cp.Batch, j+1), Call: call})
+			}
+			cp.Candidate, cp.Reasoning = "", ""
+			if err := save(); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if !cp.MemorySynthesis && (len(memoryGate.attemptedTools()) > 0 || memoryGate.shouldBlockFinal()) {
+			cp.Messages = append(cp.Messages, memoryGate.synthesisPrompt())
+			cp.MemorySynthesis = true
+			cp.Candidate, cp.Reasoning = "", ""
+			if err := save(); err != nil {
+				return false, err
+			}
+		}
+	}
+
+	return false, nil
+}
+
+func (cp *durableCheckpoint) reviewConfig(cfg LoopConfig) LoopConfig {
+	modelCfg := cfg
+	if cp.Progress.Review && cfg.emit != nil {
+		// A proposed conclusion is not a verified answer. Hold visible content
+		// until the review yields an observation, or report the missing evidence.
+		modelCfg.emit = func(ctx context.Context, ev ChatEvent) {
+			if ev.Type != ChatEventContent {
+				emitForeground(cfg, ev)
+			}
+		}
+	}
+
+	return modelCfg
+}
+
+func (cp *durableCheckpoint) observeDurableResult(a *Agent, cfg LoopConfig, sig string, call provider.ToolCall, output string, toolErr error) {
+	digest := durableResultDigest(output)
+	if previous, ok := cp.LastResultDigests[sig]; ok && previous == digest {
+		cp.NoProgress++
+	} else {
+		cp.NoProgress = 0
+	}
+	cp.LastResultDigests[sig] = digest
+	if cp.Progress.Review {
+		cp.Progress.Read = true
+	}
+	if toolErr == nil && cfg.evidenceLimit() > 0 {
+		cp.Progress.observe(a, call, output)
+	}
+
+}
+
+func (cp *durableCheckpoint) checkComputerObservations(a *Agent, resp *provider.Response, save func() error) error {
+	if computerObserveOnlyBatch(resp.ToolCalls) {
+		cp.ObserveOnlyBatches++
+	} else {
+		cp.ObserveOnlyBatches = 0
+	}
+	if cp.ObserveOnlyBatches >= computerObserveOnlyLimit(a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
+		cp.Messages = append(cp.Messages, provider.Message{Role: "user", Content: computerObservationLoopMessage})
+		cp.ObserveOnlyBatches = 0
+		if err := save(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s", autonomy.ErrBlocked, computerObservationLoopMessage)
+	}
+
+	return nil
 }

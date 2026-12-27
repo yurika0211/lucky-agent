@@ -1063,38 +1063,10 @@ func (a *Agent) processToolCallBatch(
 		return messages, true, computerObservationLoopMessage
 	}
 
-	repeatedSigs := make([]string, 0, len(resp.ToolCalls))
-	allRepeated := true
-	failureStopped := false
-	for _, tc := range resp.ToolCalls {
-		sig := toolCallSignature(tc.Name, tc.Arguments)
-		repeatedSigs = append(repeatedSigs, sig)
-		if loopState.failureRepeated(tc.Name, tc.Arguments) {
-			failureStopped = true
-			continue
-		}
-		loopState.toolCallRepeatCount[sig]++
-		if key := normalizedToolTarget(tc.Name, tc.Arguments); key != "" {
-			loopState.toolURLRepeatCount[key]++
-		}
-		if loopState.toolCallRepeatCount[sig] >= loopCfg.RepeatToolCallLimit {
-			continue
-		}
-		allRepeated = false
-	}
-	if failureStopped && (strings.TrimSpace(resp.Content) == "" || loopState.consecutiveToolOnlyIters >= loopCfg.ToolOnlyIterationLimit) {
-		return messages, true, formatRepeatedToolStop(repeatedSigs, loopState.toolCallLastResult)
-	}
-	if allRepeated && (strings.TrimSpace(resp.Content) == "" || loopState.consecutiveToolOnlyIters >= loopCfg.ToolOnlyIterationLimit) {
-		if !loopState.forceSearchSynthesis && loopState.successfulSearchEvidence > 0 {
-			loopState.forceSearchSynthesis = true
-			messages = append(messages, provider.Message{
-				Role:    "user",
-				Content: searchSynthesisPrompt,
-			})
-			return messages, false, ""
-		}
-		return messages, true, formatRepeatedToolStop(repeatedSigs, loopState.toolCallLastResult)
+	if synthesize, reason := loopState.checkRepeatedBatch(resp, loopCfg); synthesize {
+		return append(messages, provider.Message{Role: "user", Content: searchSynthesisPrompt}), false, ""
+	} else if reason != "" {
+		return messages, true, reason
 	}
 
 	roundMS := result.LastRound
@@ -1155,15 +1127,7 @@ func (a *Agent) processToolCallBatch(
 		}
 
 		contextToolMsg := liveToolPromptMessage(loopCfg.RunID, execResult, sess != nil, &loopState.successfulSearchEvidence, &loopState.detailedSearchEvidence)
-		sig := toolCallSignature(tcLog.Name, tcLog.Arguments)
-		if previous, seen := loopState.toolCallLastResult[sig]; !seen || previous != tcLog.Result {
-			loopState.toolCallRepeatCount[sig] = 0
-		}
-		loopState.toolCallLastResult[sig] = tcLog.Result
-		if key := normalizedToolTarget(tcLog.Name, tcLog.Arguments); key != "" {
-			loopState.toolURLLastResult[key] = tcLog.Result
-		}
-		loopState.noteFailureRepeat(tcLog.Name, tcLog.Result)
+		loopState.rememberBatchResult(tcLog)
 		messages = append(messages, contextToolMsg)
 		loopState.noteExplorationResult(execResult.ToolCall, len(execResult.Result))
 		if sess != nil {
