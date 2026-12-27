@@ -93,6 +93,7 @@ func TestFinalizeDetachesClosedInlineThinking(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			releaseTestSessionManager(t, sessMgr)
 			sess := sessMgr.New()
 			cfgMgr, err := config.NewManagerWithDir(t.TempDir())
 			if err != nil {
@@ -460,6 +461,7 @@ func newScriptedThinkingAgent(t *testing.T, mode string, p provider.Provider) (*
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseTestSessionManager(t, sessMgr)
 	cfgMgr, err := config.NewManagerWithDir(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

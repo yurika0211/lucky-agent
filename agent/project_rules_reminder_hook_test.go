@@ -19,6 +19,7 @@ func newReminderTestSession(t *testing.T, cwd string) *session.Session {
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseTestSessionManager(t, mgr)
 	sess := mgr.New()
 	sess.SetCwd(cwd)
 	return sess
