@@ -59,6 +59,9 @@ func (a *Agent) maybeAutoCompactSession(ctx context.Context, sess *session.Sessi
 // onProgress is optional; when set (streaming chat), clients receive compact
 // start/progress/done events for UI display.
 func (a *Agent) maybeAutoCompactSessionWithProvider(ctx context.Context, sess *session.Session, routingText string, ephemeral bool, turnProvider providerSnapshot, onProgress func(CompactProgress)) {
+	if a == nil || !a.autoCompactConfig().AutoCompact {
+		return
+	}
 	if !a.shouldAutoCompactSession(sess, routingText, ephemeral) {
 		a.maybeOfferCompactPrecompute(ctx, sess, routingText, ephemeral, turnProvider)
 		return
@@ -91,8 +94,8 @@ func (a *Agent) maybeAutoCompactSessionWithProvider(ctx context.Context, sess *s
 	}
 	result, err := a.compactSessionWithProvider(compactCtx, sess, "auto", opts, turnProvider)
 	if errors.Is(err, ErrCompactNoBenefit) {
-		// A candidate that is not smaller writes nothing. Do not record a
-		// second failure, do not enter cooldown, and do not enter ForceLocal.
+		// The provider outcome and cooldown were recorded before returning.
+		// Do not count another failure or run ForceLocal.
 		logger.Info("auto compact skipped: no-benefit", "session_id", sess.ID, "error", err)
 		return
 	}
@@ -168,7 +171,7 @@ func (a *Agent) shouldAutoCompactSession(sess *session.Session, routingText stri
 	if !cfg.AutoCompact {
 		return false
 	}
-	if a.autoCompactFailureCount(sess.ID) >= maxAutoCompactFailures {
+	if a.autoCompactBlocked(sess.ID) {
 		return false
 	}
 	all := sess.GetMessages()
@@ -226,7 +229,8 @@ func (a *Agent) shouldAutoCompactSession(sess *session.Session, routingText stri
 }
 
 func (a *Agent) maybeOfferCompactPrecompute(ctx context.Context, sess *session.Session, routingText string, ephemeral bool, turnProvider providerSnapshot) {
-	if a == nil || sess == nil || ephemeral || !turnProvider.valid() {
+	if a == nil || sess == nil || ephemeral || !turnProvider.valid() ||
+		a.autoCompactBlocked(sess.ID) || a.autoCompactNoBenefitCooling(sess.ID) {
 		return
 	}
 	raw, _, _, _ := session.MessagesAfterLastCompactBoundary(sess.GetMessages())
@@ -272,8 +276,41 @@ func (a *Agent) recordAutoCompactFailure(sessionID string) {
 	a.autoCompactFailures[sessionID]++
 }
 
+func (a *Agent) autoCompactBlocked(sessionID string) bool {
+	if a.autoCompactFailureCount(sessionID) >= maxAutoCompactFailures {
+		return true
+	}
+	state := a.peekCompactPrecompute()
+	if state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.autoProviderFailures[sessionID] >= maxAutoCompactFailures
+}
+
+// Track actual synchronous model outcomes, independent of whether a local
+// fallback is smaller and whether a boundary can be persisted.
+func (a *Agent) noteCompactProviderOutcome(sessionID string, local bool) {
+	state := a.compactPrecompute()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if !local {
+		delete(state.autoProviderFailures, sessionID)
+		delete(state.stopped, sessionID)
+		delete(state.failures, sessionID)
+		return
+	}
+	if state.autoProviderFailures == nil {
+		state.autoProviderFailures = make(map[string]int)
+	}
+	state.autoProviderFailures[sessionID]++
+}
+
 func (a *Agent) resetAutoCompactFailure(sessionID string) {
-	a.forgetAutoCompactFailure(sessionID)
+	a.autoCompactMu.Lock()
+	defer a.autoCompactMu.Unlock()
+	delete(a.autoCompactFailures, sessionID)
 }
 
 func (a *Agent) forgetAutoCompactFailure(sessionID string) {
@@ -284,12 +321,14 @@ func (a *Agent) forgetAutoCompactFailure(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	a.autoCompactMu.Lock()
-	defer a.autoCompactMu.Unlock()
-	if a.autoCompactFailures == nil {
-		return
+	a.resetAutoCompactFailure(sessionID)
+	if state := a.peekCompactPrecompute(); state != nil {
+		state.mu.Lock()
+		delete(state.autoProviderFailures, sessionID)
+		delete(state.stopped, sessionID)
+		delete(state.failures, sessionID)
+		state.mu.Unlock()
 	}
-	delete(a.autoCompactFailures, sessionID)
 }
 
 func (a *Agent) autoCompactFailureCountMapSize() int {

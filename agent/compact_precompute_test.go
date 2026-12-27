@@ -170,20 +170,111 @@ func TestPrecomputeUsesCurrentCacheLifetimeAndMargin(t *testing.T) {
 }
 
 func TestPrecomputeStopsAfterTwoFailures(t *testing.T) {
-	agent := &Agent{
-		provider:   &staticChatProvider{name: "fail", err: context.DeadlineExceeded},
-		contextEst: contextx.NewTokenEstimator(4096),
-		precompute: &compactPrecomputeState{current: map[string]*precomputedCompact{}, failures: map[string]int{}, stopped: map[string]bool{}, generation: map[string]uint64{}, measuredAt: map[string]time.Time{}},
-	}
+	p := &staticChatProvider{name: "fail", err: context.DeadlineExceeded}
+	a := &Agent{provider: p, contextEst: contextx.NewTokenEstimator(4096)}
+	a.noteMeasuredPrompt("s", time.Now())
 	messages := []provider.Message{{Role: "user", Content: "again"}}
-	for i := 0; i < 2; i++ {
-		agent.maybeStartCompactPrecompute(context.Background(), "s", compactAnchor(messages)+string(rune('a'+i)), 100, 100, messages, providerSnapshot{provider: agent.provider, model: "grok"})
-		agent.waitPrecompute("s")
+	for i := 1; i <= 3; i++ {
+		a.maybeStartCompactPrecompute(t.Context(), "s", fmt.Sprintf("attempt-%d", i), 100, 100, messages, providerSnapshot{provider: p, model: "grok"})
+		a.waitPrecompute("s")
+		state := a.compactPrecompute()
+		state.mu.Lock()
+		failures, stopped, current := state.failures["s"], state.stopped["s"], state.current["s"]
+		state.mu.Unlock()
+		want := min(i, 2)
+		if p.calls != want*compactSummaryMaxAttempts || failures != want || stopped != (i >= 2) || current != nil {
+			t.Fatalf("round %d: calls=%d failures=%d stopped=%t published=%t", i, p.calls, failures, stopped, current != nil)
+		}
 	}
-	before := agent.precompute.generation["s"]
-	agent.maybeStartCompactPrecompute(context.Background(), "s", "later", 100, 100, messages, providerSnapshot{provider: agent.provider, model: "grok"})
-	if agent.precompute.current["s"] != nil || agent.precompute.generation["s"] != before {
-		t.Fatal("precompute continued after two failures")
+}
+
+func TestCompactPrecomputeInFlightIsExclusiveAndCancelable(t *testing.T) {
+	entered := make(chan struct{})
+	p := &scriptedTurnProvider{block: true, entered: entered}
+	a := &Agent{provider: p, contextEst: contextx.NewTokenEstimator(4096)}
+	a.noteMeasuredPrompt("s", time.Now())
+	start := func(input string) {
+		messages := []provider.Message{{Role: "user", Content: input}}
+		a.maybeStartCompactPrecompute(t.Context(), "s", compactAnchor(messages), 100, 100, messages, providerSnapshot{provider: p, model: "grok"})
+	}
+	start("initial")
+	defer a.invalidatePrecomputedCompact("s", "")
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background provider did not start")
+	}
+	job := precomputedJobOf(a, "s")
+	start("new anchor")
+	if precomputedJobOf(a, "s") != job {
+		t.Fatal("replaced a running request")
+	}
+	a.invalidatePrecomputedCompact("s", "")
+	select {
+	case <-job.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discarded request still active")
+	}
+	if p.calls != 1 || a.precompute.failures["s"] != 0 || precomputedJobOf(a, "s") != nil {
+		t.Fatal("invalidated job retried, counted as a failure, or published")
+	}
+}
+
+func TestCompactProviderBreakerWithLocalBoundaries(t *testing.T) {
+	a, sess, _ := compactBenefitHarness(t, "first")
+	cfg := a.cfg.Get()
+	cfg.Context.AutoCompact = true
+	cfg.Context.AutoCompactMinMessages = 1
+	cfg.Context.AutoCompactThreshold = 0.01
+	cfg.Context.AutoCompactTargetRatio = 0.009
+	cfg.Context.AutoCompactRetainTurns = 1
+	cfg.Context.AutoCompactCooldownTurns = 1
+	cfg.Context.AutoCompactReservedSummaryTokens = 1
+	a.cfg.SetConfig(cfg)
+	p := &staticChatProvider{name: "fail", err: context.DeadlineExceeded}
+	snap := providerSnapshot{provider: p, model: "grok"}
+	for i := 1; i <= maxAutoCompactFailures+1; i++ {
+		sess.AddMessage("user", strings.Repeat("fix the ledger checks ", 400))
+		sess.AddMessage("assistant", "reviewed")
+		sess.AddMessage("user", "next")
+		var phase string
+		a.maybeAutoCompactSessionWithProvider(t.Context(), sess, "continue", false, snap, func(event CompactProgress) { phase = event.Phase })
+		if i <= maxAutoCompactFailures && phase != "degraded" {
+			t.Errorf("round %d: phase=%q, want degraded", i, phase)
+		}
+		if want := min(i, maxAutoCompactFailures) * compactSummaryMaxAttempts; p.calls != want {
+			t.Fatalf("round %d: calls=%d, want %d", i, p.calls, want)
+		}
+	}
+	// The normal skipped-auto branch must not start background work either.
+	a.recordMeasuredPromptUsage(sess.ID, nil)
+	a.maybeAutoCompactSessionWithProvider(t.Context(), sess, strings.Repeat("x", 320000), false, snap, nil)
+	a.waitPrecompute(sess.ID)
+	if p.calls != maxAutoCompactFailures*compactSummaryMaxAttempts {
+		t.Fatalf("background offer bypassed provider breaker, calls=%d", p.calls)
+	}
+	// An explicit successful model request re-enables automatic compaction.
+	sess.AddMessage("user", strings.Repeat("healthy again ", 400))
+	sess.AddMessage("assistant", "ack")
+	snap.provider = &staticChatProvider{name: "ok", content: compactSemanticSummary()}
+	if _, err := a.compactSessionWithProvider(t.Context(), sess, "manual", CompactSessionOptions{TargetTailTokens: 10}, snap); err != nil {
+		t.Fatal(err)
+	}
+	if a.autoCompactBlocked(sess.ID) {
+		t.Fatal("successful model request did not rearm automatic compaction")
+	}
+}
+
+func TestAutoCompactInlineLocalNoBenefitCoolsDown(t *testing.T) {
+	a, sess, _ := compactBenefitHarness(t, "tiny")
+	p := &staticChatProvider{name: "fail", err: context.DeadlineExceeded}
+	snap := providerSnapshot{provider: p, model: "grok"}
+	_, err := a.compactSessionWithProvider(t.Context(), sess, "auto", CompactSessionOptions{}, snap)
+	if !errors.Is(err, ErrCompactNoBenefit) || p.calls != compactSummaryMaxAttempts || !a.autoCompactNoBenefitCooling(sess.ID) {
+		t.Fatalf("err=%v calls=%d cooldown=%t", err, p.calls, a.autoCompactNoBenefitCooling(sess.ID))
+	}
+	if _, ok := sess.LatestCompactTrace(); ok {
+		t.Fatal("no-benefit fallback wrote a boundary")
 	}
 }
 
@@ -429,11 +520,7 @@ var errTestSummaryCalledTwice = errors.New("summary model called although a prec
 // End to end: a ready precomputed summary is swapped in by the real compaction
 // entry point instead of calling the provider again.
 func TestCompactSessionSwapsInPrecomputedSummary(t *testing.T) {
-	sessions, err := session.NewManager(t.TempDir())
-	if err != nil {
-		t.Fatalf("session manager: %v", err)
-	}
-	sess := sessions.New()
+	sess := session.NewSession("compact-swap", t.TempDir())
 	// The benefit gate compares the candidate (summary + evidence) against the
 	// source segment. The evidence block copies every required identifier, and
 	// those scale with distinct paths, so the fixture repeats ONE path in plain
@@ -525,7 +612,7 @@ type scriptedTurnProvider struct {
 	calls   int
 }
 
-func (p *scriptedTurnProvider) Name() string { return "scripted-turn" }
+func (p *scriptedTurnProvider) Name() string    { return "scripted-turn" }
 func (p *scriptedTurnProvider) Validate() error { return nil }
 func (p *scriptedTurnProvider) Chat(ctx context.Context, messages []provider.Message) (*provider.Response, error) {
 	if isIntentClassifyCall(messages) {

@@ -191,6 +191,12 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	if summary == "" && !opts.ForceLocal {
 		var err error
 		summary, evidence, summarySource, observed, err = a.generateCompactSummaryObserved(ctx, compactInput, compactProvider, opts)
+		if err == nil && !opts.DryRun && (ctx == nil || ctx.Err() == nil) {
+			local := isLocalCompactSource(summarySource)
+			if !local || trigger == "auto" {
+				a.noteCompactProviderOutcome(sess.ID, local)
+			}
+		}
 		if evidence == "" {
 			evidence = compactEvidenceBlock(compactInput)
 		}
@@ -260,7 +266,7 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	if errors.Is(benefitErr, ErrCompactNoBenefit) {
 		calls, records, _, _ := observed.snapshot()
 		logCompactNoBenefit(trigger, sess.ID, beforeTokens, afterTokens, opts.DryRun, calls, records)
-		if strings.Contains(trigger, "auto") && !strings.Contains(trigger, "degraded") && !strings.Contains(summarySource, "local") {
+		if strings.Contains(trigger, "auto") && !strings.Contains(trigger, "degraded") && (observed != nil || !isLocalCompactSource(summarySource)) {
 			a.noteCompactNoBenefit(sess.ID, trigger)
 		}
 		emitCompactProgress(opts, CompactProgress{

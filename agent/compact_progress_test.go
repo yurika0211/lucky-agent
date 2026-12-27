@@ -9,6 +9,8 @@ func TestCompactDisplayReportsPrecomputedLocalSummary(t *testing.T) {
 	}{
 		{"local", "Context compressed (local)"},
 		{"precomputed:local", "Context compressed (local)"},
+		{"precomputed:local+repaired", "Context compressed (local)"},
+		{"local-mapreduce+repaired", "Context compressed (local)"},
 		{"precomputed:local-mapreduce", "Context compressed (local)"},
 		{"precomputed:llm", "Context auto-compressed"},
 		{"precomputed:mapreduce", "Context compressed (map-reduce)"},

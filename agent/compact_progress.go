@@ -13,7 +13,7 @@ type CompactProgress = compactlib.Progress
 
 // isLocalCompactSource reports how the summary was made, regardless of when it was prepared.
 func isLocalCompactSource(source string) bool {
-	switch strings.TrimPrefix(source, "precomputed:") {
+	switch strings.TrimSuffix(strings.TrimPrefix(source, "precomputed:"), "+repaired") {
 	case "local", "local-mapreduce":
 		return true
 	default:
