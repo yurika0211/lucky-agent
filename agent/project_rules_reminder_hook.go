@@ -35,10 +35,9 @@ func (a *Agent) projectRulesReminderForSession(sess *session.Session) string {
 		} else {
 			goal = active
 		}
-	} else if directive := a.unboundGoalDirectiveForSession(sess); directive != "" {
-		// No goal is visible to this session: instead of leaving the display
-		// rule without data (which the model resolves by staying silent),
-		// ask it to create and bind one from the current context.
+	} else if directive := a.unboundGoalDirectiveForSession(sess, goal != ""); directive != "" {
+		// With a non-empty session ID the manual goal block includes the
+		// binding ID. A project rule alone supplies no trusted ID.
 		if goal != "" {
 			goal += "\n\n" + directive
 		} else {
@@ -318,10 +317,9 @@ func truncateGoalText(text string, maxRunes int) string {
 
 // unboundGoalDirectiveForSession is emitted when the session has a workspace
 // but no goal directory visible to it (none exists yet, or every one is bound
-// to other sessions). The display rule alone leaves the model with nothing to
-// show, and it silently drops the rule; the directive asks it to create and
-// bind a goal from the current conversation context instead.
-func (a *Agent) unboundGoalDirectiveForSession(sess *session.Session) string {
+// to other sessions). Missing goal files are not authorization to write.
+// A project without manual goal rules may have no usable session ID in the prompt.
+func (a *Agent) unboundGoalDirectiveForSession(sess *session.Session, hasBindingID bool) string {
 	if sess == nil || strings.TrimSpace(sess.ID) == "" {
 		return ""
 	}
@@ -331,12 +329,15 @@ func (a *Agent) unboundGoalDirectiveForSession(sess *session.Session) string {
 	}
 	// No session-specific text here: the reminder block must stay identical
 	// across sessions so prefetched and serial context builds compare equal.
-	// The session ID is already attached by goalRulesReminderForSession.
-	root := filepath.ToSlash(filepath.Dir(agents))
-	return "Goal binding: 本会话尚未绑定目标，且工作区没有对本会话可见的目标文档。\n" +
-		"请根据本会话的上下文，在 " + root + "/.note/goal-<target>/ 下新建 goal.md（整体目标）与 current.md（本轮目标），" +
-		"把上方 Current session ID 写入该目录的 session_id 完成绑定，然后在每轮回复开头展示整体目标与本轮目标（含相对路径）。\n" +
-		"已绑定到其他会话的 goal-* 目录不要复用或改写。"
+	// Only goalRulesReminderForSession can supply the binding ID.
+	dir := filepath.ToSlash(filepath.Dir(agents)) + "/.note/goal-<target>/"
+	const notice = "Goal binding: 本会话尚未绑定目标。已绑定到其他会话的 goal-* 目录不要复用或改写。\n"
+	if !hasBindingID {
+		return notice + "本轮未提供 Current session ID，不得猜测 ID，不得创建或修改 " + dir + " 下的 goal.md、current.md 或 session_id。"
+	}
+	return notice + "未经用户明确确认整体目标、简称和绑定操作，不得创建、修改或绑定目标文件。\n" +
+		"确认后可在 " + dir + " 下新建 goal.md（整体目标）与 current.md（本轮目标），并把上方 Current session ID 写入该目录的 session_id。\n" +
+		"绑定后在每轮回复开头展示整体目标与本轮目标（含相对路径）。"
 }
 
 func (a *Agent) goalRulesReminderForSession(sess *session.Session) string {
@@ -353,7 +354,7 @@ func (a *Agent) goalRulesReminderForSession(sess *session.Session) string {
 	if sess != nil {
 		if id := strings.TrimSpace(sess.ID); id != "" {
 			reminder += "\nCurrent session ID: " + id +
-				"\n目标绑定：把此 ID 写入 .note/goal-{target}/session_id 即可让该目标仅对本会话生效。"
+				"\n目标绑定：经用户明确确认后，把此 ID 写入 .note/goal-{target}/session_id 即可让该目标仅对本会话生效。"
 		}
 	}
 	return reminder

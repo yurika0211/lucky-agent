@@ -442,7 +442,7 @@ func TestGoalRulesReminderExposesCurrentSessionID(t *testing.T) {
 	}
 }
 
-func TestUnboundSessionIsToldToCreateGoalFromContext(t *testing.T) {
+func TestUnboundSessionDoesNotReuseAnotherGoal(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("工作区规则"), 0o644); err != nil {
 		t.Fatal(err)
@@ -498,10 +498,10 @@ func TestUnboundDirectiveRequiresSessionAndWorkspace(t *testing.T) {
 	a := &Agent{}
 	noID := newReminderTestSession(t, ws)
 	noID.ID = ""
-	if got := a.unboundGoalDirectiveForSession(noID); got != "" {
+	if got := a.unboundGoalDirectiveForSession(noID, false); got != "" {
 		t.Fatalf("session without id cannot bind a goal, got:\n%s", got)
 	}
-	if got := a.unboundGoalDirectiveForSession(newReminderTestSession(t, t.TempDir())); got != "" {
+	if got := a.unboundGoalDirectiveForSession(newReminderTestSession(t, t.TempDir()), false); got != "" {
 		t.Fatalf("cwd without workspace rules must not get a goal directive, got:\n%s", got)
 	}
 }
