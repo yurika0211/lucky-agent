@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -242,27 +241,29 @@ func maybeBuildFileSendOpenUIDelta(rawResult string, source string) (*openui.Del
 		return nil, false
 	}
 	fileName := strings.TrimSpace(payload.FileName)
-	fileURL := sanitizeFileSendURL(payload.FileURL)
-	deliverableID := strings.TrimSpace(payload.DeliverableID)
-	if fileName == "" && fileURL == "" && deliverableID == "" {
+	// StageDeliverable generates an eight-byte hex ID. Only project the
+	// corresponding staged artifact. Legacy results remain attachments.
+	deliverableID := payload.DeliverableID
+	id, err := hex.DecodeString(deliverableID)
+	if err != nil || len(id) != 8 || hex.EncodeToString(id) != deliverableID ||
+		fileName == "" || payload.FileSize < 0 || !matchesStagedArtifact(payload.FileURL, deliverableID) {
 		return nil, false
-	}
-	if fileName == "" {
-		fileName = "deliverable"
 	}
 	mimeType := strings.TrimSpace(payload.MimeType)
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
 	sizeLabel := formatFileSendSize(payload.FileSize)
-	treeID := fileSendTreeID(deliverableID, trimmed)
+	treeID := "file-send-" + deliverableID
 	initialState := map[string]any{
 		"deliverable_id":  deliverableID,
 		"file_name":       fileName,
 		"mime_type":       mimeType,
 		"file_size":       payload.FileSize,
 		"file_size_label": sizeLabel,
-		"file_url":        fileURL,
+	}
+	if kind := fileSendPreviewKind(payload); kind != "" {
+		initialState["preview_kind"] = kind
 	}
 	htmlDoc := buildFileSendCardHTML(initialState, fileName, mimeType, sizeLabel)
 	candidate := openui.Delta{
@@ -293,24 +294,15 @@ func maybeBuildFileSendOpenUIDelta(rawResult string, source string) (*openui.Del
 	return &validated, true
 }
 
-func sanitizeFileSendURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
+func matchesStagedArtifact(raw, id string) bool {
+	const prefix = "/api/v1/artifacts?path="
+	path, err := url.QueryUnescape(strings.TrimPrefix(raw, prefix))
+	if err != nil || raw != prefix+url.QueryEscape(path) {
+		return false
 	}
-	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
-		return trimmed
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return ""
-	}
-	switch strings.ToLower(strings.TrimSpace(parsed.Scheme)) {
-	case "http", "https":
-		return trimmed
-	default:
-		return ""
-	}
+	name, ok := strings.CutPrefix(path, "workspace/deliverables/")
+	stem, _, _ := strings.Cut(name, ".")
+	return ok && stem == id && !strings.ContainsAny(name, "/\\\x00")
 }
 
 func formatFileSendSize(size int64) string {
@@ -328,26 +320,6 @@ func formatFileSendSize(size int64) string {
 		idx++
 	}
 	return fmt.Sprintf("%.1f %s", val, units[idx])
-}
-
-func fileSendTreeID(deliverableID, rawResult string) string {
-	if deliverableID != "" {
-		var b strings.Builder
-		for _, r := range deliverableID {
-			switch {
-			case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
-				b.WriteRune(r)
-			default:
-				b.WriteByte('-')
-			}
-		}
-		clean := strings.Trim(b.String(), "-")
-		if clean != "" {
-			return "file-send-" + clean
-		}
-	}
-	sum := sha256.Sum256([]byte(rawResult))
-	return "file-send-" + hex.EncodeToString(sum[:6])
 }
 
 func isASCIIAlnum(s string) bool {
@@ -429,16 +401,17 @@ func buildFileSendCardHTML(initialState map[string]any, fileName, mimeType, size
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{--bg:#f6f3ec;--surface:#fffdf9;--text:#1f241f;--text-muted:#5b6359;--accent:#3d6b4f;--clay:#b86b4b;--border:#ded8cb;}
+@media(prefers-color-scheme:dark){:root{--bg:#242a26;--surface:#191e1b;--text:#f4f6ef;--text-muted:#b7bfb7;--accent:#a2dbb6;--clay:#efb395;--border:#414b43;}}
 *{box-sizing:border-box;}
 body{margin:0;padding:0;background:transparent;color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif;font-size:13px;line-height:1.5;}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:12px;}
 .header{display:flex;flex-direction:column;gap:6px;}
-.title{font-family:ui-serif,Georgia,"Times New Roman",serif;font-size:15px;font-weight:600;line-height:1.4;color:var(--text);word-break:break-word;margin:0;}
+.title{font-family:ui-serif,Georgia,"Times New Roman",serif;font-size:15px;font-weight:600;line-height:1.4;color:var(--text);overflow-wrap:anywhere;margin:0;}
 .meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;line-height:1.4;color:var(--text);}
 .type-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:var(--bg);border:1px solid var(--border);color:var(--clay);font-size:13px;font-weight:600;letter-spacing:0.03em;}
 .file-size{font-size:13px;font-variant-numeric:tabular-nums;color:var(--text-muted);}
 .actions{display:flex;flex-wrap:wrap;gap:8px;}
-.btn{appearance:none;font-family:inherit;font-size:13px;font-weight:500;line-height:1.2;min-height:40px;padding:8px 14px;border-radius:8px;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text);display:inline-flex;align-items:center;justify-content:center;transition:opacity .15s ease;}
+.btn{appearance:none;font-family:inherit;font-size:13px;font-weight:500;line-height:1.2;min-height:44px;padding:8px 14px;border-radius:8px;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text);display:inline-flex;align-items:center;justify-content:center;transition:opacity .15s ease;}
 .btn:active{opacity:0.82;}
 .btn-primary{background:var(--accent);border-color:var(--accent);color:var(--surface);font-weight:600;}
 .btn-secondary{background:var(--bg);border-color:var(--border);color:var(--clay);}
@@ -458,8 +431,9 @@ body{margin:0;padding:0;background:transparent;color:var(--text);font-family:ui-
   <div class="actions">
     <button type="button" class="btn btn-primary" id="btn-download">下载文件</button>
     <button type="button" class="btn btn-secondary" id="btn-share">生成直链</button>
-    <button type="button" class="btn" id="btn-inspect">查看详情</button>
+
   </div>
+  <details><summary>文件详情</summary><div style="overflow-wrap:anywhere">` + html.EscapeString(mimeType) + `</div></details>
   <div class="status" id="status-line" aria-live="polite"></div>
 </article>
 <script id="file-send-state" type="application/json">` + safeStateJSON + `</script>
@@ -470,43 +444,32 @@ body{margin:0;padding:0;background:transparent;color:var(--text);font-family:ui-
   try { state = JSON.parse(raw ? raw.textContent : '{}') || {}; } catch (e) { state = {}; }
   var statusEl = document.getElementById('status-line');
   function setStatus(msg){ if (statusEl) { statusEl.textContent = msg || ''; } }
-  function bridge(){ return window.LuckyOpenUi || null; }
-  function invokeOrAction(method, params, actionId){
-    var b = bridge();
-    if (b && typeof b.invoke === 'function') {
-      Promise.resolve(b.invoke(method, params)).then(function(res){
-        if (res && typeof res.url === 'string' && res.url) {
-          setStatus(res.url);
-        } else {
-          setStatus('已完成');
-        }
-      }).catch(function(err){
-        setStatus(err && err.message ? err.message : '操作失败');
-      });
+  var download = document.getElementById('btn-download');
+  var share = document.getElementById('btn-share');
+  async function invoke(method){
+    if (download.disabled) return;
+    var host = window.LuckyOpenUi;
+    if (!host || typeof host.invoke !== 'function') {
+      setStatus('请使用附件下载');
       return;
     }
-    if (b && typeof b.sendAction === 'function') {
-      b.sendAction({ action_id: actionId, payload: params });
-      setStatus('已发送请求');
-      return;
+    download.disabled = share.disabled = true;
+    setStatus('等待确认或处理结果');
+    try {
+      var result = await host.invoke(method, {deliverable_id: state.deliverable_id});
+      if (method === 'createDeliverableLink') {
+        setStatus(result && result.url || '未收到分享链接');
+      } else {
+        setStatus('已下载');
+      }
+    } catch (error) {
+      setStatus(error && error.message || '操作未完成');
+    } finally {
+      download.disabled = share.disabled = false;
     }
-    setStatus('当前环境暂不可用');
   }
-  document.getElementById('btn-download').addEventListener('click', function(){
-    invokeOrAction('downloadDeliverable', { deliverable_id: state.deliverable_id || '', file_url: state.file_url || '', file_name: state.file_name || '' }, 'download_deliverable');
-  });
-  document.getElementById('btn-share').addEventListener('click', function(){
-    invokeOrAction('createDeliverableLink', { deliverable_id: state.deliverable_id || '', file_url: state.file_url || '', file_name: state.file_name || '' }, 'create_deliverable_link');
-  });
-  document.getElementById('btn-inspect').addEventListener('click', function(){
-    var b = bridge();
-    if (b && typeof b.sendAction === 'function') {
-      b.sendAction({ action_id: 'deliverable_inspect', payload: { deliverable_id: state.deliverable_id || '', file_name: state.file_name || '' } });
-      setStatus('已发送请求');
-    } else {
-      setStatus('当前环境暂不可用');
-    }
-  });
+  download.onclick = function(){ return invoke('downloadDeliverable'); };
+  share.onclick = function(){ return invoke('createDeliverableLink'); };
 })();
 </script>
 </body>

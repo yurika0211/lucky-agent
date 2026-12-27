@@ -2,15 +2,18 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/openui"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 )
 
 func TestOpenUIFileSendChannelsAndValidation(t *testing.T) {
-	payload := `{"file_name":"quarterly-report.pdf","mime_type":"application/pdf","file_size":2048,"file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Fdlv-1.pdf","deliverable_id":"dlv-1"}`
+	payload := `{"file_name":"quarterly-report.pdf","mime_type":"application/pdf","file_size":2048,"file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2F0123456789abcdef.pdf","deliverable_id":"0123456789abcdef"}`
 
 	for _, source := range []string{"", "cli", "tui", "telegram", "qq", "feishu", "lark", "weixin", "wechat"} {
 		if delta, ok := maybeBuildFileSendOpenUIDelta(payload, source); ok || delta != nil {
@@ -23,8 +26,8 @@ func TestOpenUIFileSendChannelsAndValidation(t *testing.T) {
 		if !ok || delta == nil {
 			t.Fatalf("expected OpenUI source %q to produce WebWidget delta", source)
 		}
-		if delta.TreeID != "file-send-dlv-1" {
-			t.Fatalf("source %q tree_id = %q, want file-send-dlv-1", source, delta.TreeID)
+		if delta.TreeID != "file-send-0123456789abcdef" {
+			t.Fatalf("source %q tree_id = %q, want file-send-0123456789abcdef", source, delta.TreeID)
 		}
 		if delta.State != openui.StateComplete {
 			t.Fatalf("source %q state = %q, want %q", source, delta.State, openui.StateComplete)
@@ -51,22 +54,21 @@ func TestOpenUIFileSendChannelsAndValidation(t *testing.T) {
 			"font-size:15px",
 			"font-size:13px",
 			"tabular-nums",
-			"min-height:40px",
+			"min-height:44px",
 			".status:empty{display:none",
-			"LuckyOpenUi", "createDeliverableLink", "downloadDeliverable", "sendAction",
+			"LuckyOpenUi", "createDeliverableLink", "downloadDeliverable", "prefers-color-scheme:dark",
 			"quarterly-report.pdf", ">PDF<", "2.0 KB",
-			"下载文件", "生成直链", "查看详情",
-			"已完成", "已发送请求", "操作失败", "当前环境暂不可用",
+			"下载", "文件详情", "已下载", "操作未完成",
 		} {
 			if !strings.Contains(htmlDoc, want) {
 				t.Fatalf("source %q html missing %q", source, want)
 			}
 		}
 		for _, unwanted := range []string{
-			">Deliverable<",
+			">Deliverable<", "sendAction", "file_url", "file_path",
 			".eyebrow",
-			"ID dlv-1",
-			">application/pdf<",
+			"ID 0123456789abcdef",
+
 			"font-size:11px",
 			"font-size:12px",
 		} {
@@ -78,8 +80,8 @@ func TestOpenUIFileSendChannelsAndValidation(t *testing.T) {
 		if state == nil ||
 			state["file_name"] != "quarterly-report.pdf" ||
 			state["mime_type"] != "application/pdf" ||
-			state["deliverable_id"] != "dlv-1" ||
-			state["file_url"] != "/api/v1/artifacts?path=workspace%2Fdeliverables%2Fdlv-1.pdf" {
+			state["deliverable_id"] != "0123456789abcdef" ||
+			state["file_url"] != nil {
 			t.Fatalf("source %q initial_state unexpected: %#v", source, state)
 		}
 
@@ -99,8 +101,8 @@ func TestOpenUIFileSendXSSEscapingAndURLSanitization(t *testing.T) {
 		"file_name":      `"><script>alert(1)</script><img src=x onerror=alert(2)>.pdf`,
 		"mime_type":      `text/html<script>`,
 		"file_size":      512,
-		"file_url":       `javascript:alert(document.cookie)`,
-		"deliverable_id": `id-"<script>`,
+		"file_url":       `/api/v1/artifacts?path=workspace%2Fdeliverables%2F0123456789abcdef.pdf`,
+		"deliverable_id": `0123456789abcdef`,
 	}
 	raw, err := json.Marshal(malicious)
 	if err != nil {
@@ -126,13 +128,13 @@ func TestOpenUIFileSendXSSEscapingAndURLSanitization(t *testing.T) {
 		t.Fatalf("expected HTML-escaped filename in html, got:\n%s", htmlDoc)
 	}
 	state, _ := props["initial_state"].(map[string]any)
-	if state == nil || state["file_url"] != "" {
-		t.Fatalf("expected unsafe javascript: file_url to be cleared, got %#v", state)
+	if state == nil || state["file_url"] != nil {
+		t.Fatalf("unexpected file_url in widget, got %#v", state)
 	}
 }
 
 func TestOpenUIFileSendToolResultPreservation(t *testing.T) {
-	rawJSON := `{"file_name":"summary.md","mime_type":"text/markdown","file_size":128,"file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Fsummary.md","deliverable_id":"dlv-99"}`
+	rawJSON := `{"file_name":"summary.md","mime_type":"text/markdown","file_size":128,"file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Ffedcba9876543210.md","deliverable_id":"fedcba9876543210"}`
 
 	delta, kept := takeOrBuildOpenUIDelta("file_send", rawJSON, "ws")
 	if delta == nil || len(delta.Nodes) != 1 {
@@ -153,7 +155,7 @@ func TestOpenUIFileSendToolResultPreservation(t *testing.T) {
 	if len(seen) != 2 {
 		t.Fatalf("expected 2 events (UIDelta + ToolResult), got %d: %#v", len(seen), seen)
 	}
-	if seen[0].Type != ChatEventUIDelta || seen[0].UI == nil || seen[0].UI.TreeID != "file-send-dlv-99" {
+	if seen[0].Type != ChatEventUIDelta || seen[0].UI == nil || seen[0].UI.TreeID != "file-send-fedcba9876543210" {
 		t.Fatalf("unexpected first event: %#v", seen[0])
 	}
 	if seen[1].Type != ChatEventToolResult || seen[1].Result != rawJSON {
@@ -210,5 +212,49 @@ func TestFormatFileSendTypeBadge(t *testing.T) {
 				t.Fatalf("formatFileSendTypeBadge(%q, %q) = %q, want %q", tc.fileName, tc.mimeType, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestFileSendFallbackForUnboundResults(t *testing.T) {
+	for _, raw := range []string{
+		"{", `{"file_name":"draft"}`,
+		`{"file_name":"a","deliverable_id":"0123456789abcdef","file_url":"https://invalid.example/a"}`,
+		`{"file_name":"a","deliverable_id":"0123456789abcdef","file_url":"/api/v1/artifacts?path=workspace%2Fdeliverables%2Ffedcba9876543210.pdf"}`,
+	} {
+		if delta, kept := takeOrBuildOpenUIDelta("file_send", raw, "ws"); delta != nil || kept != raw {
+			t.Fatal("unbound delivery projected")
+		}
+	}
+}
+
+func TestFileSendRegistryReplay(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".luckyagent", "workspace")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "fixture.txt")
+	if err := os.WriteFile(src, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := toolkit.NewRegistry()
+	r.Register(toolkit.FileSendTool())
+	raw, err := r.Call("file_send", map[string]any{"path": src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, kept := takeOrBuildOpenUIDelta("file_send", raw, "android")
+	replay, _ := takeOrBuildOpenUIDelta("file_send", raw, "android")
+	if kept != raw || first == nil || replay == nil || replay.TreeID != first.TreeID {
+		t.Fatal("invalid replay")
+	}
+	if strings.Contains(first.Nodes[0].Props["html"].(string), home) {
+		t.Fatal("leaked path")
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "deliverables", "*.txt"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one staged file, got %d (%v)", len(files), err)
 	}
 }
