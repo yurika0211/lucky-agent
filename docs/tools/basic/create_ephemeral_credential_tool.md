@@ -57,3 +57,45 @@
 - `raw_header`：使用经过校验的自定义请求头
 
 `url_template` 的参数必须在 `input_schema` 中声明，使用 `{parameter}` 占位符。`body_template` 只能是渲染后仍然有效的 JSON，并且占位符必须作为 JSON 值使用。
+
+## 跨会话查找
+
+在新会话中，通过可见的 HTTP 工厂单独提交 `{"search_service":"calendar","search_scope":"work"}`。用户批准后，工具按服务或用途精确匹配，至多返回三条已确认的公开模板。范围默认是 `default`。在开启按需发现的会话中，先用 `capability_find` 搜索 OAuth，再按需加载工厂。共享能力索引只包含工厂描述，精确匹配优先，未命中时可尝试独立的本地向量索引。
+
+从结果中取出 `credential_ref`、`credential_scope`、`name`、`description`、`url_template`、`method` 和 `auth_type`，再次请求批准创建临时工具。执行另行审批。搜索不会创建临时工具，其他会话不能继承该工具。旧版宿主不提供搜索参数，仍可按已知引用创建临时工具。
+
+## 用户确认模板
+
+运行 `lh credential add agenda --kind managed_http --scope work`，或通过 `request_credential` 指定相同类型和范围。在本地隐藏输入框中提交单行 JSON。示例使用虚构值。不要在聊天、命令参数或工具参数中传入此文档。
+
+```json
+{"recipe":{"alias":"agenda","service":"calendar","purpose":"events","host":"api.example.com","path":"/events","method":"GET","auth_type":"bearer","scope":"work"},"oauth":{"provider":"demo","issuer":"https://auth.example.com","token_endpoint":"https://auth.example.com/token","client_id":"public-client","scope":"events.read","token_type":"Bearer","access_token":"EXAMPLE_ACCESS","refresh_token":"EXAMPLE_REFRESH","expires_at":"2025-01-01T00:00:00Z"}}
+```
+
+提交即确认引用和 recipe 可在审批后公开。标签使用 2 到 48 个文字、数字、点、下划线或连字符。路径只用公开的固定资源名，不能含用户标识、秘密、查询参数或片段。只支持 HTTPS GET 和 HEAD。普通 API 密钥可将 oauth 对象替换为顶层 value 字段，选择 api_key 注入 X-API-Key 或 bearer 注入 Authorization。原有普通凭据和表单提示不会自动公开。需要可发现模板时，由用户重新通过隐藏输入导入。
+
+## 到期和撤销
+
+可导入已取得的公共客户端 Bearer 授权，也可在本机登录。自行核实签发方和固定同源令牌端点，选择最小授权范围。到期后，下一次获批调用触发刷新。遇到网络错误进入 backoff，保留旧记录。服务商拒绝授权或返回不同权限范围时，重新授权并再次导入。服务商已轮换但本地写入中断时也可能需要重新授权。
+
+用 `lh credential list` 查看状态，`lh credential revoke agenda` 在本机停用，可按下文申请远端撤销。删除凭据会同步移除模板。旧客户端不能解密新格式，回退时保留数据库和对应的本地密钥。切勿将托管凭据绑定到模型、终端或通用读取接口。
+
+## 本机浏览器授权
+
+在本机交互终端运行 `lh credential login agenda`。从服务商的公开客户端设置中确认授权、令牌及可选的撤销端点，检查最小授权范围，然后在隐藏输入框提交单行 JSON。以下是虚构配置。不要输入客户端密钥、令牌或回调结果。
+
+```json
+{"recipe":{"alias":"agenda","service":"calendar","purpose":"events","host":"api.example.com","path":"/events","method":"GET","auth_type":"bearer","scope":"work"},"authorization_endpoint":"https://auth.example.com/authorize","oauth":{"provider":"demo","issuer":"https://auth.example.com","client_id":"public-client","scope":"events.read","token_endpoint":"https://auth.example.com/token","revocation_endpoint":"https://auth.example.com/revoke"}}
+```
+
+用同一台电脑的浏览器打开终端显示的一次性链接。核对域名与权限，再在服务商页面确认。不要转发链接。终端只接受一次有效回调，按 Ctrl+C 或等待三分钟可取消。成功后会替换同名凭据，拒绝授权、超时和交换失败会保留旧记录。
+
+当前支持公共客户端授权码流程、S256 PKCE、与 issuer 同源且无查询参数的 HTTPS 端点，以及服务商允许动态端口的 `http://127.0.0.1:<port>/oauth/callback`。令牌响应须包含 Bearer 和有效的 expires_in。需要固定回调端口、机密客户端或跨域授权服务器的服务商不适用。
+
+## 远端撤销
+
+仅在服务商支持公共客户端撤销时配置 revocation_endpoint。显式运行 `lh credential revoke agenda --remote`。先提交本机停用，再按 RFC 7009 发送可用的刷新令牌和访问令牌。未配置、超时、重定向和非 200 响应都会报告远端未确认。本机保持停用。可再次执行或到服务商账户页面核实。若需重试，先不要删除记录。
+
+## 凭据查找的向量回退
+
+启用 `LH_LOCAL_EMBEDDING=true` 后，已批准的工厂查询可复用本地回环模型。按 scope 过滤后，只对 active 状态且服务和用途都为 2 至 24 个字母或汉字的公开标签尝试向量检索。不要用敏感数据填写公开字段或搜索词。索引不含凭据引用、别名、域名、路径、令牌和密文。候选上限 128 条。向量索引冷启动、禁用、故障或候选不明确时，仍可按精确服务或用途查询。唯一高置信度的结果也只是模板，不能代替调用审批。

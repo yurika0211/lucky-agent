@@ -60,7 +60,7 @@ func (a *Agent) executeRequestCredentialHITL(ctx context.Context, sessionID stri
 		return detailedToolExecutionResult{Metadata: meta}, err
 	}
 	defer store.Close()
-	if err := store.PutBytes(ctx, fields.id, fields.kind, fields.scope, secret); err != nil {
+	if err := store.PutConfirmed(ctx, fields.id, fields.kind, fields.scope, secret); err != nil {
 		return detailedToolExecutionResult{Metadata: meta}, err
 	}
 	zeroCredentialBytes(secret)
@@ -126,6 +126,12 @@ func credentialFormFields(args map[string]any) (credentialFields, error) {
 		fields.prompt = fields.prompt[:240]
 	}
 	fields.bind = strings.TrimSpace(fields.bind)
+	if fields.kind == "managed_http" {
+		if fields.bind != "" {
+			return fields, fmt.Errorf("managed HTTP credentials cannot bind to model endpoints")
+		}
+		fields.prompt = "仅在此安全表单输入 managed_http JSON。确认 recipe 的别名、服务、用途、域名、路径、认证方式和范围可在后续会话经批准后检索。只使用可信令牌端点，勿粘贴到聊天。"
+	}
 	if fields.bind != "" {
 		kind, kindErr := config.ParseModelKind(fields.bind)
 		if kindErr != nil {

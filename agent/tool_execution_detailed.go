@@ -210,6 +210,9 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	if len(sourceOpt) > 1 {
 		userRequest = stringsTrimSpace(sourceOpt[1])
 	}
+	if a.canonicalToolName(name) == "create_ephemeral_credential_tool" && args["search_service"] != nil {
+		ctx = a.credentialRanking(ctx)
+	}
 	exec := tool.ExecutionContext{
 		Context: ctx, SessionID: sessionID,
 		// The CLI/TUI loop is the local trusted entry point. Remote servers
