@@ -40,6 +40,7 @@ func (e *RecallTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 // that did not run. ScanScope is the vault size the scan walked; ReadCount is
 // notes opened one by one after the scan.
 type recallObservation struct {
+	CallID       uint64
 	Scan         time.Duration
 	ScanScope    int
 	Graph        time.Duration
@@ -70,6 +71,9 @@ func (logRecallObserver) observeRecall(obs recallObservation) {
 		"hits", obs.Hits,
 		"partial", obs.Partial,
 		"timed_out", obs.TimedOut,
+	}
+	if obs.CallID != 0 {
+		args = append(args, "call_id", obs.CallID)
 	}
 	if obs.TimeoutPhase != "" {
 		args = append(args, "timeout_phase", obs.TimeoutPhase)
@@ -124,11 +128,28 @@ func (s *recallTimeoutStore) Recall(ctx context.Context, request memory.RecallRe
 	recallCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// The worker owns all mutable attribution until it sends done.
+	// On timeout only the immutable identity and returned partials are safe.
+	store := s.RuntimeStore
+	if capped, ok := store.(*cappedMemoryStore); ok {
+		store = capped.RuntimeStore
+	}
+	semantic, _ := store.(*semanticMemory)
+	var engine *localEmbedding
+	if semantic != nil {
+		engine = semantic.engine
+	}
+	o, recallCtx := beginRetrieval(recallCtx, "recall", engine)
+	var initial retrievalObservation
+	if o != nil {
+		initial = *o
+	}
 	progress := &recallProgress{}
 	progress.setPhase("scan")
 	done := make(chan recallOutcome, 1)
 	go func() {
 		outcome := s.runRecall(recallCtx, request, timeout, progress)
+		outcome.obs.CallID = initial.call
 		select {
 		case <-recallCtx.Done():
 			// Caller already logged the deadline. Fill phase times the caller
@@ -151,6 +172,15 @@ func (s *recallTimeoutStore) Recall(ctx context.Context, request memory.RecallRe
 
 	select {
 	case outcome := <-done:
+		if o != nil {
+			for _, hit := range outcome.results {
+				if semantic == nil {
+					o.memoryHit(hit)
+				}
+				o.add(hit.Entry.ID, selectedSource)
+			}
+			o.finish(outcome.err)
+		}
 		s.observe(outcome.obs)
 		return outcome.results, outcome.err
 	case <-recallCtx.Done():
@@ -158,7 +188,17 @@ func (s *recallTimeoutStore) Recall(ctx context.Context, request memory.RecallRe
 		// at ctx. Record the phase the caller is stuck in and return now.
 		phase := progress.phaseName()
 		partial := progress.partial()
+		if o != nil {
+			snapshot := initial
+			snapshot.reason = "incomplete"
+			for _, hit := range partial {
+				snapshot.add(hit.Entry.ID, routeSource)
+				snapshot.add(hit.Entry.ID, selectedSource)
+			}
+			snapshot.finish(recallCtx.Err())
+		}
 		s.observe(recallObservation{
+			CallID:       initial.call,
 			Scan:         progress.scan(),
 			ScanScope:    storeCount(s.RuntimeStore),
 			Graph:        progress.graph(),
@@ -177,9 +217,9 @@ func (s *recallTimeoutStore) Recall(ctx context.Context, request memory.RecallRe
 // recallProgress is what the caller can see while runRecall is still inside
 // a phase that does not stop for cancellation.
 type recallProgress struct {
-	mu        sync.Mutex
-	phase     string
-	opened    []memory.SearchResult
+	mu           sync.Mutex
+	phase        string
+	opened       []memory.SearchResult
 	readCount    int
 	scanElapsed  time.Duration
 	graphElapsed time.Duration

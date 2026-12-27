@@ -106,6 +106,11 @@ func (c *capabilityTurn) find(ctx context.Context, a *Agent, idx capabilityIndex
 		return nil, fmt.Errorf("duplicate search; use previous IDs or refine the query")
 	}
 	c.searches[key] = true
+	if o := observedRetrieval(ctx); o != nil {
+		for _, hit := range hits {
+			o.add(hit.entry.ID, selectedSource)
+		}
+	}
 	return map[string]any{"results": results, "remaining_searches": maxFindCalls - c.searchesUsed}, nil
 }
 
@@ -196,9 +201,10 @@ func (c *capabilityTurn) load(idx capabilityIndex, kind string, args capabilityA
 	return results, nil
 }
 
-func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name, arguments string, autoApprove bool, sess *session.Session, source string) (detailedToolExecutionResult, error) {
+func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name, arguments string, autoApprove bool, sess *session.Session, source string) (out detailedToolExecutionResult, err error) {
+	o, callCtx := beginRetrieval(ctx, name, a.localVectors())
+	defer func() { o.finish(err) }()
 	c := policy.Config.capabilities
-	var out detailedToolExecutionResult
 	sessionID := ""
 	if sess != nil {
 		sessionID = sess.ID
@@ -215,9 +221,8 @@ func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name
 	}
 	idx := c.index(a)
 	var value any
-	var err error
 	if name == "capability_find" {
-		value, err = c.find(ctx, a, idx, args)
+		value, err = c.find(callCtx, a, idx, args)
 	} else {
 		value, err = c.load(idx, strings.TrimSuffix(name, "_load"), args, func(skill string) (string, error) {
 			// The underlying read retains normal hooks, action restrictions, approval,
@@ -240,6 +245,13 @@ func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name
 	}
 	if err != nil {
 		return out, err
+	}
+	if loads, ok := value.([]any); ok && o != nil {
+		for _, item := range loads {
+			if fields, ok := item.(map[string]string); ok && fields["error"] != "" {
+				o.failedLoads++
+			}
+		}
 	}
 	response, err := json.Marshal(value)
 	out.Output = string(response)

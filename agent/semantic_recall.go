@@ -65,8 +65,13 @@ func capabilityDocs(idx capabilityIndex, kind string) []embeddingDoc {
 // Only capability_find gets vector candidates. Initial schema selection,
 // explicit mentions, forced native delegation and all loads remain deterministic.
 func (c *capabilityTurn) ranked(ctx context.Context, a *Agent, idx capabilityIndex, q, kind string, limit int) []capabilityHit {
+	o := observedRetrieval(ctx)
 	hits := idx.search(q, kind, limit)
 	if a == nil || a.localVectors() == nil || len(hits) > 0 && hits[0].score >= 10000 {
+		o.toolHits(hits)
+		if len(hits) > 0 && hits[0].score >= 10000 {
+			o.skip("exact")
+		}
 		return hits
 	}
 	engine := a.localVectors()
@@ -79,6 +84,7 @@ func (c *capabilityTurn) ranked(ctx context.Context, a *Agent, idx capabilityInd
 	var exact []string
 	for i, query := range queries {
 		lexical := live.search(query, kind, limit)
+		o.toolHits(lexical)
 		if len(lexical) > 0 && lexical[0].score >= 40 {
 			groups[i] = append(groups[i], lexical[0].entry.ID)
 			if lexical[0].score >= 10000 {
@@ -88,10 +94,13 @@ func (c *capabilityTurn) ranked(ctx context.Context, a *Agent, idx capabilityInd
 		if len(sets) > 0 {
 			for _, id := range semanticIDs(sets[i], i > 0) {
 				if entry, ok := live[id]; ok && entry.capabilityVersion == idx[id].capabilityVersion && entry.ephemeral == nil {
+					o.add(id, vectorSource)
 					groups[i] = append(groups[i], id)
 					if _, ok := byID[id]; !ok {
 						byID[id] = capabilityHit{entry: entry}
 					}
+				} else if o != nil {
+					o.filtered++
 				}
 			}
 		}
@@ -156,13 +165,28 @@ func noteSnapshot(store memory.ContextReader, opt memory.SearchOptions) (map[str
 // semantic decorator or route analysis. No recursive plans, policy matches
 // or access-count writes. The caller's scope, tier and graph options survive.
 func (s *semanticMemory) notes(ctx context.Context, q string, opt memory.SearchOptions) []memory.SearchResult {
+	o := observedRetrieval(ctx)
 	if strings.TrimSpace(q) == "" || opt.IncludeInactive || opt.IncludeExpired || !opt.AsOf.IsZero() || ctx.Err() != nil {
+		o.skip("unsupported_options")
+		if ctx.Err() != nil {
+			o.skip("cancelled")
+		} else if strings.TrimSpace(q) == "" {
+			o.skip("empty_query")
+		}
 		return nil
 	}
 	e := s.engine
 	queries := e.planner.queries(q)
+	if o != nil {
+		o.queries = len(queries)
+	}
 	entries, docs := noteSnapshot(s.RuntimeStore, opt)
 	if len(docs) == 0 {
+		if entries == nil {
+			o.skip("index_limit")
+		} else {
+			o.skip("empty_index")
+		}
 		return nil
 	}
 	groups := make([][]string, len(queries))
@@ -189,6 +213,7 @@ func (s *semanticMemory) notes(ctx context.Context, q string, opt memory.SearchO
 				}
 				groups[i+1] = append(groups[i+1], id)
 				lexical[id] = hit
+				o.memoryHit(hit)
 			}
 		}
 	}
@@ -196,8 +221,12 @@ func (s *semanticMemory) notes(ctx context.Context, q string, opt memory.SearchO
 	if ctx.Err() != nil || len(sets) == 0 && len(lexical) == 0 {
 		return nil
 	}
+	var observedIDs [maxIntentQueries][]string
 	for i, scores := range sets {
 		ids := semanticIDs(scores, i > 0)
+		if o != nil {
+			observedIDs[i] = ids
+		}
 		if len(groups[i]) > 0 {
 			ids = append([]string{groups[i][0]}, ids...)
 			groups[i] = groups[i][1:]
@@ -207,6 +236,17 @@ func (s *semanticMemory) notes(ctx context.Context, q string, opt memory.SearchO
 	// Recheck deletion, scope and content after waiting. Similarity never
 	// becomes an explanation, graph edge, confidence or tool requirement.
 	live, _ := noteSnapshot(s.RuntimeStore, opt)
+	if o != nil {
+		for _, ids := range observedIDs {
+			for _, id := range ids {
+				if v, ok := live[id]; ok && v.Content == entries[id].Content {
+					o.add(id, vectorSource)
+				} else {
+					o.filtered++
+				}
+			}
+		}
+	}
 	var out []memory.SearchResult
 	for _, id := range coverIntents(append(groups[1:], groups[0]), 12) {
 		if v, ok := live[id]; ok && v.Content == entries[id].Content {
@@ -219,7 +259,16 @@ func (s *semanticMemory) notes(ctx context.Context, q string, opt memory.SearchO
 }
 
 func (s *semanticMemory) Recall(ctx context.Context, r memory.RecallRequest) ([]memory.SearchResult, error) {
+	o := observedRetrieval(ctx)
 	base, err := s.RuntimeStore.Recall(ctx, r)
+	if o != nil {
+		if err != nil {
+			o.skip("store_error")
+		}
+		for _, hit := range base {
+			o.memoryHit(hit)
+		}
+	}
 	if err != nil {
 		return base, err
 	}
@@ -263,6 +312,9 @@ func (s *semanticMemory) Recall(ctx context.Context, r memory.RecallRequest) ([]
 // policies or create tool requirements from a similarity match.
 func (s *semanticMemory) supplementRoute(ctx context.Context, route *memory.RouteAnalysis, q string, opts memory.RouteOptions) {
 	if s == nil || len(route.Entries) >= 12 {
+		if s != nil {
+			observedRetrieval(ctx).skip("route_full")
+		}
 		return
 	}
 	extra := s.notes(ctx, q, memory.SearchOptions{EntryFilter: opts.EntryFilter, IncludeGraph: true, GraphDepth: 1})

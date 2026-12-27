@@ -66,10 +66,12 @@ func embeddingFromEnv() *localEmbedding {
 type embeddingKey [32]byte
 type embeddingDoc struct{ id, text string }
 type embeddingJob struct {
-	key  embeddingKey
-	text string
-	lane string
-	done chan struct{}
+	owner   embeddingOwner
+	failure string // published by closing done
+	key     embeddingKey
+	text    string
+	lane    string
+	done    chan struct{}
 }
 
 const (
@@ -180,7 +182,23 @@ func (e *localEmbedding) scores(ctx context.Context, lane, q string, docs []embe
 // Hash and authorize the document snapshot once. All missing queries enter
 // the same queue under one lock and share one foreground wait budget.
 func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries []string, docs []embeddingDoc) []map[string]float64 {
+	o := observedRetrieval(ctx)
+	if o != nil {
+		started := time.Now()
+		defer func() { o.embedding = time.Since(started) }()
+		o.queries = len(queries)
+	}
 	if e == nil || ctx.Err() != nil || len(docs) == 0 || len(docs) > maxEmbeddingDocs || len(queries) == 0 || len(queries) > maxIntentQueries || strings.TrimSpace(queries[0]) == "" {
+		switch {
+		case ctx.Err() != nil:
+			o.skip("cancelled")
+		case len(docs) == 0:
+			o.skip("empty_index")
+		case len(docs) > maxEmbeddingDocs:
+			o.skip("index_limit")
+		default:
+			o.skip("invalid_input")
+		}
 		return nil
 	}
 	keys := make([]embeddingKey, len(docs))
@@ -194,35 +212,63 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 	}
 	e.mu.Lock()
 	if e.ctx.Err() != nil || time.Now().Before(e.retryAt) {
+		o.skip("circuit_open")
+		if e.ctx.Err() != nil {
+			o.skip("closed")
+		}
 		e.mu.Unlock()
 		return nil
 	}
 	// Queue only changed documents. Do not rank a partially built snapshot.
 	ready := true
+	if o != nil {
+		o.attempted = true
+		o.state = "warm"
+		o.cachedDocs = len(keys)
+	}
 	for i, k := range keys {
 		if e.caches[lane].values[k] == nil {
 			ready = false
+			if o != nil {
+				o.cachedDocs--
+				o.missingDocs++
+				o.state = "cold"
+				o.reason = "index_pending"
+			}
 			if len(e.docs) < 2*maxEmbeddingDocs && e.pending[k] == nil {
-				j := &embeddingJob{key: k, lane: lane, text: embeddingText(docs[i].text), done: make(chan struct{})}
+				j := &embeddingJob{owner: o.owner(), key: k, lane: lane, text: embeddingText(docs[i].text), done: make(chan struct{})}
 				e.pending[k] = j
 				e.docs = append(e.docs, j)
+				if o != nil {
+					o.queuedDocs++
+				}
 			}
 		}
 	}
 	var pending []*embeddingJob
 	for i, k := range qkeys {
 		if e.caches[queryLane].values[k] != nil {
+			if o != nil {
+				o.cachedQueries++
+			}
 			continue
 		}
 		job := e.pending[k]
 		if job == nil {
 			if len(e.queries) >= 32 {
+				o.skip("queue_full")
 				ready = false
 				break
 			}
-			job = &embeddingJob{key: k, lane: queryLane, text: embeddingText(queries[i]), done: make(chan struct{})}
+			job = &embeddingJob{owner: o.owner(), key: k, lane: queryLane, text: embeddingText(queries[i]), done: make(chan struct{})}
 			e.pending[k] = job
 			e.queries = append(e.queries, job)
+			if o != nil {
+				o.queuedQueries++
+			}
+		} else if o != nil {
+			o.shared[o.sharedQueries] = job.owner.call
+			o.sharedQueries++
 		}
 		pending = append(pending, job)
 	}
@@ -234,6 +280,9 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 	slow := e.slow != nil && len(pending) > 0
 	e.mu.Unlock()
 	if !ready || slow {
+		if ready {
+			o.skip("slow_pending")
+		}
 		return nil
 	}
 	if len(pending) > 0 {
@@ -246,8 +295,10 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 		for _, job := range pending {
 			select {
 			case <-ctx.Done():
+				o.skip("cancelled")
 				return nil
 			case <-t.C:
+				o.skip("wait_timeout")
 				e.mu.Lock()
 				if e.pending[job.key] == job {
 					e.slow = job
@@ -255,11 +306,15 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 				e.mu.Unlock()
 				return nil
 			case <-job.done:
+				if job.failure != "" {
+					o.skip(job.failure)
+				}
 			}
 		}
 	}
 	e.mu.Lock()
 	if e.ctx.Err() != nil {
+		o.skip("closed")
 		e.mu.Unlock()
 		return nil
 	}
@@ -267,11 +322,19 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 	for i, k := range qkeys {
 		vecs[i] = e.caches[queryLane].values[k]
 		if vecs[i] == nil {
+			if o != nil && o.reason == "not_run" {
+				o.reason = "cache_evicted"
+			}
 			e.mu.Unlock()
 			return nil
 		}
 	}
 	if ctx.Err() != nil || time.Now().Before(e.retryAt) {
+		if ctx.Err() != nil {
+			o.skip("cancelled")
+		} else {
+			o.skip("circuit_open")
+		}
 		e.mu.Unlock()
 		return nil
 	}
@@ -279,6 +342,7 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 	for i, k := range keys {
 		vectors[i] = e.caches[lane].values[k]
 		if vectors[i] == nil {
+			o.skip("cache_evicted")
 			e.mu.Unlock()
 			return nil
 		}
@@ -287,6 +351,7 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 	sets := make([]map[string]float64, len(vecs))
 	for n, vec := range vecs {
 		if ctx.Err() != nil {
+			o.skip("cancelled")
 			return nil
 		}
 		out := make(map[string]float64, len(keys))
@@ -298,6 +363,10 @@ func (e *localEmbedding) scoreQueries(ctx context.Context, lane string, queries 
 			out[docs[i].id] = dot
 		}
 		sets[n] = out
+	}
+	if o != nil {
+		o.reason = "scored"
+		o.scored = len(keys) * len(vecs)
 	}
 	return sets
 }
@@ -317,15 +386,24 @@ func (e *localEmbedding) run() {
 		if len(e.queries) > 0 {
 			queue = &e.queries
 		}
-		n := min(4, len(*queue))
+		n := min(embeddingBatchSize, len(*queue))
 		batch := (*queue)[:n]
 		*queue = (*queue)[n:]
 		e.mu.Unlock()
+		started := time.Now()
 		vectors, err := e.request(batch)
+		obs := observeBatch(batch, time.Since(started), err)
 		e.mu.Lock()
 		if err != nil {
 			e.retryAt = time.Now().Add(e.config.cooldown)
 			for _, j := range e.pending {
+				j.failure = "batch_aborted"
+				for _, sent := range batch {
+					if sent == j {
+						j.failure = obs.result
+						break
+					}
+				}
 				close(j.done)
 			}
 			clear(e.pending)
@@ -339,6 +417,7 @@ func (e *localEmbedding) run() {
 				}
 			}
 			e.mu.Unlock()
+			obs.emit()
 			return
 		}
 		for i, j := range batch {
@@ -355,9 +434,11 @@ func (e *localEmbedding) run() {
 			batch[i] = nil
 		}
 		e.mu.Unlock()
+		obs.emit()
 	}
 }
 
+var errEmbeddingHTTP = errors.New("local embedding unavailable")
 var errEmbeddingShape = errors.New("incompatible local embedding response")
 
 func (e *localEmbedding) request(batch []*embeddingJob) ([][]float32, error) {
@@ -377,7 +458,7 @@ func (e *localEmbedding) request(batch []*embeddingJob) ([][]float32, error) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, errors.New("local embedding unavailable")
+		return nil, errEmbeddingHTTP
 	}
 	var wire struct {
 		Model string
@@ -387,6 +468,10 @@ func (e *localEmbedding) request(batch []*embeddingJob) ([][]float32, error) {
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil && embeddingResult(err) == "request_timeout" {
+		// Preserve the cache invalidation behavior on a failed body read.
+		return nil, errors.Join(errEmbeddingShape, context.DeadlineExceeded)
+	}
 	if err != nil || json.Unmarshal(raw, &wire) != nil || len(wire.Data) != len(batch) || wire.Model != e.config.model {
 		return nil, errEmbeddingShape
 	}
