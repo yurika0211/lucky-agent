@@ -251,6 +251,7 @@ func NewWithInputs(opts Options, in *Inputs) (*Agent, error) {
 	}
 	a.bindOptionalToolServices()
 	a.registerContextHistoryTool()
+	a.registerCredentialLookup()
 	a.registerPresentUITool()
 	a.registerStoryModeTool()
 	if err := a.registerPluginTools(); err != nil {

@@ -12,7 +12,7 @@ import (
 )
 
 const capabilityRoutingEnv = "LH_CAPABILITY_ROUTING"
-const capabilityPrompt = "Available capabilities include tools, skills and installed plugins. For a missing capability call capability_find, then the matching loader with its exact IDs. Only call tools present in this request. A load never grants permission. Continue the original task after loading. Do not replace native delegation with external CLIs."
+const capabilityPrompt = "Available capabilities include tools, skills and installed plugins. For a missing capability call capability_find, then the matching loader with its exact IDs. Only call tools present in this request. A load never grants permission. For privileged terminal work or missing credential references, discover the approved credential lookup and terminal factory. Never guess references or inspect credential storage. Continue the original task after loading. Do not replace native delegation with external CLIs."
 
 var capabilityOperations = []string{"capability_find", "tool_load", "skill_load", "plugin_load"}
 
