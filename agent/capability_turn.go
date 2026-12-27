@@ -241,7 +241,7 @@ func (c *capabilityTurn) checkCall(a *Agent, name string) (string, bool) {
 	name = tool.ToOpenAIName(name)
 	version, ok := c.sent[name]
 	if !ok {
-		return "Tool not loaded in this request. Use capability_find and the appropriate loader first.", true
+		return "Error: Tool not loaded in this request. Use capability_find and the appropriate loader first.", true
 	}
 	if isCapabilityOperation(name) {
 		if _, exists := a.tools.Get(name); exists {

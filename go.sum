@@ -158,6 +158,8 @@ github.com/yurika0211/luckyagent-app v0.4.25-0.20261227122303-dbfb09db1c6f h1:og
 github.com/yurika0211/luckyagent-app v0.4.25-0.20261227122303-dbfb09db1c6f/go.mod h1:8NJCBibSysuvlsDr3bQNTeeMAg/JBWpDRfI7hnjdZJY=
 github.com/yurika0211/luckyagent-app v0.4.25-0.20261227134139-8d2e095d3fa1 h1:43tbccVIfegVUYB8mUeRnyY99a6cd4HiK/KFQkc0HYg=
 github.com/yurika0211/luckyagent-app v0.4.25-0.20261227134139-8d2e095d3fa1/go.mod h1:fnDyy3Ca3Vkmw2YSJScXOJn9g4ZcXterkTUSBpq04I0=
+github.com/yurika0211/luckyagent-app v0.4.25-0.20261227151532-8da63a76e475 h1:0VItYNo7N1JRjnuzYLxt7u+h/+IJDT0fgNguGLJfrxo=
+github.com/yurika0211/luckyagent-app v0.4.25-0.20261227151532-8da63a76e475/go.mod h1:X08tfFipmKkn2NkX2Yma+W/dwANoF1Cjqm48wCum+Zg=
 github.com/yurika0211/luckyagent-gateway v0.2.4 h1:q3mwY93WGr+pmVt3yneKZ5bNE+YMXFeP8cVfibnhC1A=
 github.com/yurika0211/luckyagent-gateway v0.2.4/go.mod h1:zog8ZaOyWKfJmM6MN43G5+ftyvjjxpiY3VsrcDR3+tE=
 github.com/yurika0211/luckyagent-orchestrator v0.1.4 h1:m+woZHwOqba3QbR/Zh4Oo5Jbe0P/9sZpHYBZ27ymfoc=
@@ -176,6 +178,8 @@ github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227121904-ce941c0a0048 h1:
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227121904-ce941c0a0048/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227122415-18018189848d h1:kRlOQhxw250c+aN1xLprWm0WoUNUDIc9AZrHTziDJG8=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227122415-18018189848d/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
+github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227151417-9615c9f1100b h1:+AX8AwjTYbjxRKSuZVhl8ehP2na2aKHo8IwXXiwPVZ8=
+github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227151417-9615c9f1100b/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
 go.mongodb.org/mongo-driver/v2 v2.5.0 h1:yXUhImUjjAInNcpTcAlPHiT7bIXhshCTL3jVBkF3xaE=
 go.mongodb.org/mongo-driver/v2 v2.5.0/go.mod h1:yOI9kBsufol30iFsl1slpdq1I0eHPzybRWdyYUs8K/0=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
