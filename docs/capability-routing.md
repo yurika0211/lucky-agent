@@ -125,3 +125,28 @@ LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -v -run '^Te
 ```bash
 LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -tags=e2e -run '^TestLauncher(LocalSemantic|MultiIntent)Recall$' -v ./e2e
 ```
+
+## 检索观测
+
+Agent 在 INFO 级别输出检索汇总。无需新增模型请求，不修改工具结果、Schema、记忆说明或提示词。环境变量 `LH_RETRIEVAL_TRACE_EVERY` 默认为 `1`，每次实际检索或加载记录一条汇总。设为正整数 N 时，记忆、发现、加载三类分别每 N 次保留一次，设为 `0` 关闭这组新增事件。采样不会关闭原有阶段日志。排查完整调用链时使用默认值。
+
+| 事件 | 含义 |
+| --- | --- |
+| `provider request tool selection` | 本轮模型请求的工具目录。目录中出现发现接口不代表调用。 |
+| `retrieval summary` | `domain=tool operation=capability_find` 表示发现调用；`domain=memory` 下的 `recall`、`context`、`resource` 分别对应直接记忆召回、上下文路由和可选的资源摘要检索。 |
+| `capability load` | 加载接口调用。`status=ok` 只说明加载操作成功。工具排队后仍要等下一次请求及正常执行检查。 |
+| `embedding batch` | 后台本地向量请求，`kind=query` 或 `index`。一次 HTTP 请求可处理多个条目或多个调用。 |
+| `memory recall` | 原有的扫描、图谱、读取等阶段耗时。采样时可按 `call_id` 关联直接召回的汇总。 |
+
+用同一进程的 `trace_id` 关联一次聊天，用 `call_id` 定位调用，用 `query_id` 标识本次查询计划（原问和子问题共享）。这些数字由进程生成，重启后重新计数，与用户、会话、模型提供的 ID 和正文无关。多个调用共享同一批请求时，批次用 `owner_calls` 标明各提交方，`call_id` 指第一个采样提交方。复用排队中请求的调用可查 `joined_calls`，其中 0 代表未采样的提交方。采样范围内保留查询批次和失败批次，批量建索引成功时只记录含每组 128 个新文档中首项的批次。不能用抽样日志计费或反推全部请求数。
+
+### 判读一次检索
+
+1. 先看 `status`、`vector_enabled` 和 `vector_state`。开启表示当前入口绑定了本地引擎。`exact` 表示点名直达，`disabled`、`empty_index`、`route_full`、`circuit_open` 等说明跳过原因。`vector_attempted` 表示进入索引及查询缓存检查。配置的模型仅识别默认名称，其余统一显示 `custom`。维度和索引命名空间见 `dimensions` 和 `index_version`。
+2. `index_state=cold` 表示授权快照有文档缺失，`warm` 表示快照已齐。两者都无法判断服务端模型是否驻留。`doc_hits/doc_misses/doc_queued` 统计快照复用和新增工作。`query_cache=hit/mixed/miss/unchecked`、`query_hits/query_queued/query_joined` 说明本次查询向量来源。全部命中时可以参与打分且没有新 HTTP 请求。
+3. `vector_participated=true` 表示确实计算相似度，`vector_scored` 是打分对数。`below_cutoff` 表示得分未通过既有筛选，`filtered` 表示通过阈值的结果未通过快照复核。`vector_fallback` 表示向量路径未提供候选时仍按原检索路径返回。`queries` 含原问，`intents` 为单意图 1 或拆分后的子问题数。
+4. `exact/lexical/graph/vector/route` 分别是精确名称、词项、图谱、向量及后端未拆分来源的候选数。只统计各路径已返回的有权候选，按内部 ID 去重，不代表整个库的匹配总数。直接召回按 DirectScore、GraphScore 和 Paths 区分来源。Aestus 上下文路由只提供合并条目，标为 `route`，不额外扫描推断来源。仅在有该来源时记录非向量计数，缺省为零。
+5. `candidates` 为候选并集，`duplicates` 为跨查询和路径重复出现的条目数，`shared` 为至少有两种来源的条目数。`selected` 表示检索入口返回的条目，后续上下文打包仍可能截断。各来源的 `_only` 表示独有，`_selected` 表示入选，`_only_selected` 表示独有且入选。某一路共同入选数等于该路入选数减去独有入选数。比如 `vector_selected=2 vector_only_selected=1` 表示最终有一条向量独有、一条多路命中。独有贡献仅相对这次实际候选集合，不证明回答正确。
+6. `elapsed_us` 为检索总耗时，`embedding_us` 含前台缓存、等待和打分，`request_us` 为后台批次耗时。`wait_timeout` 后同一调用的批次仍可能 `result=success`。`request_timeout`、`http_error`、`transport_error`、`shape_mismatch` 属于请求失败，`batch_aborted` 表示尚未发送的排队任务被清除。外层召回超时显示 `incomplete`，只统计已返回的部分条目，此时无法从汇总判断后台向量参与情况。
+
+新增事件仅记录固定枚举、进程内序号、计数和时长，不记录查询、内容、条目名称或 ID、向量、路径、模型自定义字符串、工具参数、密钥和错误正文。无需启用向量服务的请求日志。使用隔离的两维向量和聊天模拟端点可运行 `GOWORK=off go test -mod=readonly -tags=e2e -run '^TestLauncherRetrievalObservation$' ./e2e`。核心回归和 JSON 序列化微基准在 `agent/` 下运行 `GOWORK=off go test -mod=readonly -run '^TestRetrievalObservation' -bench '^BenchmarkRetrievalObservation$' -benchmem .`。

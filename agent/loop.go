@@ -498,6 +498,7 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 		defer snapshot.Close()
 	}
 	ctx = sandbox.WithSnapshot(ctx, snapshot)
+	ctx = withRetrievalTrace(ctx)
 	if loopCfg.emit != nil {
 		emit := loopCfg.emit
 		ctx = withHITLEmitter(ctx, func(event ChatEvent) {

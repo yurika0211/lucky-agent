@@ -222,13 +222,31 @@ func (p *contextPlanner) lookupMemoryRoute(ctx context.Context, query string, sc
 			return memoryEntryVisibleInScope(entry, scope)
 		},
 	}
+	var retrieval *semanticMemory
+	owner, _ := p.agent.(*Agent)
+	if owner != nil && owner.resources != nil {
+		retrieval = owner.resources.noteRetrieval
+	}
+	o, ctx := beginRetrieval(ctx, "context", owner.localVectors())
 	route := p.agent.ContextMemory().RouteWithOptions(query, opts)
-	if owner, ok := p.agent.(*Agent); ok {
-		if owner.resources != nil {
-			owner.resources.noteRetrieval.supplementRoute(ctx, &route, query, opts)
+	if o != nil {
+		if retrieval == nil && o.enabled {
+			o.skip("unsupported_store")
 		}
+		for _, v := range route.Entries {
+			o.add(v.ID, routeSource)
+		}
+	}
+	if owner != nil {
+		retrieval.supplementRoute(ctx, &route, query, opts)
 		owner.recordMemoryRecall()
 		owner.recordContextLookup(contextLookupMemory, time.Since(started))
+	}
+	if o != nil {
+		for _, v := range route.Entries {
+			o.add(v.ID, selectedSource)
+		}
+		o.finish(ctx.Err())
 	}
 	return route
 }
