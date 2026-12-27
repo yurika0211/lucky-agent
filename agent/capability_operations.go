@@ -49,7 +49,7 @@ type capabilityArgs struct {
 	Scope string   `json:"capability_scope"`
 }
 
-func (c *capabilityTurn) find(idx capabilityIndex, args capabilityArgs) (any, error) {
+func (c *capabilityTurn) find(ctx context.Context, a *Agent, idx capabilityIndex, args capabilityArgs) (any, error) {
 	q := strings.ToLower(strings.Join(strings.Fields(args.Query), " "))
 	if q == "" || len(q) > 512 {
 		return nil, fmt.Errorf("provide a short non-empty query")
@@ -71,15 +71,22 @@ func (c *capabilityTurn) find(idx capabilityIndex, args capabilityArgs) (any, er
 		return nil, fmt.Errorf("limit must be 1..%d", maxFindResults)
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.searchesUsed >= maxFindCalls {
+		c.mu.Unlock()
 		return nil, fmt.Errorf("search limit reached; continue with available capabilities or report the gap")
 	}
 	c.searchesUsed++
+	c.mu.Unlock()
+	hits := c.ranked(ctx, a, idx, q, kind, limit)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	key := fmt.Sprintf("%s/%d/%s", kind, limit, q)
 	results := []capabilityDescriptor{}
 	changed := false
-	for _, hit := range idx.search(q, kind, limit) {
+	for _, hit := range hits {
 		entry := hit.entry
 		old, ok := c.seen[entry.ID]
 		changed = changed || !ok || old != entry.capabilityVersion
@@ -206,7 +213,7 @@ func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name
 	var value any
 	var err error
 	if name == "capability_find" {
-		value, err = c.find(idx, args)
+		value, err = c.find(ctx, a, idx, args)
 	} else {
 		value, err = c.load(idx, strings.TrimSuffix(name, "_load"), args, func(skill string) (string, error) {
 			// The underlying read retains normal hooks, action restrictions, approval,

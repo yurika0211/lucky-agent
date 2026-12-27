@@ -164,18 +164,18 @@ func TestCapabilityPermissionsAndReload(t *testing.T) {
 			t.Errorf("loaded %s", name)
 		}
 	}
-	if _, err := c.find(idx, capabilityArgs{Query: "fixture"}); err != nil {
+	if _, err := c.find(context.Background(), a, idx, capabilityArgs{Query: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.find(idx, capabilityArgs{Query: "fixture"}); err == nil {
+	if _, err := c.find(context.Background(), a, idx, capabilityArgs{Query: "fixture"}); err == nil {
 		t.Fatal("duplicate")
 	}
 	for i := 2; i < maxFindCalls; i++ {
-		if _, err := c.find(idx, capabilityArgs{Query: fmt.Sprintf("empty%d", i)}); err != nil {
+		if _, err := c.find(context.Background(), a, idx, capabilityArgs{Query: fmt.Sprintf("empty%d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.find(idx, capabilityArgs{Query: "more"}); err == nil {
+	if _, err := c.find(context.Background(), a, idx, capabilityArgs{Query: "more"}); err == nil {
 		t.Fatal("find limit")
 	}
 	args := capabilityArgs{IDs: []string{"tool:fixture_000", "tool:fixture_000"}}

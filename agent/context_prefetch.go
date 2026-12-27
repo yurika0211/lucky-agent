@@ -217,12 +217,14 @@ func (f *contextPrefetch) stop() {
 // checks that ContextMemory is not nil.
 func (p *contextPlanner) lookupMemoryRoute(query string, scope TurnScope) memory.RouteAnalysis {
 	started := time.Now()
-	route := p.agent.ContextMemory().RouteWithOptions(query, memory.RouteOptions{
+	opts := memory.RouteOptions{
 		EntryFilter: func(entry memory.Entry) bool {
 			return memoryEntryVisibleInScope(entry, scope)
 		},
-	})
+	}
+	route := p.agent.ContextMemory().RouteWithOptions(query, opts)
 	if owner, ok := p.agent.(*Agent); ok {
+		owner.localVectors().supplementRoute(owner.memory, &route, query, opts)
 		owner.recordMemoryRecall()
 		owner.recordContextLookup(contextLookupMemory, time.Since(started))
 	}

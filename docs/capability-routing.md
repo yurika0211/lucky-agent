@@ -37,3 +37,58 @@ Agent 默认沿用现有工具目录。要在支持函数调用的模型上试�
 ```sh
 GOWORK=off go test -mod=readonly -run 'TestCapability|TestDelegation|TestNativeUnavailable|TestModelVisibility|TestRequiredNative' -v .
 ```
+
+## 本地 Embedding 混合召回
+
+工具发现仍需显式开启 `LH_CAPABILITY_ROUTING=true`。独立开关
+`LH_LOCAL_EMBEDDING=true` 为新建的 Agent 启用本地检索，可单独用于记忆。
+两者默认关闭。无需更改运行配置或现有 RAG provider。示例使用 WSL 内的
+OpenAI 兼容服务，端点必须是同一网络命名空间中的 HTTP 回环 IP。
+请求绕过代理并禁止重定向。请只配置受信任、不会外发数据的本地服务。
+
+| 环境变量 | 默认值 | 用途 |
+|---|---|---|
+| `LH_EMBEDDING_URL` | `http://127.0.0.1:8088/v1/embeddings` | 完整请求地址 |
+| `LH_EMBEDDING_MODEL` | `qwen3-embedding-0.6b` | 服务请求和返回的模型别名 |
+| `LH_EMBEDDING_REVISION` | 空 | 同名权重替换时指定新版本，重新创建 Agent |
+| `LH_EMBEDDING_DIMS` | 1024 | 校验向量维数，最大 4096 |
+| `LH_EMBEDDING_WAIT_MS` | 220 | 已建索引时前台查询等待，最多 500 ms |
+| `LH_EMBEDDING_TIMEOUT_MS` | 12000 | 后台单次请求超时，最多 30 秒 |
+| `LH_EMBEDDING_COOLDOWN_MS` | 30000 | 失败后暂停请求，最多 300 秒 |
+
+### 工作方式和边界
+
+- `capability_find` 在当前可见范围内混合按名称、关键词和语义检索。
+  语义匹配只提供候选。显式名称、委派、按类型加载、审批和最终执行沿用各自的检查。
+  临时凭据包装器没有向量。模型看不到其他会话、被拒绝或隐藏条目的语义索引。
+- Markdown 是事实源。Agent 的直接 Recall 和上下文证据都保留既有关键词、图、
+  时态与范围过滤。普通笔记只使用可见正文，按条目 ID 和文本哈希增量构建。
+  历史时间点、失效与过期条目查询沿用原有检索。向量不会创建事实、置信度或工具要求。
+- Aestus `57dd7e2` 的 `ResourceQuery.Text` 可接入
+  `agent.ResourceTextIndex(registry, permit)`。宿主需显式传入可信注册表和逐版本授权，
+  同时设置 SDK 的 EntryFilter 和 Permit。只处理有描述权限的 summary，
+  独立限制描述读取预算至 256 KiB。不会推测资源目录，也不读取或上传原件。
+- 每个 Agent 共享一个按需启动的批处理工作线程和查询缓存。能力目录、笔记和资源
+  摘要分别缓存，每个最多 4096 条，查询缓存 128 条，单条最多使用开头 768 个 UTF-8
+  字节。版本、模型、维度、稳定 ID 和文本参与缓存键。当前请求只从重新授权的
+  快照取向量，删除或不可见的旧键不能参与检索。缓存仅驻留内存，进程重启需重建。
+- 空索引、增量更新中、超出容量、服务不可用或等待超时都走原检索。冷启动由后台
+  完成，首次检索可能不会有语义结果。响应维度或模型不匹配时清空不兼容缓存并熔断。
+  相同别名且维度相同的权重替换无法自动识别，需更新 revision 并重建 Agent。
+- 打开功能后，授权的查询、可见目录摘要和可检索记忆文字会发给本地回环服务。
+  评估服务的日志和保留策略后再启用。关闭开关并重建 Agent 可恢复原路径。
+
+### 隔离验证
+
+在 agent 模块执行下列命令。第二条仅用于已准备好上述回环服务的环境。
+测试使用临时目录、合成笔记和脚本化聊天 provider，实际调用本地 Embedding。
+
+```bash
+GOWORK=off go test -mod=readonly -race -count=1 -run 'TestLocalEmbedding|TestCapability|TestDelegation' .
+LH_TEST_LOCAL_EMBEDDING=1 GOWORK=off go test -mod=readonly -count=1 -v -run '^TestLocalEmbeddingLive$' .
+```
+
+发布前还需在仓库根目录校验 `GOWORK=off go list -mod=readonly -m all`，
+运行 `python3 scripts/verify-agent-graph.py` 并构建
+`GOWORK=off go build -mod=readonly -o /tmp/lh-check ./cmd/la`。
+默认工作区构建会选择本地 agent 源码，不能单独用来判定发布图已包含变更。

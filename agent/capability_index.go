@@ -126,9 +126,12 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 						continue
 					}
 					version = meta.Version
+					var labels []string
 					for k, v := range meta.Labels {
-						tags += " " + k + " " + v
+						labels = append(labels, k+" "+v)
 					}
+					slices.Sort(labels)
+					tags += " " + strings.Join(labels, " ")
 				}
 			} else if _, ok := owners[owner]; !ok {
 				continue
