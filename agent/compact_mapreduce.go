@@ -160,29 +160,50 @@ func (a *Agent) generateMapReduceCompactSummary(ctx context.Context, messages []
 	return a.generateMapReduceCompactSummaryObserved(ctx, messages, turnProvider, opts, nil)
 }
 
-// compactSummaryMaxAttempts is how many times one range is sent to the
-// summarizer before the local fallback. One task uses one provider call at a
-// time, so a half-open breaker cannot log several calls trying local together.
+// compactSummaryMaxAttempts bounds retries across the entire task. Successful
+// segments are never re-sent just because a later segment or the merge failed.
 const compactSummaryMaxAttempts = 3
 
-// summarizeCompactRange is the single-call path. It renders the whole range into
-// one summarizer request, retries the task on failure, and falls back to a
-// local (non-LLM) summary once the attempts are exhausted so the session still
-// gets a boundary instead of an error.
 func (a *Agent) summarizeCompactRange(ctx context.Context, messages []provider.Message, snap providerSnapshot, opts CompactSessionOptions) (summary, evidence, source string, err error) {
-	for attempt := 1; attempt <= compactSummaryMaxAttempts; attempt++ {
-		summary, evidence, source, err = a.summarizeCompactRangeOnce(ctx, messages, snap, opts)
-		if err == nil {
-			return summary, evidence, source, nil
+	body := renderCompactTranscript(messages)
+	limit := compactTranscriptLimit()
+	if utf8.RuneCountInString(body) > limit && !a.compactSettings().ChunkFallback {
+		return "", "", "", fmt.Errorf("compact session: transcript exceeds %d runes and chunk fallback is off: %w", limit, compactlib.ErrTranscriptBudget)
+	}
+	retries := compactSummaryMaxAttempts - 1
+	request := func(prompt string) (string, error) {
+		for {
+			text, err := a.chatCompactPrompt(ctx, prompt, snap, opts)
+			if err == nil || retries == 0 || (ctx != nil && ctx.Err() != nil) {
+				return text, err
+			}
+			logger.Warn("compact task failed", "retries_left", retries, "error", err)
+			retries--
 		}
-		// A canceled or expired parent will not succeed on retry.
-		if ctx != nil && ctx.Err() != nil {
+	}
+
+	parts := splitCompactTranscript(body, limit)
+	source = "llm"
+	if len(parts) > 1 {
+		source = "llm-mapreduce"
+	}
+	for i, part := range parts {
+		if len(parts) > 1 {
+			emitCompactProgress(opts, CompactProgress{Phase: "progress", Chunk: i + 1, Chunks: len(parts), Model: snap.model})
+		}
+		parts[i], err = request(compactlib.SegmentPrompt(part, "LuckyAgent"))
+		if err != nil {
 			break
 		}
-		logger.Warn("compact task failed", "attempt", attempt, "max_attempts", compactSummaryMaxAttempts, "error", err)
 	}
-	// Retries exhausted. Local compression needs no provider and no live
-	// deadline, so it still writes a boundary on a huge or stuck history.
+	if err == nil {
+		summary, err = mergeCompactParts(parts, limit, request)
+	}
+	if err == nil {
+		return summary, compactEvidenceBlock(messages), source, nil
+	}
+	// Never publish a partial set of segments. A local fallback starts over
+	// from the original range, preserving the existing degraded-source signal.
 	local := generateLocalCompactSummary(messages, a.contextEst)
 	if strings.TrimSpace(local) == "" {
 		return "", "", "", err
@@ -191,27 +212,72 @@ func (a *Agent) summarizeCompactRange(ctx context.Context, messages []provider.M
 	return local, compactEvidenceBlock(messages), "local", nil
 }
 
-// summarizeCompactRangeOnce renders the whole range and summarizes it in one
-// call. When the rendering is over the summarizer cap, Transcript drops its
-// oldest lines to fit; compactEvidenceBlock still records every range
-// identifier, so file and command evidence survives the trim.
-func (a *Agent) summarizeCompactRangeOnce(ctx context.Context, messages []provider.Message, snap providerSnapshot, opts CompactSessionOptions) (string, string, string, error) {
-	if !snap.valid() {
-		return "", "", "", fmt.Errorf("compact session: provider is not initialized")
+// Split the already rendered text, so tool excerpts and reasoning are decided
+// once with their full context. Prefer a line break, then a word boundary.
+// A single unbroken message can span multiple requests without losing a rune.
+func splitCompactTranscript(body string, limit int) []string {
+	var parts []string
+	for {
+		cut, line, word, n := len(body), 0, 0, 0
+		for i, r := range body {
+			if n == limit {
+				cut = i
+				if line > 0 {
+					cut = line
+				} else if word > 0 {
+					cut = word
+				}
+				break
+			}
+			n++
+			if n >= limit/2 {
+				switch r {
+				case '\n':
+					line = i + 1
+				case ' ', '\t':
+					word = i + 1
+				}
+			}
+		}
+		parts = append(parts, body[:cut])
+		if cut == len(body) {
+			return parts
+		}
+		body = body[cut:]
 	}
-	limit := compactTranscriptLimit()
-	body := renderCompactTranscript(messages)
-	if runes := utf8.RuneCountInString(body); runes > limit {
-		trimmed := compactTextOptions()
-		trimmed.TranscriptBudget = limit
-		body = compactlib.Transcript(toCompactMessages(messages), trimmed)
-		logger.Info("compact transcript over cap, trimming oldest lines to one call", "runes", runes, "limit", limit)
+}
+
+// Merge complete summaries in order. If two adjacent summaries cannot share
+// a request, fail the task instead of silently dropping a segment.
+func mergeCompactParts(parts []string, limit int, request func(string) (string, error)) (string, error) {
+	for len(parts) > 1 {
+		var next []string
+		for len(parts) > 0 {
+			n, size := 1, utf8.RuneCountInString(parts[0])
+			for n < len(parts) {
+				size += 2 + utf8.RuneCountInString(parts[n])
+				if size > limit {
+					break
+				}
+				n++
+			}
+			if n == 1 {
+				if len(parts) > 1 {
+					return "", compactlib.ErrTranscriptBudget
+				}
+				next = append(next, parts[0])
+				break
+			}
+			text, err := request(compactlib.MergePrompt(strings.Join(parts[:n], "\n\n"), "LuckyAgent"))
+			if err != nil {
+				return "", err
+			}
+			next = append(next, text)
+			parts = parts[n:]
+		}
+		parts = next
 	}
-	text, err := a.chatCompactSummary(ctx, body, snap, opts)
-	if err != nil {
-		return "", "", "", err
-	}
-	return text, compactEvidenceBlock(messages), "llm", nil
+	return parts[0], nil
 }
 
 // compactTranscriptLimit is the rune cap for one summarizer transcript.
@@ -235,7 +301,13 @@ func renderCompactTranscript(messages []provider.Message) string {
 // chatCompactSummary sends one rendered transcript. body must already fit the
 // transcript cap; it is not cut again here.
 func (a *Agent) chatCompactSummary(ctx context.Context, body string, snap providerSnapshot, opts CompactSessionOptions) (string, error) {
-	prompt := compactlib.SegmentPrompt(body, "LuckyAgent")
+	return a.chatCompactPrompt(ctx, compactlib.SegmentPrompt(body, "LuckyAgent"), snap, opts)
+}
+
+func (a *Agent) chatCompactPrompt(ctx context.Context, prompt string, snap providerSnapshot, opts CompactSessionOptions) (string, error) {
+	if !snap.valid() {
+		return "", fmt.Errorf("compact session: provider is not initialized")
+	}
 	response, err := a.callCompactProvider(ctx, []provider.Message{{Role: "system", Content: "Summarize the conversation. Output the required headings only."}, {Role: "user", Content: prompt}}, snap)
 	if opts.observe != nil {
 		opts.observe.noteCall(response)

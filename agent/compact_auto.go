@@ -9,6 +9,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
+	compactlib "github.com/yurika0211/luckyagent-tools/compact"
 )
 
 // maybeRollSession archives older turns in-place when soft limits are exceeded.
@@ -90,6 +91,11 @@ func (a *Agent) maybeAutoCompactSessionWithProvider(ctx context.Context, sess *s
 		OnProgress:        onProgress,
 	}
 	result, err := a.compactSessionWithProvider(compactCtx, sess, "auto", opts, turnProvider)
+	if errors.Is(err, compactlib.ErrTranscriptBudget) {
+		// Chunking is disabled. ForceLocal would defeat the coverage guard.
+		logger.Info("auto compact skipped: transcript over cap", "session_id", sess.ID)
+		return
+	}
 	if errors.Is(err, ErrCompactNoBenefit) {
 		// A candidate that is not smaller writes nothing. Do not record a
 		// second failure, do not enter cooldown, and do not enter ForceLocal.
