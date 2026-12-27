@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yurika0211/luckyagent-runtime/provider"
@@ -175,8 +176,24 @@ func (a *Agent) activeGoalReminderForSession(sess *session.Session) string {
 	if sess != nil {
 		sessionID = strings.TrimSpace(sess.ID)
 	}
+	// Keep root order within a tier, but a legacy goal in the cwd must
+	// not hide an explicit binding in a later workspace root.
+	var legacy []activeGoalDir
 	for _, root := range roots {
-		if out := renderActiveGoalReminder(root, sessionID); out != "" {
+		candidate := findActiveGoalDir(root, sessionID)
+		if candidate.dir == "" {
+			continue
+		}
+		if !candidate.bound {
+			legacy = append(legacy, candidate)
+			continue
+		}
+		if out := candidate.render(); out != "" {
+			return out
+		}
+	}
+	for _, candidate := range legacy {
+		if out := candidate.render(); out != "" {
 			return out
 		}
 	}
@@ -211,39 +228,32 @@ func goalBoundSessionIDs(dir string) []string {
 	return ids
 }
 
-func goalDirVisibleToSession(dir, sessionID string) bool {
-	bound := goalBoundSessionIDs(dir)
-	if len(bound) == 0 {
-		return true
-	}
-	if sessionID == "" {
-		return false
-	}
-	for _, id := range bound {
-		if id == sessionID {
-			return true
-		}
-	}
-	return false
+type activeGoalDir struct {
+	root, dir string
+	bound     bool
 }
 
-// findActiveGoalDir picks the most recently updated .note/goal-* directory
-// under root that is visible to sessionID and contains goal.md or current.md.
-// Returns "" when none exists.
-func findActiveGoalDir(root, sessionID string) string {
+// findActiveGoalDir prefers an explicit session binding over legacy goals.
+// Within the same tier the newest goal.md or current.md wins.
+func findActiveGoalDir(root, sessionID string) activeGoalDir {
+	var best activeGoalDir
 	noteDir := filepath.Join(root, ".note")
 	entries, err := os.ReadDir(noteDir)
 	if err != nil {
-		return ""
+		return best
 	}
-	best := ""
 	var bestMod int64 = -1
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "goal-") {
 			continue
 		}
 		dir := filepath.Join(noteDir, entry.Name())
-		if !goalDirVisibleToSession(dir, sessionID) {
+		ids := goalBoundSessionIDs(dir)
+		bound := len(ids) != 0
+		if bound && !slices.Contains(ids, sessionID) {
+			continue
+		}
+		if best.bound && !bound {
 			continue
 		}
 		newest := int64(-1)
@@ -259,22 +269,17 @@ func findActiveGoalDir(root, sessionID string) string {
 		if newest < 0 {
 			continue
 		}
-		if newest > bestMod {
+		if bound && !best.bound || newest > bestMod {
 			bestMod = newest
-			best = dir
+			best = activeGoalDir{root: root, dir: dir, bound: bound}
 		}
 	}
 	return best
 }
 
-// renderActiveGoalReminder renders the concrete goal documents with paths
-// relative to root. Empty when the root has no active goal directory visible
-// to sessionID.
-func renderActiveGoalReminder(root, sessionID string) string {
-	dir := findActiveGoalDir(root, sessionID)
-	if dir == "" {
-		return ""
-	}
+// Render with the same binding that was checked during selection.
+func (g activeGoalDir) render() string {
+	dir := g.dir
 	goalRaw, _ := os.ReadFile(filepath.Join(dir, "goal.md"))
 	currentRaw, _ := os.ReadFile(filepath.Join(dir, "current.md"))
 	goal := strings.TrimSpace(string(goalRaw))
@@ -282,13 +287,13 @@ func renderActiveGoalReminder(root, sessionID string) string {
 	if goal == "" && current == "" {
 		return ""
 	}
-	relDir, err := filepath.Rel(root, dir)
+	relDir, err := filepath.Rel(g.root, dir)
 	if err != nil {
 		relDir = filepath.Base(dir)
 	}
 	relDir = filepath.ToSlash(relDir)
 	var b strings.Builder
-	if len(goalBoundSessionIDs(dir)) > 0 {
+	if g.bound {
 		b.WriteString("当前会话绑定的目标（必须在每次回复开头先展示整体目标和本轮目标，并保留以下相对路径与内容）：")
 	} else {
 		b.WriteString("当前目标（必须在每次回复开头先展示整体目标和本轮目标，并保留以下相对路径与内容）：")
