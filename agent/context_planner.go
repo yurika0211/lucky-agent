@@ -408,6 +408,7 @@ func (p *contextPlanner) fitSystemPrompt(sess *session.Session, platform string)
 		OmitProjectContext: true,
 		Platform:           platform,
 		turnProvider:       p.turnProvider,
+		fitManual:          p.fitSystemManual,
 	})
 	// System stays on its proportional cap, not an elastic one: the system prompt
 	// is Critical priority, so the total-window fit never trims it. An elastic
@@ -427,6 +428,41 @@ func (p *contextPlanner) fitSystemPrompt(sess *session.Session, platform string)
 		return provider.Message{}
 	}
 	return provider.Message{Role: "system", Content: systemContent}
+}
+
+// fitSystemManual clips only the manual body. Estimate the complete rendered
+// prompt, including the omission notice and the policies after the manual.
+// Keeping both ends preserves newly appended rules without displacing the
+// runtime's safety instructions or borrowing from the rest of the request.
+func (p *contextPlanner) fitSystemManual(body string, render func(string) string) string {
+	if full := render(body); p.est.Estimate(full) <= p.budget.System {
+		return full
+	}
+
+	runes := []rune(body)
+	best := ""
+	for lo, hi := 0, len(runes)-1; lo <= hi; {
+		keep := (lo + hi) / 2
+		head, tail := keep/2, keep-keep/2
+		marker := fmt.Sprintf("\n[... %d manual characters omitted ...]\n", len(runes)-keep)
+		candidate := render(string(runes[:head]) + marker + string(runes[len(runes)-tail:]))
+		if p.est.Estimate(candidate) <= p.budget.System {
+			best = candidate
+			lo = keep + 1
+		} else {
+			hi = keep - 1
+		}
+	}
+	if best != "" {
+		return best
+	}
+	// Prioritize the runtime if even the manual wrapper cannot fit.
+	core := render("")
+	notice := fmt.Sprintf("\n\n[LuckyAgent manual omitted: %d characters]", len(runes))
+	if p.est.Estimate(core+notice) <= p.budget.System {
+		return core + notice
+	}
+	return core
 }
 
 func (p *contextPlanner) fitPinnedProjectPrompt(sess *session.Session) provider.Message {
