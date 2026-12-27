@@ -72,10 +72,18 @@ scan:
 					break scan
 				}
 				if n >= s.fence {
-					vis.WriteString(full[i : start+n])
-					i = start + n
-					s.fence = 0
-					break
+					closes, pending := s.fenceLine(full, start, n, final)
+					if pending {
+						vis.WriteString(full[i:start])
+						i = start
+						break scan
+					}
+					if closes {
+						vis.WriteString(full[i : start+n])
+						i = start + n
+						s.fence = 0
+						break
+					}
 				}
 				from = start + n
 			}
@@ -119,10 +127,17 @@ scan:
 			break
 		}
 		if n >= 3 {
-			vis.WriteString(full[tick : tick+n])
-			s.fence = n
-			i = tick + n
-			continue
+			opens, pending := s.fenceLine(full, tick, n, final)
+			if pending {
+				i = tick
+				break
+			}
+			if opens {
+				vis.WriteString(full[tick : tick+n])
+				s.fence = n
+				i = tick + n
+				continue
+			}
 		}
 		end, state := inlineCodeSpanEnd(full, tick+n, n, final)
 		switch state {
@@ -139,6 +154,27 @@ scan:
 	}
 	s.pos = i
 	return vis.String(), th.String()
+}
+
+// fenceLine checks a candidate run of sufficient length. A fence may be
+// indented by up to three spaces. A backtick in the info string disqualifies
+// an opener, and a closer may be followed only by whitespace. Wait for the
+// line ending before committing to a fence in a partial stream.
+func (s *inlineThinkingScanner) fenceLine(full string, start, n int, final bool) (match, pending bool) {
+	for i := start; i > 0 && full[i-1] != '\n'; i-- {
+		if start-i >= 3 || full[i-1] != ' ' {
+			return false, false
+		}
+	}
+	line, _, ended := strings.Cut(full[start+n:], "\n")
+	if s.fence == 0 {
+		if strings.Contains(line, "`") {
+			return false, false
+		}
+	} else if strings.Trim(line, " \t\r") != "" {
+		return false, false
+	}
+	return ended || final, !ended && !final
 }
 
 // nextBacktickRun returns the start and length of the first run of backticks at
