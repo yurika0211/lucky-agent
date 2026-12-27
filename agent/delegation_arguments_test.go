@@ -25,7 +25,7 @@ func TestNativeDelegationStillGuardsExecutablePositions(t *testing.T) {
 		if !d.requested && !d.inspectOnly {
 			t.Fatalf("fixture intent not recognized: %q", intent)
 		}
-		for _, cmd := range []string{"codex exec", "/usr/bin/claude-code", "env DEBUG=1 gemini", "npx @openai/codex", "rg --pre=codex x", "git -c core.pager=codex log", "git log --grep=example; codex", "cat docs/example | aider", "rg $(copilot) README", "cat docs/safe\nclaude", "sh -c 'codex exec'", "unknown-wrapper --mode=codex"} {
+		for _, cmd := range []string{"codex exec", "/usr/bin/claude-code", "env DEBUG=1 gemini", "npx @openai/codex", "rg --pre=codex x", "rg '--pre=codex' x", "rg -e -- --pre=codex x", "git -c core.pager=codex log", "git log --grep=example; codex", "cat docs/example | aider", "rg $(copilot) README", "cat docs/safe\nclaude", "sh -c 'codex exec'", "unknown-wrapper --mode=codex"} {
 			raw, _ := json.Marshal(map[string]string{"command": cmd})
 			if _, blocked := d.block(provider.ToolCall{Name: "terminal", Arguments: string(raw)}); !blocked {
 				t.Errorf("unexpected approval of %q for %q", cmd, intent)

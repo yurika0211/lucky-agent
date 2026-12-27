@@ -71,13 +71,13 @@ func ordinaryDelegationArgument(command string) bool {
 	default:
 		return false
 	}
-	paths := false
 	for _, field := range fields[start:] {
+		// A preceding option can consume -- as a value. Never assume all
+		// following words are harmless filenames.
 		if field == "--" {
-			paths = true
 			continue
 		}
-		if !paths && strings.HasPrefix(field, "-") {
+		if strings.HasPrefix(field, "-") {
 			switch fields[0] {
 			case "git":
 				if field == "--oneline" || field == "--grep" {
@@ -98,6 +98,10 @@ func ordinaryDelegationArgument(command string) bool {
 		}
 		if len(field) > 1 && (field[0] == '\'' || field[0] == '"') && field[0] == field[len(field)-1] {
 			field = field[1 : len(field)-1]
+			// Shell quoting does not stop a program interpreting options.
+			if strings.HasPrefix(field, "-") {
+				return false
+			}
 		}
 		if !delegationDataWord.MatchString(field) {
 			return false
