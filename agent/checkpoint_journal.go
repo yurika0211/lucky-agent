@@ -293,6 +293,8 @@ func copyCheckpointField(dst, src *durableCheckpoint, field string) {
 		dst.Batch = src.Batch
 	case "tokens":
 		dst.Tokens = src.Tokens
+	case "usage_meter":
+		dst.Meter = src.Meter.clone()
 	case "candidate":
 		dst.Candidate = src.Candidate
 	case "reasoning":
@@ -596,7 +598,7 @@ var checkpointStateFields = []string{
 	"progress", "observe_only_batches", "memory_synthesis", "batch", "tokens", "candidate",
 	"reasoning", "verification", "last_results", "last_result_digests",
 	"repeat_signatures", "no_progress", "model_stalls", "continuation",
-	"summary", "summarized_through", "shell",
+	"summary", "summarized_through", "shell", "usage_meter",
 }
 
 func checkpointFieldJSON(cp *durableCheckpoint, field string) string {
@@ -639,5 +641,6 @@ func cloneCheckpoint(cp *durableCheckpoint) durableCheckpoint {
 	out.RepeatSignatures = append([]string(nil), cp.RepeatSignatures...)
 	out.Verification = cloneVerification(cp.Verification)
 	out.Shell = cloneShell(cp.Shell)
+	out.Meter = cp.Meter.clone()
 	return out
 }

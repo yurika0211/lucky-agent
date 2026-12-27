@@ -36,5 +36,6 @@ func (s *streamConvergenceState) stampAssistant(msg *provider.Message) {
 	}
 	msg.DurationMS = s.roundDurationMS()
 	msg.TTFTMS = s.roundTTFTMS()
+	msg.RunID = s.runID
 	msg.Usage = assistantUsage(s.roundUsage)
 }

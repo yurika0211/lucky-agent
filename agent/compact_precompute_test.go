@@ -966,13 +966,13 @@ func TestLoopRuntimeRecordsMeasurementWithoutUsage(t *testing.T) {
 	messages := []provider.Message{{Role: "user", Content: "stay"}}
 	snap := providerSnapshot{provider: agent.provider, model: "grok"}
 
-	recordRuntimeUsage(runtime, "loop-session", nil, 0, false)
+	recordRuntimeUsage(runtime, "loop-session", &LoopResult{}, false)
 	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", 100, 100, messages, snap)
 	if precomputedJobOf(agent, "loop-session") != nil {
 		t.Fatal("incomplete loop runtime usage recorded a measurement")
 	}
 
-	recordRuntimeUsage(runtime, "loop-session", nil, 0, true)
+	recordRuntimeUsage(runtime, "loop-session", &LoopResult{}, true)
 	agent.maybeStartCompactPrecompute(context.Background(), "loop-session", "anchor", 100, 100, messages, snap)
 	defer agent.waitPrecompute("loop-session")
 	if precomputedJobOf(agent, "loop-session") == nil {

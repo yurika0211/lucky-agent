@@ -21,11 +21,13 @@ import (
 // executionMetrics holds counts that runtime Metrics has no labels for.
 // Restart clears it. Labels are route, result, and token type only.
 type executionMetrics struct {
+	commits    usageCommits
 	mu         sync.Mutex
 	loopStops  map[string]*atomic.Int64
 	saves      map[string]*atomic.Int64
 	cron       map[string]*atomic.Int64
 	autonomy   map[string]*atomic.Int64
+	total      atomic.Int64
 	prompt     atomic.Int64
 	completion atomic.Int64
 	ttft       *latencyHistogram
@@ -189,14 +191,14 @@ func recordRuntimeLoopStop(runtime any, reason string) {
 	}
 }
 
-func recordRuntimeUsage(runtime any, sessionID string, usage *provider.TokenUsage, ttftMS int64, completed bool) {
-	if !completed {
+func recordRuntimeUsage(runtime any, sessionID string, result *LoopResult, completed bool) {
+	if !completed || result == nil {
 		return
 	}
 	if owner, ok := runtime.(interface {
-		recordUsageAndTTFT(string, *provider.TokenUsage, int64)
+		recordTurnUsage(string, string, *provider.TokenUsage, int64, bool)
 	}); ok {
-		owner.recordUsageAndTTFT(sessionID, usage, ttftMS)
+		owner.recordTurnUsage(sessionID, result.UsageKey, result.Usage, result.LastTTFT, result.UsageIncomplete)
 	}
 }
 
@@ -250,8 +252,32 @@ func (a *Agent) startProviderSpan(ctx context.Context, name string) (context.Con
 }
 
 func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage, ttftMS int64) {
+	a.recordTurnUsage(sessionID, "", usage, ttftMS, false)
+}
+
+func (a *Agent) recordTurnUsage(sessionID, key string, usage *provider.TokenUsage, ttftMS int64, partial bool) {
 	if a == nil {
 		return
+	}
+	m := a.executionMetrics()
+	id := key
+	if key != "" {
+		c := &m.commits
+		c.Lock()
+		defer c.Unlock()
+		if c.keys == nil {
+			var home string
+			if a.cfg != nil && a.usageLedger != nil {
+				home = a.cfg.HomeDir()
+			}
+			c.load(home)
+		}
+		if _, ok := c.keys[key]; ok {
+			return
+		}
+		if partial || usage == nil {
+			id += "-partial"
+		}
 	}
 	// A finished provider round is a measurement even when the provider reports
 	// no token counts. Cache warmth depends on when the last response completed,
@@ -259,8 +285,14 @@ func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage,
 	// The session id is passed in rather than read from a shared field, so two
 	// sessions cannot overwrite each other's measurement.
 	a.recordMeasuredPromptUsage(sessionID, usage)
-	m := a.executionMetrics()
 	if usage != nil {
+		total := usage.TotalTokens
+		if total == 0 {
+			total = usage.InputTokens + usage.OutputTokens
+		}
+		if total > 0 {
+			m.total.Add(int64(total))
+		}
 		if usage.InputTokens > 0 {
 			m.prompt.Add(int64(usage.InputTokens))
 		}
@@ -271,18 +303,18 @@ func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage,
 	if ttftMS > 0 {
 		m.ttft.observe(time.Duration(ttftMS) * time.Millisecond)
 	}
-	a.recordUsageLedger(sessionID, usage, ttftMS)
+	if a.recordUsageLedger(sessionID, id, usage, ttftMS) {
+		m.commits.remember(key)
+	}
 }
 
-func (a *Agent) recordUsageLedger(sessionID string, usage *provider.TokenUsage, ttftMS int64) {
-	if a == nil {
-		return
-	}
+func (a *Agent) recordUsageLedger(sessionID, id string, usage *provider.TokenUsage, ttftMS int64) bool {
 	ledger := a.ensureUsageLedger()
 	if ledger == nil {
-		return
+		return true
 	}
 	rec := metrics.UsageRecord{
+		ID:        id,
 		Timestamp: time.Now().UTC(),
 		SessionID: strings.TrimSpace(sessionID),
 		Provider:  a.usageProviderName(),
@@ -307,7 +339,9 @@ func (a *Agent) recordUsageLedger(sessionID string, usage *provider.TokenUsage, 
 	}
 	if err := ledger.Append(rec); err != nil {
 		logger.Debug("append usage ledger failed", "error", err)
+		return false
 	}
+	return true
 }
 
 func (a *Agent) usageProviderName() string {
@@ -370,7 +404,7 @@ func (a *Agent) UsageInsights(q metrics.UsageInsightsQuery) metrics.UsageInsight
 		if m := a.executionMetrics(); m != nil {
 			totals.PromptTokens = m.prompt.Load()
 			totals.CompletionTokens = m.completion.Load()
-			totals.TotalTokens = totals.PromptTokens + totals.CompletionTokens
+			totals.TotalTokens = m.total.Load()
 		}
 	}
 	return metrics.UsageInsightsReport{

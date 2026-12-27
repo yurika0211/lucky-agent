@@ -378,6 +378,8 @@ LoopResult 描述一次 Agent Loop 执行完成后的结果摘要。
 type LoopResult struct {
 	foregroundInput   *UserTurnInput
 	foregroundControl bool
+	UsageKey          string // opaque reconciliation key shared by all views of this run
+	UsageIncomplete   bool
 	Verified          bool
 	Verification      string
 	Response          string               // 最终回复
@@ -572,6 +574,10 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	defer span.End()
 	defer func() {
 		recordRuntimeLoopStop(l.runtime, loopStopReason(err, ""))
+		// All successful synchronous paths, including a resumed checkpoint,
+		// cross this boundary once. The outer Chat wrapper must not record it again.
+		completed := err == nil && ctx.Err() == nil && result != nil && result.State == StateDone && !result.foregroundControl
+		recordRuntimeUsage(l.runtime, sessionID, result, completed)
 	}()
 
 	if loopCfg.Execution != nil {
@@ -658,14 +664,10 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 			attribute.Int64("agent.duration_ms", time.Since(startAt).Milliseconds()),
 		)
 		logger.Info("agent loop finished", fields...)
-		// A provider error or a cancelled context returns before this line.
-		// Only a finished answer refreshes the compact measurement.
-		if result != nil && err == nil && (ctx == nil || ctx.Err() == nil) {
-			recordRuntimeUsage(l.runtime, sessionID, result.Usage, result.LastTTFT, true)
-		}
 	}()
 
 	result = &LoopResult{
+		UsageKey:          usageKey(runKeyPrefix, sessionID, loopCfg.RunID),
 		State:             StateReason,
 		Profile:           profile.Profile,
 		ProfileSource:     profile.Source,
@@ -745,19 +747,9 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 			return result, fmt.Errorf("loop iteration %d: %w", i+1, err)
 		}
 
-		result.TokensUsed += resp.TokensUsed
-		var roundUsage *provider.TokenUsage
-		if resp.Usage != nil || resp.TokensUsed > 0 {
-			if result.Usage == nil {
-				result.Usage = &provider.TokenUsage{}
-			}
-			result.Usage.AddResponse(resp)
-			roundUsage = &provider.TokenUsage{}
-			roundUsage.AddResponse(resp)
-		}
+		result.observeRoundUsage(resp)
 		textcall.ApplyToResponse(resp, loopCfg.DisabledTools)
 		result.LastRound = measuredMillis(time.Since(roundStarted))
-		result.RoundUsage = roundUsage
 		if synthesizeAtLimit && (len(resp.ToolCalls) > 0 || strings.TrimSpace(resp.Content) == "") {
 			return result, finalizer.Finalize(iterationLimitFallback(result.ToolCalls), "")
 		}
@@ -1084,6 +1076,7 @@ func (a *Agent) processToolCallBatch(
 			ReasoningContent: resp.ReasoningContent,
 			ToolCalls:        resp.ToolCalls,
 			DurationMS:       roundMS,
+			RunID:            loopCfg.RunID,
 			Usage:            assistantUsage(result.RoundUsage),
 		}); err != nil {
 			loopState.sessionErr = err
@@ -2151,4 +2144,20 @@ func (a *Agent) ParallelSummarize(messages []provider.Message) ([]provider.Messa
 	newMessages = append(newMessages, conversationMsgs[startIdx:]...)
 
 	return newMessages, nil
+}
+
+func (result *LoopResult) observeRoundUsage(resp *provider.Response) {
+	result.TokensUsed += resp.TokensUsed
+	var roundUsage *provider.TokenUsage
+	if resp.Usage != nil || resp.TokensUsed > 0 {
+		if result.Usage == nil {
+			result.Usage = &provider.TokenUsage{}
+		}
+		result.Usage.AddResponse(resp)
+		roundUsage = &provider.TokenUsage{}
+		roundUsage.AddResponse(resp)
+	}
+	result.RoundUsage = roundUsage
+	result.UsageIncomplete = result.UsageIncomplete || roundUsage == nil
+
 }
