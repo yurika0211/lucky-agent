@@ -468,6 +468,7 @@ func (a *Agent) runLoopWithProviderSnapshot(ctx context.Context, sess *session.S
 	if runner == nil {
 		return nil, fmt.Errorf("loop runtime not initialized")
 	}
+	ctx = a.retrievalContext(ctx, sess, loopCfg.Source, turnInput.Scope)
 	return runner.RunWithProviderSnapshot(ctx, sess, turnInput, loopCfg, turnProvider)
 }
 

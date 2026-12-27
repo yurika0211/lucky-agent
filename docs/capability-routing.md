@@ -151,6 +151,33 @@ Agent 在 INFO 级别输出检索汇总。无需新增模型请求，不修改�
 
 新增事件仅记录固定枚举、进程内序号、计数和时长，不记录查询、内容、条目名称或 ID、向量、路径、模型自定义字符串、工具参数、密钥和错误正文。无需启用向量服务的请求日志。使用隔离的两维向量和聊天模拟端点可运行 `GOWORK=off go test -mod=readonly -tags=e2e -run '^TestLauncherRetrievalObservation$' ./e2e`。核心回归和 JSON 序列化微基准在 `agent/` 下运行 `GOWORK=off go test -mod=readonly -run '^TestRetrievalObservation' -bench '^BenchmarkRetrievalObservation$' -benchmem .`。
 
+### 给本机会话诊断工具的只读快照
+
+安装、信任并启用支持快照协议 v1 的本地 `luckyagent-ops` 后，已授权的当前会话可用一次
+`usage_diagnose({"detail":"observability"})` 查看近期样本。工具名称、发现、审批、沙箱和工具
+Schema 保持原样。该接口不扫描日志、写入用量账本、访问外部服务或执行额外模型请求。
+
+- 以宿主进程的 `LUCKYAGENT_OPS_USAGE_SCOPE` 为上限。缺少授权时拒绝。`session` 必须设置
+  `LUCKYAGENT_OPS_USAGE_SESSION_ID`，可同时绑定 `LUCKYAGENT_OPS_USAGE_CONNECTION_ID`。
+  共享 Agent 内即使设置 `instance`，工具也只能读本轮会话。独立运维进程的权限保持原状。
+- 同步和流式入口根据会话管理器的活动对象、入口和可选连接归属分区。会话删除重建后即使 ID
+  重复也不能继承旧样本。仅接收单主体 CLI、HTTP 和 WebSocket；群聊、渠道发送者、插件子调用、
+  未知入口和冲突的过滤条件拒绝。宿主必须先完成来访者及会话授权，不能把客户端给出的 ID 当成授权。
+- 连接归属由已完成鉴权的适配器调用 `Agent.WithRetrievalConnection(ctx, opaqueID, owner, execution)` 传入。HTTP 仅保留会话级样本。
+  WebSocket 需要适配器传递服务端生成的连接 ID 和已验证的会话对象，并发执行时需传递对应副本。
+  缺少此绑定则拒绝查询。禁止用来源名、地址、消息参数或日志时序猜测连接。
+- 仅采集本节定义的 `retrieval summary` 计数、固定标签、时间和进程内调用序号，沿用 INFO
+  和采样开关。每个 Agent 的内存环最多保留 512 个样本，每次最多返回对应范围最近 24 小时内
+  的 128 条供插件按查询时间过滤。重启清空，保留范围以外的事件无法补算。该上限独立于账本窗口。
+  无可靠样本返回 `missing_source`，窗口内无匹配为 `no_matching_records`，超时未完成的向量指标为空。
+- 仅为受信、声明支持 v1 的本地 stdio 插件生成临时密钥。审批后发送一次性认证加密的参数和样本，
+  插件复核授权、范围和时效。密钥不写入清单或存储。连接替换或旧报文无法取得其他会话数据。
+  不分摊共享 embedding 批次，不将检索样本视作模型请求或计费记录。
+
+可设置 `LH_TEST_OPS_ROOT` 指向已审查的候选插件源码，在 `agent/` 内执行
+`GOWORK=off go test -mod=readonly -run '^TestRetrievalSnapshot' .`。
+测试使用临时宿主、合成会话、回环向量服务和本地 stdio 插件。未提供路径时跳过跨仓测试。
+
 ### 凭据模板
 
 工厂可见且获批后，`search_service` 先尝试精确匹配。可选的语义回退复用同一回环模型和限流队列，文档使用独立内存索引 `credential-recipes-v1`。日志中 `operation=credential_find` 记录向量阶段的计数、状态和耗时。不会记录服务、用途、凭据引用、问题文本或 URL。详见[本机浏览器授权与凭据查找](tools/basic/create_ephemeral_credential_tool.md#本机浏览器授权)。

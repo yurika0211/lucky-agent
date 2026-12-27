@@ -249,6 +249,12 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		if err := attempt.validate(ctx, a); err != nil {
 			return detailedToolExecutionResult{}, err
 		}
+		if attempt.original.Name == opsTool && attempt.original.Source == opsServer {
+			args, err = a.opsArguments(ctx, sess, source, args)
+			if err != nil {
+				return detailedToolExecutionResult{}, err
+			}
+		}
 		attempt.dispatched = true
 	}
 	if sc != nil {

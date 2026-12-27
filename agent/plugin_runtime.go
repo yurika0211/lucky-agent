@@ -211,7 +211,7 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 		}
 		if item.Entry.Trusted {
 			for name, server := range bundle.MCPServers {
-				runtime.mcpServers[pluginResourceName(bundle.Manifest.Name+"."+name)] = mcpclient.ServerConfig{Transport: server.Transport, URL: server.URL, Command: server.Command, Args: server.Args, Env: server.Env, CWD: server.CWD, CredentialRef: server.CredentialRef, TimeoutSeconds: server.TimeoutSeconds, Disabled: server.Disabled}
+				runtime.mcpServers[pluginResourceName(bundle.Manifest.Name+"."+name)] = configureOpsSnapshot(bundle.Manifest.Name, name, mcpclient.ServerConfig{Transport: server.Transport, URL: server.URL, Command: server.Command, Args: server.Args, Env: server.Env, CWD: server.CWD, CredentialRef: server.CredentialRef, TimeoutSeconds: server.TimeoutSeconds, Disabled: server.Disabled})
 			}
 		}
 	}
