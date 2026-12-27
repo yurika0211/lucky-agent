@@ -333,10 +333,13 @@ func TestIntentModelFailuresFallBackWithPrefix(t *testing.T) {
 }
 
 func TestIntentModelCanceledParentIsNotTimeout(t *testing.T) {
-	a, cfg, _ := intentModelHarness(t, func(ctx context.Context) (*provider.Response, error) { return nil, ctx.Err() })
+	a, cfg, seen := intentModelHarness(t, func(ctx context.Context) (*provider.Response, error) { return nil, ctx.Err() })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	got := a.classifyRequestProfileWithModel(ctx, intentRoutingInput{Text: "随便一句"}, cfg, providerSnapshot{provider: a.provider})
+	if len(*seen) != 0 {
+		t.Errorf("canceled turn made %d classifier calls", len(*seen))
+	}
 	if !strings.HasPrefix(got.Source, intentFallbackSourcePrefix) {
 		t.Fatalf("got %+v", got)
 	}

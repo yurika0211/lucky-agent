@@ -120,15 +120,20 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 		return classifyRequestProfile(text, cfg)
 	}
 
+	if ctx.Err() != nil {
+		a.recordIntentRoute("fallback_canceled", 0, 0)
+		return intentFallbackDecision(text, cfg)
+	}
+
 	// A repeated routing context is a repeated question: the answer cannot have
 	// changed within the TTL, and the classifier sits before the first token.
 	// The lookup happens before any provider work, which costs ~250us by itself.
 	user := routing.render()
-	cacheable := snapshot.valid() && a.cfg != nil
+	cacheable := a.cfg != nil && a.registry != nil
 	cacheKey := ""
 	if cacheable {
-		cacheKey = intentCacheKey(snapshot.model, classifierEffort, user)
-		if entry, ok := a.intentCache().get(cacheKey, time.Now()); ok {
+		cacheKey = intentCacheKey(snapshot, classifierEffort, user)
+		if entry, ok := a.intentCache().get(cacheKey, time.Now()); ok && snapshot.matchesConfiguredProvider(a.cfg.Get().LlmProvider.Name) {
 			a.recordIntentRoute("cache_hit", 0, 0)
 			return RequestProfileDecision{Profile: entry.profile, Source: intentCacheSource, Confidence: entry.confidence}
 		}
@@ -180,9 +185,7 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 	a.recordIntentRoute(result, time.Since(started), tokens)
 	profile := parsed.Profile
 	if profile == "" {
-		decision := classifyRequestProfile(text, cfg)
-		decision.Source = intentFallbackSourcePrefix + decision.Source
-		return decision
+		return intentFallbackDecision(text, cfg)
 	}
 	// long_task is reserved for an explicit Execution or Foreground caller.
 	// This function already returned before the model call in those cases.
@@ -200,6 +203,12 @@ func (a *Agent) classifyRequestProfileWithModel(ctx context.Context, input inten
 	}
 	decision := RequestProfileDecision{Profile: profile, Source: intentModelSource, Confidence: float32(*parsed.Confidence)}
 	a.rememberIntent(cacheable, cacheKey, decision)
+	return decision
+}
+
+func intentFallbackDecision(text string, cfg LoopConfig) RequestProfileDecision {
+	decision := classifyRequestProfile(text, cfg)
+	decision.Source = intentFallbackSourcePrefix + decision.Source
 	return decision
 }
 
