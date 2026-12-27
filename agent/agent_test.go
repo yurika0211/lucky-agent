@@ -4701,9 +4701,26 @@ func TestAgent_MsgGateway(t *testing.T) {
 	}
 }
 
+func TestSessionManagerFixtureIsolated(t *testing.T) {
+	// Keep even a regressed relative path inside test-owned storage.
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	first, second := mustSessionManager(t), mustSessionManager(t)
+	if first.Dir() == second.Dir() {
+		t.Fatal("session managers share their backing directory")
+	}
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("session manager polluted the working directory: %v", entries)
+	}
+}
+
 func mustSessionManager(t *testing.T) *session.Manager {
 	t.Helper()
-	mgr, err := session.NewManager("test-agent")
+	mgr, err := session.NewManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("create session manager: %v", err)
 	}
