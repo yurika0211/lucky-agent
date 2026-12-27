@@ -46,6 +46,9 @@ type systemPromptOptions struct {
 	// turnProvider, when valid, supplies the immutable provider metadata for
 	// the current request. A zero value keeps the legacy config-based behavior.
 	turnProvider providerSnapshot
+	// Only the planner budgets the rendered request. Cache keys and other
+	// callers still see the complete, sanitized manual.
+	fitManual func(body string, render func(string) string) string
 }
 
 /*
@@ -66,7 +69,7 @@ func (a *Agent) buildSystemPromptWithOptions(sess *session.Session, opts systemP
 	parts := make([]string, 0, 16)
 	toolNames := a.enabledToolNamesExcept(opts.DisabledTools)
 	manualPath := a.findLuckyAgentManualPath(sess)
-	manualBlock := a.loadLuckyAgentManualPrompt(manualPath)
+	manualBody := loadLuckyAgentManualBody(manualPath)
 	contextBlock := ""
 	if !opts.OmitProjectContext {
 		contextBlock = a.buildContextFilesPromptExcluding(sess, manualPath)
@@ -118,11 +121,11 @@ func (a *Agent) buildSystemPromptWithOptions(sess *session.Session, opts systemP
 			parts = append(parts, mr)
 		}
 	}
-	if (manualBlock != "" || contextBlock != "") && a.buildSupplementaryContextIntroBlock() != "" {
-		parts = append(parts, a.buildSupplementaryContextIntroBlock())
-	}
-	if manualBlock != "" {
-		parts = append(parts, manualBlock)
+	supplementaryIndex := len(parts)
+	intro := ""
+	if manualBody != "" || contextBlock != "" {
+		intro = a.buildSupplementaryContextIntroBlock()
+		parts = append(parts, intro, "") // Reserve the manual's slot before the runtime policies.
 	}
 	if contextBlock != "" {
 		parts = append(parts, contextBlock)
@@ -146,7 +149,20 @@ func (a *Agent) buildSystemPromptWithOptions(sess *session.Session, opts systemP
 		parts = append(parts, hint)
 	}
 
-	return strings.TrimSpace(strings.Join(utils.FilterNonEmptyTrimmed(parts), "\n\n"))
+	render := func(body string) string {
+		if manualBody != "" {
+			parts[supplementaryIndex] = intro
+			if body == "" && contextBlock == "" {
+				parts[supplementaryIndex] = ""
+			}
+			parts[supplementaryIndex+1] = formatLuckyAgentManualPrompt(manualPath, body)
+		}
+		return strings.TrimSpace(strings.Join(utils.FilterNonEmptyTrimmed(parts), "\n\n"))
+	}
+	if manualBody != "" && opts.fitManual != nil {
+		return opts.fitManual(manualBody, render)
+	}
+	return render(manualBody)
 }
 
 func getPromptLoader() *prompt.Loader {
@@ -684,22 +700,23 @@ luckyAgentManualRuneLimit 是常驻手册块的长度上限（按 rune 计）。
 const luckyAgentManualRuneLimit = 40000
 
 func (a *Agent) loadLuckyAgentManualPrompt(manualPath string) string {
+	return formatLuckyAgentManualPrompt(manualPath, loadLuckyAgentManualBody(manualPath))
+}
+
+func loadLuckyAgentManualBody(manualPath string) string {
 	if manualPath == "" {
 		return ""
 	}
-
 	return cachedPromptBlock(manualPath, "manual", func(base, raw string) string {
-		content := sanitizeContextContent(raw, base)
-		content = strings.TrimSpace(content)
-		if content == "" {
-			return ""
-		}
-		content = compactPromptExcerpt(content, luckyAgentManualRuneLimit)
-		if content == "" {
-			return ""
-		}
-		return fmt.Sprintf("LuckyAgent manual (%s, excerpt):\n%s\nRead the full manual from the memory vault when a task depends on a rule that is not in this excerpt.", base, content)
+		return compactPromptExcerpt(sanitizeContextContent(raw, base), luckyAgentManualRuneLimit)
 	})
+}
+
+func formatLuckyAgentManualPrompt(manualPath, body string) string {
+	if body == "" {
+		return ""
+	}
+	return fmt.Sprintf("LuckyAgent manual (%s, excerpt):\n%s\nRead the full manual from the memory vault when a task depends on a rule that is not in this excerpt.", filepath.Base(manualPath), body)
 }
 
 /*
