@@ -283,6 +283,8 @@ func applyCheckpointState(cp *durableCheckpoint, state *durableCheckpoint, chang
 
 func copyCheckpointField(dst, src *durableCheckpoint, field string) {
 	switch field {
+	case "progress":
+		dst.Progress = src.Progress.clone()
 	case "observe_only_batches":
 		dst.ObserveOnlyBatches = src.ObserveOnlyBatches
 	case "memory_synthesis":
@@ -291,6 +293,8 @@ func copyCheckpointField(dst, src *durableCheckpoint, field string) {
 		dst.Batch = src.Batch
 	case "tokens":
 		dst.Tokens = src.Tokens
+	case "usage_meter":
+		dst.Meter = src.Meter.clone()
 	case "candidate":
 		dst.Candidate = src.Candidate
 	case "reasoning":
@@ -591,10 +595,10 @@ func changedCheckpointFields(prev, next *durableCheckpoint) []string {
 }
 
 var checkpointStateFields = []string{
-	"observe_only_batches", "memory_synthesis", "batch", "tokens", "candidate",
+	"progress", "observe_only_batches", "memory_synthesis", "batch", "tokens", "candidate",
 	"reasoning", "verification", "last_results", "last_result_digests",
 	"repeat_signatures", "no_progress", "model_stalls", "continuation",
-	"summary", "summarized_through", "shell",
+	"summary", "summarized_through", "shell", "usage_meter",
 }
 
 func checkpointFieldJSON(cp *durableCheckpoint, field string) string {
@@ -629,6 +633,7 @@ func sharedMessagePrefix(prev, next []provider.Message) int {
 
 func cloneCheckpoint(cp *durableCheckpoint) durableCheckpoint {
 	out := *cp
+	out.Progress = cp.Progress.clone()
 	out.Messages = append([]provider.Message(nil), cp.Messages...)
 	out.Pending = append([]durablePendingCall(nil), cp.Pending...)
 	out.LastResults = cloneStringMap(cp.LastResults)
@@ -636,5 +641,6 @@ func cloneCheckpoint(cp *durableCheckpoint) durableCheckpoint {
 	out.RepeatSignatures = append([]string(nil), cp.RepeatSignatures...)
 	out.Verification = cloneVerification(cp.Verification)
 	out.Shell = cloneShell(cp.Shell)
+	out.Meter = cp.Meter.clone()
 	return out
 }

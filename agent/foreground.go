@@ -352,7 +352,7 @@ func (a *Agent) finishForegroundMemory(sess *session.Session, input UserTurnInpu
 		a.metrics.RecordChatRequest()
 	}
 	if result != nil && result.State == StateDone {
-		a.recordUsageAndTTFT(sessionIDOf(sess), result.Usage, result.LastTTFT)
+		a.recordTurnUsage(sessionIDOf(sess), result.UsageKey, result.Usage, result.LastTTFT, result.UsageIncomplete)
 	}
 }
 
@@ -417,8 +417,8 @@ func (a *Agent) foregroundModelCall(ctx context.Context, messages []provider.Mes
 				resp.FinishReason = chunk.FinishReason
 			}
 			if chunk.Usage != nil {
-				resp.Usage = chunk.Usage
-				resp.TokensUsed = chunk.Usage.TotalTokens
+				resp.Usage = provider.MergeUsageDetails(resp.Usage, chunk.Usage)
+				resp.TokensUsed = resp.Usage.TotalTokens
 			}
 			if !chunk.Done {
 				continue

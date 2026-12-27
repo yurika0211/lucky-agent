@@ -477,7 +477,7 @@ func prioritizeFunctionTools(tools []map[string]any, preferred []string) []map[s
 	matched := make([]entry, 0, len(preferred))
 	rest := make([]entry, 0, len(tools))
 	for _, t := range tools {
-		name := functionToolName(t)
+		name := functionToolNameFromSchema(t)
 		if order, ok := preferredSet[name]; ok {
 			matched = append(matched, entry{tool: t, name: name, order: order})
 		} else {
@@ -497,39 +497,6 @@ func prioritizeFunctionTools(tools []map[string]any, preferred []string) []map[s
 		result = append(result, e.tool)
 	}
 	return result
-}
-
-func functionToolName(toolSpec map[string]any) string {
-	if toolSpec == nil {
-		return ""
-	}
-	fn, ok := toolSpec["function"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	name, _ := fn["name"].(string)
-	return strings.TrimSpace(name)
-}
-
-func relaxForcedSkillToolChoice(messages []provider.Message, opts provider.CallOptions) provider.CallOptions {
-	tc, ok := opts.ToolChoice.(map[string]any)
-	if !ok {
-		return opts
-	}
-	fn, ok := tc["function"].(map[string]any)
-	if !ok {
-		return opts
-	}
-	name, _ := fn["name"].(string)
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return opts
-	}
-	if !hasUsedToolInMessages(messages, name) {
-		return opts
-	}
-	opts.ToolChoice = "auto"
-	return opts
 }
 
 func hasUsedToolInMessages(messages []provider.Message, toolName string) bool {

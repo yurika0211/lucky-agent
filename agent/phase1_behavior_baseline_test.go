@@ -262,6 +262,15 @@ func phase1AgentWithTool(t *testing.T, toolName string, perm tool.PermissionLeve
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fixture owns this manager. Agents constructed from phase1Inputs
+	// borrow it and register their own cleanup later (LIFO).
+	if closer, ok := any(mgr).(interface{ Close() error }); ok {
+		t.Cleanup(func() {
+			if err := closer.Close(); err != nil {
+				t.Errorf("close session index: %v", err)
+			}
+		})
+	}
 	probe := &phase1ProbeProvider{}
 	registry := tool.NewRegistry()
 	double := &phase1ToolDouble{}
