@@ -20,3 +20,17 @@ i=0; while [ $i -lt 400 ]; do printf 'build step %04d: checking example package 
 ```
 
 对上述 19,600 字节输出的三个字段分别用 tiktoken 的 cl100k_base 编码并取长度。采样时启动 60 → 31，通知 2463 → 40，默认状态 2468 → 43。仅启动加通知 2523 → 71，另读一次默认状态合计 4991 → 114。显式读取同一页 offset=18944、limit=256 时 120 → 150，因 UUID 与 total_bytes 元数据增加。不同 UUID 会引起小幅波动。这些是实测文本 token，未包含系统提示、工具定义、历史重发和计费开销，也没有把旧的内部轮询算作模型调用。
+
+### 按提交复跑
+
+用两个本地检出目录分别指向基线 9e52bfa 和本 PR。以下命令在候选检出根目录运行。capture 适用于带 Go、CGO 的 Linux 环境，使用 go test 的只读 overlay，不改动被测检出。输出路径须尚不存在。count 需要安装 tiktoken 并能使用 cl100k_base，可以拷贝样本到另一台装有该库的电脑计数。
+
+~~~sh
+python3 scripts/benchmark-terminal.py capture /path/to/baseline /tmp/terminal-before.json
+python3 scripts/benchmark-terminal.py capture . /tmp/terminal-after.json
+python3 scripts/benchmark-terminal.py count /tmp/terminal-before.json /tmp/terminal-after.json
+~~~
+
+每行先列文件名、启动耗时及收到结束通知的总耗时（毫秒），再列各字段的 token 数。两份样本均只包含合成命令的结果，不需要真实会话数据。
+
+使用这份脚本单独复跑时，基线和候选均在 1 ms 收到任务 ID，总耗时分别为 2280 ms 和 2037 ms。基线启动加结束通知仍为 2523 token，候选为 77 token；计入一次默认读取分别为 4991 和 123。等长诊断页分别为 120 和 153。结果因任务 ID 变化而略有不同。
