@@ -3,7 +3,7 @@ module github.com/yurika0211/lucky-agent
 go 1.25.0
 
 require (
-	github.com/yurika0211/luckyagent-app v0.4.25-0.20261228121956-59d051b9b811
+	github.com/yurika0211/luckyagent-app v0.4.25-0.20261228142928-90ff84b20840
 	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227171746-c549f63e482b
 	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227181232-9db4354debdb
 )
