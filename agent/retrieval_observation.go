@@ -38,6 +38,7 @@ const (
 )
 
 type retrievalObservation struct {
+	scope              retrievalScope
 	trace, call, query uint64
 	domain, operation  string
 	started            time.Time
@@ -89,6 +90,9 @@ func beginRetrieval(ctx context.Context, op string, engine *localEmbedding) (*re
 	}
 	o := &retrievalObservation{trace: trace, call: id, operation: op, domain: domain, index: lane,
 		started: time.Now(), reason: "not_run", state: "unchecked"}
+	if op == "capability_find" || domain == "memory" {
+		o.scope, _ = ctx.Value(retrievalScopeKey{}).(retrievalScope)
+	}
 	if sample != 2 {
 		o.query = retrievalSequence.Add(1)
 		o.queries = 1
@@ -279,4 +283,5 @@ func (o *retrievalObservation) emit(log *slog.Logger, err error) {
 		}
 	}
 	log.Info("retrieval summary", args...)
+	o.scope.record(args)
 }

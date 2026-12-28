@@ -631,6 +631,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 	loopCfg.SessionID = strings.TrimSpace(sess.ID)
 	ctx = sandbox.WithSnapshot(ctx, snapshot)
 	ctx = withRetrievalTrace(ctx)
+	ctx = a.retrievalContext(ctx, sess, loopCfg.Source, input.Scope)
 
 	events := make(chan ChatEvent, 64)
 

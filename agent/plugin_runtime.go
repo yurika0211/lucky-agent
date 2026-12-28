@@ -26,8 +26,8 @@ const pluginCategory tool.Category = "plugin"
 type pluginContextKey struct{}
 
 // pluginRuntime is one verified installation generation. A reload publishes a
-// different pointer and does not mutate this one (except mcpContributed, see
-// below).
+// different pointer. The catalog stays immutable after publication. The
+// contribution set and the optional sample buffer have separate locks.
 //
 // What a generation pin guarantees: a turn that enters through
 // RunLoopWithSessionInput carries the generation it started with in its
@@ -51,6 +51,9 @@ type pluginRuntime struct {
 	// not listed). Guarded by Agent.pluginMu; written once the catalog has been
 	// applied.
 	mcpContributed map[string]struct{}
+	// The private sample buffer and the stdio key share a lifetime. A reload
+	// never hands a subsequent plugin generation a prior generation's samples.
+	retrievalMetrics retrievalSamplesStore
 }
 
 func newPluginRuntime() *pluginRuntime {
@@ -211,7 +214,13 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 		}
 		if item.Entry.Trusted {
 			for name, server := range bundle.MCPServers {
-				runtime.mcpServers[pluginResourceName(bundle.Manifest.Name+"."+name)] = mcpclient.ServerConfig{Transport: server.Transport, URL: server.URL, Command: server.Command, Args: server.Args, Env: server.Env, CWD: server.CWD, CredentialRef: server.CredentialRef, TimeoutSeconds: server.TimeoutSeconds, Disabled: server.Disabled}
+				cfg := mcpclient.ServerConfig{
+					Transport: server.Transport, URL: server.URL, Command: server.Command, Args: server.Args,
+					Env: server.Env, CWD: server.CWD, CredentialRef: server.CredentialRef,
+					TimeoutSeconds: server.TimeoutSeconds, Disabled: server.Disabled,
+				}
+				id := pluginResourceName(bundle.Manifest.Name + "." + name)
+				runtime.mcpServers[id] = configureOpsSnapshot(bundle.Manifest.Name, name, cfg)
 			}
 		}
 	}
