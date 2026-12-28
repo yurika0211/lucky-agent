@@ -602,6 +602,7 @@ func newTestSession(t *testing.T) *session.Session {
 	if err != nil {
 		t.Fatalf("create session manager: %v", err)
 	}
+	releaseTestSessionManager(t, mgr)
 	sess := mgr.New()
 	return sess
 }
@@ -1078,6 +1079,7 @@ func TestAgent_SessionsWithConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
+	releaseTestSessionManager(t, sessMgr)
 	a := &Agent{sessions: sessMgr}
 
 	s := a.Sessions()
@@ -1385,6 +1387,7 @@ func TestChatWithSessionStreamPersistsToolContext(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewManager() error = %v", err)
 			}
+			releaseTestSessionManager(t, sessMgr)
 			sess := sessMgr.New()
 			memStore, err := memoryaestus.NewStore(t.TempDir())
 			if err != nil {
@@ -1496,6 +1499,7 @@ func TestChatWithSessionStreamTimeoutProducesFinalAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewManager() error = %v", err)
 			}
+			releaseTestSessionManager(t, sessMgr)
 			sess := sessMgr.New()
 			cfg, err := config.NewManagerWithDir(t.TempDir())
 			if err != nil {
@@ -1558,6 +1562,7 @@ func TestChatWithSessionStreamRejectsProviderStreamWithoutTerminal(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
+	releaseTestSessionManager(t, sessMgr)
 	sess := sessMgr.New()
 	cfg, err := config.NewManagerWithDir(t.TempDir())
 	if err != nil {
@@ -1611,6 +1616,7 @@ func TestChatWithSessionStreamSynthesizesAfterProviderInterruption(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
+	releaseTestSessionManager(t, sessMgr)
 	sess := sessMgr.New()
 	cfg, err := config.NewManagerWithDir(t.TempDir())
 	if err != nil {
@@ -4145,6 +4151,7 @@ func TestCronAgentModeDoesNotPolluteSessionsDirOnDiskOrRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("session.NewManager() restart error = %v", err)
 	}
+	releaseTestSessionManager(t, restarted)
 	for _, info := range restarted.ListInfo() {
 		if strings.HasPrefix(info.ID, "cron-exec-") {
 			t.Fatalf("restarted session manager loaded cron-exec session %q", info.ID)
@@ -4718,12 +4725,23 @@ func TestSessionManagerFixtureIsolated(t *testing.T) {
 	}
 }
 
+// Register after the directory cleanup so SQLite releases its files first.
+func releaseTestSessionManager(t *testing.T, manager *session.Manager) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close test session index: %v", err)
+		}
+	})
+}
+
 func mustSessionManager(t *testing.T) *session.Manager {
 	t.Helper()
 	mgr, err := session.NewManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("create session manager: %v", err)
 	}
+	releaseTestSessionManager(t, mgr)
 	return mgr
 }
 

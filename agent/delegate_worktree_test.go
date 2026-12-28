@@ -384,6 +384,7 @@ func newWorktreeTestAgent(t *testing.T, run func(context.Context, *session.Sessi
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseTestSessionManager(t, sessions)
 	registry := tool.NewRegistry()
 	agent := &Agent{
 		cfg:      mgr,

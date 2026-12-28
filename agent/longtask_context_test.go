@@ -31,6 +31,7 @@ func contextTestAgent(t *testing.T) (*Agent, *session.Session) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseTestSessionManager(t, sessions)
 	a := &Agent{cfg: mgr, tools: tool.NewRegistry(), sessions: sessions, soul: &soul.Soul{}, contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 8000, ReservedTokens: 2000, Strategy: contextx.TrimLowPriority}), contextEst: contextx.NewTokenEstimator(8000)}
 	a.gateway = tool.NewGateway(a.tools)
 	a.registerContextHistoryTool()
