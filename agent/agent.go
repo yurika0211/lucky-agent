@@ -49,7 +49,6 @@ type Agent struct {
 	lifecycle          *ResourceOwner
 	closeError         error
 	foregroundActive   sync.Map // session ID -> active caller; removed when the request ends
-	retrievalMetrics   retrievalSamplesStore
 	sessionCalls       sync.Map // *sessionCall -> active model/tool request
 	recaps             *recapService
 	loopMu             sync.Mutex

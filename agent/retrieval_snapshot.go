@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 	"weak"
@@ -26,6 +27,7 @@ import (
 const (
 	opsPlugin      = "luckyagent-ops"
 	opsServer      = opsPlugin + "." + opsPlugin
+	opsVersion     = "LUCKYAGENT_OPS_SNAPSHOT_VERSION"
 	opsKey         = "LUCKYAGENT_OPS_SNAPSHOT_KEY"
 	sampleCapacity = 512
 	snapshotLimit  = 128
@@ -136,7 +138,7 @@ func (s retrievalScope) record(args []any) {
 		switch k := args[i].(string); k {
 		case "call_id", "domain", "operation", "status", "vector_enabled", "vector_attempted",
 			"vector_participated", "vector_fallback", "vector_state", "vector_scored",
-			"vector_selected", "vector_only_selected", "query_cache", "doc_hits", "doc_misses",
+			"selected", "vector_selected", "vector_only_selected", "query_cache", "doc_hits", "doc_misses",
 			"doc_queued", "query_hits", "query_queued", "query_joined":
 			event[k] = args[i+1]
 		}
@@ -149,27 +151,47 @@ func (s retrievalScope) record(args []any) {
 // An opaque, authenticated snapshot stays private across that race and cannot
 // be fabricated by a model or an alternate tool route. Never persist the key.
 func configureOpsSnapshot(plugin, server string, cfg mcpclient.ServerConfig) mcpclient.ServerConfig {
-	if plugin != opsPlugin || server != opsPlugin || cfg.Kind() != "stdio" || cfg.Env["LUCKYAGENT_OPS_SNAPSHOT_VERSION"] != "1" {
+	// A manifest never chooses a generation key. Drop even case variants
+	// before checking the opt-in, including on legacy and unrelated servers.
+	cfg.Env = maps.Clone(cfg.Env)
+	for name := range cfg.Env {
+		if strings.EqualFold(name, opsKey) {
+			delete(cfg.Env, name)
+		}
+	}
+	if plugin != opsPlugin || server != opsPlugin || cfg.Kind() != "stdio" || cfg.Env[opsVersion] != "1" {
 		return cfg
 	}
-	cfg.Env = maps.Clone(cfg.Env)
 	key := make([]byte, 32)
 	rand.Read(key)
 	cfg.Env[opsKey] = base64.StdEncoding.EncodeToString(key)
 	return cfg
 }
 
-func (a *Agent) opsGeneration() string {
+// Check the published contribution as well as the original handshake. A
+// shadowing host server, a legacy manifest or a key alone never opts in.
+func (a *Agent) opsRuntime() *pluginRuntime {
 	a.pluginMu.RLock()
 	defer a.pluginMu.RUnlock()
 	p := a.plugins
 	if p == nil || !p.trusted[opsPlugin] {
-		return ""
+		return nil
 	}
 	if _, ok := p.mcpContributed[opsServer]; !ok {
-		return ""
+		return nil
 	}
-	return p.mcpServers[opsServer].Env[opsKey]
+	cfg := p.mcpServers[opsServer]
+	if cfg.Kind() != "stdio" || cfg.Env[opsVersion] != "1" || cfg.Env[opsKey] == "" {
+		return nil
+	}
+	return p
+}
+
+func (a *Agent) opsGeneration() string {
+	if p := a.opsRuntime(); p != nil {
+		return p.mcpServers[opsServer].Env[opsKey]
+	}
+	return ""
 }
 
 func authorizedOpsScope(id, connection string) bool {
@@ -187,7 +209,8 @@ func authorizedOpsScope(id, connection string) bool {
 func (a *Agent) retrievalContext(ctx context.Context, sess *session.Session, source string, scope TurnScope) context.Context {
 	// Always shadow a parent's context, even when the child is ineligible.
 	ctx = context.WithValue(ctx, retrievalScopeKey{}, retrievalScope{})
-	if sess == nil || a.sessions == nil || !opsID.MatchString(sess.ID) || a.opsGeneration() == "" {
+	runtime := a.opsRuntime()
+	if sess == nil || a.sessions == nil || !opsID.MatchString(sess.ID) || runtime == nil {
 		return ctx
 	}
 	if source == "" {
@@ -206,7 +229,7 @@ func (a *Agent) retrievalContext(ctx context.Context, sess *session.Session, sou
 	if owner == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, retrievalScopeKey{}, retrievalScope{&a.retrievalMetrics, weak.Make(owner), source, conn})
+	return context.WithValue(ctx, retrievalScopeKey{}, retrievalScope{&runtime.retrievalMetrics, weak.Make(owner), source, conn})
 }
 
 type opsSnapshot struct {
@@ -222,14 +245,19 @@ type opsSnapshot struct {
 // A process-wide grant is a ceiling. Even an instance grant never lets a
 // shared model tool choose a different session or connection.
 func (a *Agent) opsArguments(ctx context.Context, sess *session.Session, source string, args map[string]any) (map[string]any, error) {
-	generation := a.opsGeneration()
-	if generation == "" {
-		return args, nil
-	} // standalone or older plugin
 	scope, _ := ctx.Value(retrievalScopeKey{}).(retrievalScope)
+	runtime := a.opsRuntime()
+	if runtime == nil {
+		// Never downgrade an already scoped operation to a plaintext call.
+		if scope.store != nil {
+			return nil, errOpsScope
+		}
+		return args, nil
+	}
+	generation := runtime.mcpServers[opsServer].Env[opsKey]
 	p, ok := pluginPolicyFromContext(ctx)
 	owner, conn := a.retrievalOwner(ctx, sess, source)
-	if owner == nil || ctx.Err() != nil || scope.store != &a.retrievalMetrics || scope.session.Value() != owner ||
+	if owner == nil || ctx.Err() != nil || scope.store != &runtime.retrievalMetrics || scope.session.Value() != owner ||
 		scope.source != source || scope.connection != conn || !ok || p.Depth != 0 || p.Config.SessionID != sess.ID ||
 		(p.Config.Source != "" && p.Config.Source != source) || p.Scope.IsGroup() || p.Scope.ChatID != "" || p.Scope.SenderID != "" ||
 		(p.Scope.Platform != "" && p.Scope.Platform != source) {

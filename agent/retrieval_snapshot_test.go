@@ -189,11 +189,12 @@ func TestRetrievalSnapshotOpsStdio(t *testing.T) {
 	assertMissing := func(data map[string]any) {
 		t.Helper()
 		q := data["quality"].(map[string]any)["observability"].(map[string]any)
-		if q["status"] != "missing_source" {
+		if q["status"] != "missing_source" || q["source"] != "agent_session_snapshot" {
 			t.Fatal("foreign or fabricated observations")
 		}
 	}
 	assertMissing(diagnose(ctx, s))
+	testSnapshotApproval(t, a, ctx, s)
 	a.tools.Register(&tool.Tool{Name: "forecast", Enabled: true, Description: "CANARY rain"})
 	config, opts := capabilityFixture(t, "hello", a, LoopConfig{SessionID: s.ID, Source: "http"})
 	config.capabilities.recordSent(opts)
@@ -210,7 +211,7 @@ func TestRetrievalSnapshotOpsStdio(t *testing.T) {
 	raw, _ := json.Marshal(data["totals"])
 	obs := data["totals"].(map[string]any)["observability"].(map[string]any)
 	find := obs["capability_find"].(map[string]any)
-	if find["events"] != float64(2) || find["vector_participated"] != float64(1) || find["vector_only_selected"] != float64(1) || find["vector_fallback"] != float64(1) || find["query_hits"] != float64(1) {
+	if find["events"] != float64(2) || find["selected"] != float64(1) || find["vector_selected"] != float64(1) || find["vector_participated"] != float64(1) || find["vector_only_selected"] != float64(1) || find["vector_fallback"] != float64(1) || find["query_hits"] != float64(1) {
 		t.Fatalf("wrong search counters: %s", raw)
 	}
 	if obs["memory_retrieval"].(map[string]any)["vector_participated"] != nil {
@@ -221,6 +222,27 @@ func TestRetrievalSnapshotOpsStdio(t *testing.T) {
 	assertMissing(diagnose(snapshotContext(a, other, "conn-A"), other))
 	if _, err := a.executeToolWithSessionDetailedContext(ctx, opsTool, `{"scope":"instance"}`, true, s, "http"); !errors.Is(err, errOpsScope) {
 		t.Fatal("approved instance escalation")
+	}
+	// A fresh stdio generation must not inherit observations, even with
+	// the same live session and connection. A stale turn cannot be rewrapped.
+	previous := a.opsGeneration()
+	if err := a.ReloadPlugins(); err != nil {
+		t.Fatal(err)
+	}
+	if a.opsGeneration() == previous || a.opsGeneration() == "" {
+		t.Fatal("generation did not rotate")
+	}
+	if _, err := a.opsArguments(ctx, s, "http", nil); !errors.Is(err, errOpsScope) {
+		t.Fatal("stale context accepted")
+	}
+	fresh := snapshotContext(a, s, "conn-A")
+	assertMissing(diagnose(fresh, s))
+	if _, err := a.runCapability(fresh, pluginCallPolicy{Config: config}, "capability_find", `{"query":"forecast"}`, true, s, "http"); err != nil {
+		t.Fatal(err)
+	}
+	measured := diagnose(fresh, s)["totals"].(map[string]any)["observability"].(map[string]any)["capability_find"].(map[string]any)
+	if measured["selected"] != float64(1) || measured["vector_participated"] != float64(0) || measured["vector_selected"] != float64(0) || measured["vector_only_selected"] != float64(0) {
+		t.Fatal("exact match lost measured zeros or total selection")
 	}
 	testSnapshotTurn(t, a, false)
 	testSnapshotTurn(t, a, true)
@@ -266,13 +288,20 @@ func testSnapshotTurn(t *testing.T, a *Agent, stream bool) {
 	a.provider = p
 	s := a.sessions.New()
 	// Seed a prior observation under the exact same synthetic host handle.
-	seed := snapshotContext(a, s, "connection")
+	// Use the server-owned WS binding for stream and session-only HTTP for sync.
+	source := "http"
+	parent := context.Background()
+	if stream {
+		source = "websocket"
+		parent = a.WithRetrievalConnection(parent, "ws-1234567890123456789-1", s, s)
+	}
+	seed := a.retrievalContext(parent, s, source, TurnScope{})
 	o, _ := beginRetrieval(seed, "context", nil)
 	o.finish(nil)
-	ctx, cancel := context.WithTimeout(a.WithRetrievalConnection(context.Background(), "connection", s, s), 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	cfg := DefaultLoopConfig()
-	cfg.Source = "http"
+	cfg.Source = source
 	cfg.AutoApprove = true
 	cfg.MaxIterations = 3
 	input := TextUserTurnInput("Use " + opsTool + " to check retrieval metrics.")
@@ -288,5 +317,71 @@ func testSnapshotTurn(t *testing.T, a *Agent, stream bool) {
 	}
 	if !p.seen {
 		t.Fatalf("no diagnostic in provider follow-up, stream=%v", stream)
+	}
+}
+
+// A key in a manifest is untrusted input, even in an otherwise trusted bundle.
+// In particular the 0.2.0 config has no snapshot protocol declaration.
+func TestRetrievalSnapshotNegotiation(t *testing.T) {
+	const reserved = "synthetic-reserved-field"
+	for _, tc := range []struct {
+		name, version, transport   string
+		trusted, contributed, want bool
+	}{
+		{"legacy", "", "stdio", true, true, false},
+		{"future", "2", "stdio", true, true, false},
+		{"remote", "1", "http", true, true, false},
+		{"untrusted", "1", "stdio", false, true, false},
+		{"shadowed", "1", "stdio", true, false, false},
+		{"v1", "1", "stdio", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{opsKey: reserved, strings.ToLower(opsKey): reserved, "UNRELATED": "keep"}
+			if tc.version != "" {
+				env[opsVersion] = tc.version
+			}
+			cfg := configureOpsSnapshot(opsPlugin, opsPlugin, mcpclient.ServerConfig{Transport: tc.transport, Env: env})
+			if cfg.Env[opsKey] == reserved || cfg.Env[strings.ToLower(opsKey)] != "" || env[opsKey] != reserved || cfg.Env["UNRELATED"] != "keep" {
+				t.Fatal("reserved field handling")
+			}
+			a := &Agent{plugins: newPluginRuntime()}
+			a.plugins.mcpServers[opsServer] = cfg
+			a.plugins.trusted[opsPlugin] = tc.trusted
+			if tc.contributed {
+				a.plugins.mcpContributed = map[string]struct{}{opsServer: {}}
+			}
+			if got := a.opsGeneration() != ""; got != tc.want {
+				t.Fatalf("negotiated=%t want %t", got, tc.want)
+			}
+			if tc.version != "1" {
+				cfg.Env[opsKey] = reserved
+				if a.opsGeneration() != "" {
+					t.Fatal("published key bypassed version check")
+				}
+			}
+		})
+	}
+}
+
+func testSnapshotApproval(t *testing.T, a *Agent, ctx context.Context, s *session.Session) {
+	t.Helper()
+	for _, decision := range []string{"deny", "allow"} {
+		scoped, cancel := context.WithTimeout(ctx, 5*time.Second)
+		prompted := false
+		scoped = withHITLEmitter(scoped, func(event ChatEvent) {
+			if event.Approval == nil || event.Approval.SessionID != s.ID || event.Approval.Tool != opsTool {
+				t.Error("wrong approval scope")
+				return
+			}
+			prompted = true
+			if _, err := a.hitl.Resolve(event.Approval.RequestID, decision, ""); err != nil {
+				t.Error(err)
+			}
+		})
+		out, err := a.executeToolWithSessionDetailedContext(scoped, opsTool, `{"detail":"observability"}`, false, s, "http")
+		cancel()
+		if !prompted || (err == nil) != (decision == "allow") || (out.Metadata["mcp_result"] != nil) != (decision == "allow") {
+			t.Fatalf("wrong MCP approval outcome for %s", decision)
+		}
 	}
 }
