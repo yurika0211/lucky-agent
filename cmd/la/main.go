@@ -6,9 +6,11 @@ import (
 	"net/http"
 	_ "net/http/pprof"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/yurika0211/luckyagent-app/cli/lhcmd"
+	"github.com/yurika0211/luckyagent-tools/sandbox"
 )
 
 var (
@@ -74,6 +76,10 @@ func startPprofIfEnabled() {
 
 func main() {
 	loadDotEnvIfPresent()
+	home, err := os.UserHomeDir()
+	if err != nil || sandbox.ProtectStorage(filepath.Join(home, ".luckyagent")) != nil {
+		log.Fatal("private storage isolation configuration failed")
+	}
 	startPprofIfEnabled()
 	lhcmd.SetBuildInfo(version, commit, date)
 	if err := lhcmd.Execute(); err != nil {

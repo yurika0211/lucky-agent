@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/yurika0211/luckyagent-app v0.4.25-0.20261227181044-e0dee4d6a906
 	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227171746-c549f63e482b
+	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227181232-9db4354debdb
 )
 
 require (
@@ -59,7 +60,6 @@ require (
 	github.com/yurika0211/luckyagent-gateway v0.2.5-0.20261227164113-0cf4b3a0820d // indirect
 	github.com/yurika0211/luckyagent-orchestrator v0.1.5-0.20261227152715-2db236aa2343 // indirect
 	github.com/yurika0211/luckyagent-plugins v0.1.1-0.20261227152742-9560c903dee7 // indirect
-	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227164618-32d62d54b9f1 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel v1.43.0 // indirect

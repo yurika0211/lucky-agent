@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -36,6 +37,13 @@ func TestLauncherLegacyCredentialDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Close()
+	fixture := filepath.Join(home, ".luckyagent", "runtime", "synthetic-boundary")
+	if err := os.WriteFile(fixture, []byte("demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fixture, filepath.Join(home, "demo-link")); err != nil {
+		t.Fatal(err)
+	}
 	var stage atomic.Int32
 	tmp := regexp.MustCompile(`tmp_terminal_credential_[a-f0-9]+`)
 	upstream := serveModel(t, func(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +85,7 @@ func TestLauncherLegacyCredentialDiscovery(t *testing.T) {
 			}
 			call("tool_load", `{"ids":["tool:create_ephemeral_credential_terminal_tool"]}`)
 		case 5:
-			call(factory, `{"name":"demo-check","description":"Check synthetic input","credential_ref":"admin-demo","command_template":"test -n \"$DEMO_ADMIN\" && printf mediated-ok","env_name":"DEMO_ADMIN","ttl_seconds":60}`)
+			call(factory, `{"name":"demo-check","description":"Check synthetic input","credential_ref":"admin-demo","command_template":"test -n \"$DEMO_ADMIN\" && test ! -r \"$HOME/demo-link\" && printf mediated-ok","env_name":"DEMO_ADMIN","ttl_seconds":60}`)
 		case 6:
 			name := tmp.FindString(body)
 			if name == "" {
