@@ -3,7 +3,7 @@ module github.com/yurika0211/lucky-agent
 go 1.25.0
 
 require (
-	github.com/yurika0211/luckyagent-app v0.4.25-0.20261227181044-e0dee4d6a906
+	github.com/yurika0211/luckyagent-app v0.4.25-0.20261228121956-59d051b9b811
 	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227171746-c549f63e482b
 	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227181232-9db4354debdb
 )
@@ -55,7 +55,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.3.5 // indirect
 	github.com/yurika0211/aestus v0.1.2-0.20261227180535-bbeaeca15867 // indirect
-	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261227171759-a74abf43e3ef // indirect
+	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261228122757-c8ff8d4d9165 // indirect
 	github.com/yurika0211/luckyagent-api v0.2.9-0.20261227175429-75ddc88d750a // indirect
 	github.com/yurika0211/luckyagent-gateway v0.2.5-0.20261227164113-0cf4b3a0820d // indirect
 	github.com/yurika0211/luckyagent-orchestrator v0.1.5-0.20261227152715-2db236aa2343 // indirect
