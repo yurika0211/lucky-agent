@@ -35,6 +35,10 @@ type compactSettings struct {
 	CacheLifetime time.Duration
 }
 
+func (s compactSettings) inPrecomputeWindow(estimated, ceiling int) bool {
+	return s.Background && estimated >= ceiling-min(s.LeadTokens, max(ceiling, 0)/2)
+}
+
 func (a *Agent) compactSettings() compactSettings {
 	settings := compactSettings{
 		Background:    defaultCompactBackground,
@@ -325,11 +329,7 @@ func (a *Agent) maybeStartCompactPrecompute(ctx context.Context, sessionID, anch
 		return
 	}
 	settings := a.compactSettings()
-	if !settings.Background {
-		return
-	}
-	lead := min(settings.LeadTokens, max(ceiling, 0)/2)
-	if estimated < ceiling-lead {
+	if !settings.inPrecomputeWindow(estimated, ceiling) {
 		return
 	}
 	state := a.compactPrecompute()

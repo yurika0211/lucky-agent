@@ -126,17 +126,8 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	if est == nil {
 		est = contextx.NewTokenEstimator(4096)
 	}
-	keepTokens := a.compactSettings().KeepTokens
-	if opts.TargetTailTokens > 0 && opts.TargetTailTokens < keepTokens {
-		keepTokens = opts.TargetTailTokens
-	}
 	historyTokens := estimateProviderMessages(est, raw)
-	if keepTokens >= historyTokens && historyTokens > 1 {
-		keepTokens = historyTokens / 2
-		if keepTokens < 1 {
-			keepTokens = 1
-		}
-	}
+	keepTokens := compactTailBudget(a.compactSettings().KeepTokens, opts.TargetTailTokens, historyTokens)
 	compactInput, retained := selectCompactSegmentInput(raw, est, opts.RetainRecentTurns, keepTokens)
 	if !compactCutIsExchange(retained) {
 		return nil, fmt.Errorf("compact session: cut landed on a tool result")
@@ -353,6 +344,16 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	}
 	emitCompactProgress(opts, compactProgressFromResult(phase, "", result))
 	return result, nil
+}
+
+func compactTailBudget(keepTokens, targetTailTokens, historyTokens int) int {
+	if targetTailTokens > 0 && targetTailTokens < keepTokens {
+		keepTokens = targetTailTokens
+	}
+	if keepTokens >= historyTokens && historyTokens > 1 {
+		return historyTokens / 2
+	}
+	return keepTokens
 }
 
 func selectCompactSegmentInput(raw []provider.Message, est *contextx.TokenEstimator, retainTurns, targetTailTokens int) ([]provider.Message, []provider.Message) {

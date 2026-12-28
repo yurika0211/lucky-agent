@@ -1080,3 +1080,57 @@ func TestCompactPrecomputeConcurrentLifecycle(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPrecomputeAutoOfferMatchesRetainedTurns(t *testing.T) {
+	body := strings.Repeat("synthetic ledger note ", 350)
+	a, sess, prov := compactBenefitHarness(t, body)
+	prov.summary = validCompactSummaryText()
+	a.activeModel = "grok"
+	for i := 1; i < 8; i++ {
+		sess.AddMessage("user", body)
+		sess.AddMessage("assistant", "ledger reviewed")
+	}
+	n := estimateProviderMessages(a.contextEst, sess.GetMessages())
+	a.contextWin = contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: n * 17 / 10, ReservedTokens: 100})
+	cfg := a.cfg.Get()
+	cfg.Context.AutoCompact = true
+	cfg.Context.AutoCompactThreshold = .70
+	cfg.Context.AutoCompactTargetRatio = .5
+	cfg.Context.AutoCompactRetainTurns = 4
+	cfg.Context.AutoCompactReservedSummaryTokens = 64
+	cfg.Context.AutoCompactMinMessages = 1
+	a.cfg.SetConfig(cfg)
+	a.recordUsageAndTTFT(sess.ID, nil, 0)
+	snap := a.baseProviderSnapshot()
+	const next = "review one more"
+	a.maybeAutoCompactSessionWithProvider(t.Context(), sess, next, false, snap, nil)
+	job := precomputedJobOf(a, sess.ID)
+	if job == nil {
+		t.Fatalf("no precompute, history=%d ceiling=%d calls=%d", n, a.contextInputLimit(), prov.calls.Load())
+	}
+	select {
+	case <-job.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("precompute timeout")
+	}
+	if !job.ready {
+		t.Fatalf("precompute unavailable: %v", job.err)
+	}
+	calls := prov.calls.Load()
+	if calls == 0 {
+		t.Fatal("expected a background summary request")
+	}
+	sess.AddMessage("user", next)
+	// A longer answer pushes the next request over the threshold without
+	// changing which four user turns fit in the retained tail.
+	list := strings.Repeat(body, 2) + "1. Read\n2. Test\n3. Report\n4. Check\n5. Verify cobalt\n6. Close"
+	sess.AddMessage("assistant", list)
+	a.maybeAutoCompactSessionWithProvider(t.Context(), sess, "请做第五点", false, snap, nil)
+	segs, raw, covered := session.CompactSegments(sess.GetMessages())
+	if len(segs) != 1 || covered != 10 || len(raw) != 8 || raw[len(raw)-1].Content != list {
+		t.Fatalf("segments=%d covered=%d raw=%d calls=%d", len(segs), covered, len(raw), prov.calls.Load())
+	}
+	if prov.calls.Load() != calls {
+		t.Fatalf("precomputed prefix missed: summarizer calls %d -> %d", calls, prov.calls.Load())
+	}
+}
