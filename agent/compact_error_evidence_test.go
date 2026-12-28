@@ -88,3 +88,20 @@ func TestCompactEvidenceDistinguishesStackMarkersFromDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactEvidenceOverflowRetainsRecentDiagnosticAndReproduction(t *testing.T) {
+	var log strings.Builder
+	for i := 0; i < maxCompactIdentifiers; i++ {
+		fmt.Fprintf(&log, "error: earlier attempt %d\n", i)
+	}
+	log.WriteString("/src/Worker.go\nhttps://example.invalid/check\n$ git diff --stat\nfatal: worker unavailable\n")
+	evidence := compactEvidenceBlock([]provider.Message{{Role: "tool", Name: "terminal", Content: log.String()}})
+	if count := strings.Count(evidence, "\n- "); count != maxCompactIdentifiers {
+		t.Fatalf("expected full evidence budget, got %d", count)
+	}
+	for _, want := range []string{"/src/Worker.go", "https://example.invalid/check", "git diff --stat", "fatal: worker unavailable"} {
+		if !strings.Contains(evidence, want) {
+			t.Errorf("evidence displaced %q", want)
+		}
+	}
+}

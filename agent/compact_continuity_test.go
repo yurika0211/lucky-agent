@@ -46,3 +46,15 @@ func TestAutoCompactKeepsNumberedListForOrdinalFollowup(t *testing.T) {
 		t.Fatalf("follow-up needs the exact six items, including the original fifth item, got %d history messages", len(history))
 	}
 }
+
+func TestCompactIncompleteLeadingTool(t *testing.T) {
+	a, _, prov := compactBenefitHarness(t, "ledger")
+	sess := session.NewSession("synthetic-incomplete", t.TempDir())
+	sess.AddProviderMessage(provider.Message{Role: "tool", Name: "ledger_read", ToolCallID: "missing", Content: "incomplete result"})
+	if _, err := a.CompactSessionWithOptions(t.Context(), sess, "manual", CompactSessionOptions{ForceLocal: true}); err == nil || !strings.Contains(err.Error(), "cut landed") {
+		t.Fatalf("unexpected incomplete history result %v", err)
+	}
+	if prov.calls.Load() != 0 || len(sess.GetMessages()) != 1 {
+		t.Fatal("invalid cut modified session or invoked provider")
+	}
+}
