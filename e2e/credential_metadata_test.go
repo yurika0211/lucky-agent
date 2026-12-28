@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -36,6 +37,13 @@ func TestLauncherLegacyCredentialDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Close()
+	fixture := filepath.Join(home, ".luckyagent", "runtime", "synthetic-boundary")
+	if err := os.WriteFile(fixture, []byte("demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fixture, filepath.Join(home, "demo-link")); err != nil {
+		t.Fatal(err)
+	}
 	var stage atomic.Int32
 	tmp := regexp.MustCompile(`tmp_terminal_credential_[a-f0-9]+`)
 	upstream := serveModel(t, func(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +85,7 @@ func TestLauncherLegacyCredentialDiscovery(t *testing.T) {
 			}
 			call("tool_load", `{"ids":["tool:create_ephemeral_credential_terminal_tool"]}`)
 		case 5:
-			call(factory, `{"name":"demo-check","description":"Check synthetic input","credential_ref":"admin-demo","command_template":"test -n \"$DEMO_ADMIN\" && printf mediated-ok","env_name":"DEMO_ADMIN","ttl_seconds":60}`)
+			call(factory, `{"name":"demo-check","description":"Check synthetic input","credential_ref":"admin-demo","command_template":"test -n \"$DEMO_ADMIN\" && test ! -r \"$HOME/demo-link\" && printf mediated-ok","env_name":"DEMO_ADMIN","ttl_seconds":60}`)
 		case 6:
 			name := tmp.FindString(body)
 			if name == "" {
@@ -146,10 +154,16 @@ func TestLauncherLegacyCredentialDiscovery(t *testing.T) {
 				t.Fatal("mediation or redaction failed")
 			}
 			return
-		case <-time.After(25 * time.Millisecond):
+		// Leave room for setup, chat and all three approval POSTs in the
+		// shared 60-request window even when the full 35s deadline is used.
+		case <-time.After(750 * time.Millisecond):
 			resp, err := http.Get(url)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				t.Fatalf("approval GET status=%d stage=%d approvals=%d", resp.StatusCode, stage.Load(), count)
 			}
 			var pending struct{ Approvals []tool.PendingApproval }
 			err = json.NewDecoder(resp.Body).Decode(&pending)
