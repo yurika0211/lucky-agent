@@ -6,7 +6,7 @@ require (
 	github.com/yurika0211/luckyagent-app v0.4.25-0.20261229151717-9d0701068258
 	github.com/yurika0211/luckyagent-plugins v0.1.1-0.20261229124203-d54fc65cb151
 	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261229124246-e31522512370
-	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229122509-9cd29c76b7ab
+	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229154407-e44a0d1a37c9
 )
 
 require (
