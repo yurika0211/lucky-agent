@@ -23,6 +23,7 @@ func (a *Agent) executeRequestCredentialHITL(ctx context.Context, sessionID stri
 		return detailedToolExecutionResult{Metadata: meta}, err
 	}
 	res, err := a.hitl.RequestAndWait(ctx, hitlRequest{
+		Principal: credentialSubject(ctx),
 		Kind:      hitlKindCredential,
 		SessionID: sessionID,
 		Tool:      "request_credential",
