@@ -7,7 +7,14 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/provider"
 )
 
+// ToolStatusSchemaQueued marks an unexecuted call, not a successful action.
+// Preserve the original model receipt and require a separate, fresh call.
+const ToolStatusSchemaQueued = "tool_schema_queued"
+
 func toolObservation(exec executedToolCall) (started *time.Time, durationMS int64, status string) {
+	if exec.schemaQueued {
+		return nil, 0, ToolStatusSchemaQueued
+	}
 	// Duration is the wall clock from execute start to result, including
 	// timeout, non-zero exit, and sandbox reject. Zero means the call was
 	// not measured; do not invent a start time for that case.
@@ -19,7 +26,12 @@ func toolObservation(exec executedToolCall) (started *time.Time, durationMS int6
 			durationMS = 1
 		}
 	}
-	return started, durationMS, toolResultStatus(exec.Result)
+	status = toolResultStatus(exec.Result)
+	// A plain-language denial from a hook/guard has no Error: prefix.
+	if exec.guardDenied && status == "ok" {
+		status = "error"
+	}
+	return started, durationMS, status
 }
 
 func toolResultFailed(result string) bool {

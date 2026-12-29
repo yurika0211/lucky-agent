@@ -266,9 +266,9 @@ func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name
 			guard := configuredTurnToolGuard(policy.UserRequest, cfg)
 			raw, _ := json.Marshal(map[string]any{"action": "read", "name": skill, "detail": "full", "format": "text", "include_tools": false, "include_commands": false})
 			call := provider.ToolCall{Name: "skill_read", Arguments: string(raw)}
-			prepared, msg, blocked := a.prepareModelToolCall(guard, call, source, sess)
-			if blocked {
-				return "", fmt.Errorf("skill_read denied: %s", msg)
+			prepared, denial := a.prepareModelToolCall(guard, call, source, sess)
+			if denial != nil {
+				return "", fmt.Errorf("skill_read denied: %s", denial.reason)
 			}
 			if prepared.Arguments != call.Arguments {
 				return "", fmt.Errorf("skill_read arguments changed; request a direct read")

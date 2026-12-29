@@ -12,7 +12,7 @@ import (
 )
 
 const capabilityRoutingEnv = "LH_CAPABILITY_ROUTING"
-const capabilityPrompt = "Available capabilities include tools, skills and installed plugins. For a missing capability call capability_find, then the matching loader with its exact IDs. Only call tools present in this request. A load never grants permission. For privileged terminal work or missing credential references, discover the approved credential lookup and terminal factory. Never guess references or inspect credential storage. Continue the original task after loading. Do not replace native delegation with external CLIs."
+const capabilityPrompt = "Available capabilities include tools, skills and installed plugins. Use exposed tools directly. Batch exact IDs from authorized discovery in one matching load. Use capability_find for unknown IDs. Never guess IDs. Only call tools present in this request. A load never grants permission. For privileged terminal work or missing credential references, discover the approved credential lookup and terminal factory. Never guess references or inspect credential storage. Continue the original task after loading. Do not replace native delegation with external CLIs."
 
 // Automatic recovery is schema-only, bounded, and shares the explicit load
 // budget. Four unsolicited names cannot expand an entire capability catalog.
@@ -50,6 +50,8 @@ type capabilityTurn struct {
 	disabled, allowed      map[string]struct{}
 	countLimit, tokenLimit int
 	preferred              map[string]struct{}
+	warm                   map[string]capabilityVersion
+	continuation           bool
 	required               []string
 	loaded, seen           map[string]capabilityVersion
 	pending                []string
@@ -166,6 +168,7 @@ func (c *capabilityTurn) initial(a *Agent, input string, cfg LoopConfig) provide
 	if cfg.Execution != nil || cfg.task != nil || c.restricted || len(c.required) > 0 || !c.allows(appendExecuteName) || !c.allows("tool_load") || !c.allows("capability_find") {
 		c.appended = false
 	}
+	c.suggestBuiltins(input, idx)
 	return c.route(a, opts, idx)
 }
 
@@ -250,14 +253,21 @@ func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabili
 	for name := range c.preferred {
 		optional = append(optional, name)
 	}
+	for name, v := range c.warm {
+		if e, ok := idx["tool:"+name]; ok && e.capabilityVersion == v {
+			optional = append(optional, name)
+		} else {
+			delete(c.warm, name)
+		}
+	}
 	slices.Sort(optional)
 	for _, name := range optional {
 		add(name)
 	}
-	// A schema recovery should append the new definition, not reorder the
+	// Loading or recovering a schema should append the new definition, not reorder the
 	// previous request's unchanged schemas. Budget trimming can still remove
 	// optional entries; this only preserves relative order of the survivors.
-	if len(c.recovered) > 0 && len(c.sentOrder) > 0 {
+	if len(c.sentOrder) > 0 {
 		byName := make(map[string]map[string]any, len(schemas))
 		for _, schema := range schemas {
 			byName[functionToolNameFromSchema(schema)] = schema
@@ -397,6 +407,12 @@ func (c *capabilityTurn) queueSchemaRecovery(a *Agent, name string) bool {
 // hooks, never during approval/dispatch revalidation. Aliases and fuzzy or
 // typed IDs remain on the explicit discovery path.
 func (c *capabilityTurn) checkCall(a *Agent, name string, rawModelName ...string) (string, bool) {
+	return c.checkModelCall(a, name, rawModelName...).message()
+}
+
+// Only the guard can create a queued receipt. Neither hook output nor tool
+// text/metadata is trusted to describe a tool that did not execute.
+func (c *capabilityTurn) checkModelCall(a *Agent, name string, rawModelName ...string) *toolBlock {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	name = tool.ToOpenAIName(name)
@@ -408,21 +424,21 @@ func (c *capabilityTurn) checkCall(a *Agent, name string, rawModelName ...string
 		}
 		c.mcp.trace(name, nil).record("call", reason, "not_executed")
 		if c.mcp.unresolved(name) {
-			return errMCPUnknown.Error(), true
+			return blockTool(errMCPUnknown.Error())
 		}
 		if len(rawModelName) == 1 && rawModelName[0] == name && c.queueSchemaRecovery(a, name) {
-			return schemaQueuedResult, true
+			return &toolBlock{reason: schemaQueuedResult, schemaQueued: true}
 		}
 		if c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls {
-			return "Discovery limit reached. Use available capabilities or report the gap.", true
+			return blockTool("Discovery limit reached. Use available capabilities or report the gap.")
 		}
-		return "Error: Tool not loaded in this request. Use capability_find and the appropriate loader first.", true
+		return blockTool("Error: Tool not loaded in this request. Use capability_find and the appropriate loader first.")
 	}
 	if c.isOperation(name) {
 		if _, exists := a.tools.Get(name); exists {
-			return "Capability interface changed. Retry in a new turn.", true
+			return blockTool("Capability interface changed. Retry in a new turn.")
 		}
-		return "", false
+		return nil
 	}
 	if current, ok := c.index(a)["tool:"+name]; !ok || current.capabilityVersion != version {
 		reason := "changed"
@@ -431,12 +447,12 @@ func (c *capabilityTurn) checkCall(a *Agent, name string, rawModelName ...string
 		}
 		c.mcp.trace(name, version.registered).record("call", reason, "not_executed")
 		if c.mcp.unresolved(name) {
-			return errMCPUnknown.Error(), true
+			return blockTool(errMCPUnknown.Error())
 		}
 		if c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls {
-			return "Tool unavailable. Use available capabilities or report the gap.", true
+			return blockTool("Tool unavailable. Use available capabilities or report the gap.")
 		}
-		return "Tool unavailable or changed. Search again before use.", true
+		return blockTool("Tool unavailable or changed. Search again before use.")
 	}
-	return "", false
+	return nil
 }

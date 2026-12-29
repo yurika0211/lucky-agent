@@ -70,7 +70,7 @@ func TestCapabilityAutomaticRecoveryRunLoop(t *testing.T) {
 				return nil, fmt.Errorf("original tool batch executed")
 			}
 			for _, m := range messages[len(messages)-3:] {
-				if m.Role != "tool" || !strings.Contains(m.Content, `"code":"tool_schema_queued"`) || !strings.Contains(m.Content, `"executed":false`) || m.Status != "error" {
+				if m.Role != "tool" || !strings.Contains(m.Content, `"code":"tool_schema_queued"`) || !strings.Contains(m.Content, `"executed":false`) || m.Status != ToolStatusSchemaQueued {
 					return nil, fmt.Errorf("bad repair result: %+v", m)
 				}
 			}

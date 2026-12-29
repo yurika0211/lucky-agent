@@ -27,12 +27,14 @@ import (
 ChatEvent 描述面向上层流式 UI 的聊天事件。
 */
 type ChatEvent struct {
-	Type    ChatEventType
-	Content string
-	TaskID  string // durable foreground task identifier, when available
-	Name    string // 工具名（Type=EventToolCall 时）
-	Args    string // 工具参数
-	Result  string // 工具结果
+	ToolCallID string
+	ToolStatus string // Trusted observation for a finished tool step.
+	Type       ChatEventType
+	Content    string
+	TaskID     string // durable foreground task identifier, when available
+	Name       string // 工具名（Type=EventToolCall 时）
+	Args       string // 工具参数
+	Result     string // 工具结果
 	// Duration is the finished tool call's wall clock. It is set only on
 	// ChatEventToolResult. Zero means the call was not measured.
 	Duration        time.Duration
@@ -1100,7 +1102,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 				if state.memoryGate != nil {
 					state.memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 				}
-				emitChatToolResultEventForSource(events, state.source, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
+				emitObservedToolResult(events, state.source, execResult)
 				emitChatObservationEvents(events, execResult)
 				if _, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); note != execResult.Result {
 					execResult.Result = note
@@ -1374,7 +1376,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 			if state.memoryGate != nil {
 				state.memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 			}
-			emitChatToolResultEventForSource(events, state.source, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
+			emitObservedToolResult(events, state.source, execResult)
 			emitChatObservationEvents(events, execResult)
 			if _, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); note != execResult.Result {
 				execResult.Result = note
