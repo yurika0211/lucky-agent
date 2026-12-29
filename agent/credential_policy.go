@@ -87,7 +87,9 @@ func (a *Agent) actionContext(ctx context.Context, sess *session.Session, source
 	switch {
 	case p != nil:
 		op.Operation = p.grant.Permission
-		if p.grant.IsTencentMap() {
+		if p.grant.IsGoogleOAuth() {
+			op.Operation = name
+		} else if p.grant.IsTencentMap() {
 			op.Operation = tencentMapOperation(name)
 		}
 		op.Plugin = &p.grant
@@ -169,7 +171,14 @@ func (a *Agent) approveAction(ctx context.Context, sessionID, name string, args 
 		}
 		reason += " 参数 " + string(b)
 	}
-	if op.Plugin != nil {
+	if op.Plugin != nil && op.Plugin.IsGoogleOAuth() {
+		spec, ok := googleManagedTools[op.Operation]
+		params, err := json.Marshal(op.Parameters)
+		if !ok || spec.plugin != op.Plugin.Name || err != nil {
+			return false, meta, credentials.ErrRestricted
+		}
+		reason += fmt.Sprintf(" 插件 %s %s。宿主可刷新 Google 授权。%s 结果将提供给当前对话。参数 %s", op.Plugin.Name, op.Plugin.Version, spec.description, params)
+	} else if op.Plugin != nil {
 		reason += fmt.Sprintf(" 插件 %s %s，服务 %s，用途 %s，仅返回状态。", op.Plugin.Name, op.Plugin.Version, op.Plugin.Service, op.Plugin.Purpose)
 	}
 	res, err := a.hitl.RequestAndWait(ctx, hitlRequest{Principal: credentialSubject(ctx), Kind: hitlKindApproval, Action: credentialAction, SessionID: sessionID, Tool: name, Reason: reason, Summary: reason, Args: args}, hitlEmitterFrom(ctx))

@@ -87,7 +87,11 @@ func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, so
 	if !ok {
 		return nil, credentials.ErrRestricted
 	}
-	if installed.IsTencentMap() {
+	if installed.IsGoogleOAuth() {
+		if err := credentials.GoogleArguments(installed, toolName, args); err != nil {
+			return nil, err
+		}
+	} else if installed.IsTencentMap() {
 		if err := credentials.TencentMapArguments(tencentMapOperation(toolName), args); err != nil {
 			return nil, err
 		}
