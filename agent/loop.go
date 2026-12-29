@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	toolkit "github.com/yurika0211/luckyagent-tools"
+
 	"hash/fnv"
 	"net/url"
 	"os"
@@ -513,7 +513,7 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	if ownedSnapshot {
 		defer snapshot.Close()
 	}
-	ctx, finishGrants := toolkit.BeginCredentialRun(ctx)
+	ctx, finishGrants := beginCredentialRun(ctx)
 	defer finishGrants()
 	ctx = sandbox.WithSnapshot(ctx, snapshot)
 	ctx = withRetrievalTrace(ctx)

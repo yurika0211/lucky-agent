@@ -3,9 +3,10 @@ package agent
 import (
 	"context"
 	"fmt"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
+	"time"
 
 	plugins "github.com/yurika0211/luckyagent-plugins"
 	"github.com/yurika0211/luckyagent-runtime/credentials"
@@ -13,7 +14,34 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
-const pluginStatusTool = "plugin_credential_status"
+const pluginStatusPrefix = "plugin_credential_status_"
+
+func pluginStatusName(name string) string { return pluginResourceName(pluginStatusPrefix + name) }
+
+type brokerRunKey struct{}
+type brokerRun struct{ life context.Context }
+
+func beginCredentialRun(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, end := toolkit.BeginCredentialRun(parent)
+	return context.WithValue(ctx, brokerRunKey{}, &brokerRun{ctx}), end
+}
+func activeBrokerRun(ctx context.Context) *brokerRun {
+	if ctx == nil || ctx.Err() != nil {
+		return nil
+	}
+	run, _ := ctx.Value(brokerRunKey{}).(*brokerRun)
+	if run == nil || run.life.Err() != nil {
+		return nil
+	}
+	return run
+}
+func pluginPrincipal(ctx context.Context, source string) string {
+	p := credentialSubject(ctx)
+	if source == "cli" && p == "" {
+		return "local-cli"
+	}
+	return p
+}
 
 // ResolvePluginGrant uses the installed snapshot, never caller-supplied policy.
 func ResolvePluginGrant(home, name string) (credentials.PluginGrant, error) {
@@ -31,27 +59,38 @@ func ResolvePluginGrant(home, name string) (credentials.PluginGrant, error) {
 func installedGrant(item plugins.Installed) credentials.PluginGrant {
 	r := item.Bundle.Manifest.Credential
 	e := item.Entry
-	return credentials.PluginGrant{Name: e.Name, Version: e.Version, Digest: e.Digest, Installed: e.InstalledAt, Scope: r.Scope, Service: r.Service, Field: r.Field, Purpose: r.Purpose, Permission: r.Permission}
+	return credentials.PluginGrant{Trusted: e.Trusted, Name: e.Name, Version: e.Version, Digest: e.Digest, Installed: e.InstalledAt, Scope: r.Scope, Service: r.Service, Field: r.Field, Purpose: r.Purpose, Permission: r.Permission}
 }
 
 type pluginApprovalKey struct{}
 type pluginApproval struct {
 	owner        *Agent
+	run          *brokerRun
+	expires      time.Time
+	principal    string
 	grant        credentials.PluginGrant
 	home, source string
 	session      *session.Session
 	used         atomic.Bool
 }
 
-func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, source string, args map[string]any) (*pluginApproval, error) {
-	name, _ := args["plugin"].(string)
+// Resolve only an operation installed by the host. The tool takes no
+// plugin identifier, credential reference, URL or request data.
+func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, source, toolName string, args map[string]any) (*pluginApproval, error) {
 	scope, _ := args["scope"].(string)
-	if len(args) != 2 || name == "" || scope == "" || !a.lookupAllowed(ctx, sess, source, lookupFilter{kind: "managed_http"}) || !modelToolVisible(a.tools, pluginStatusTool) {
+	principal := pluginPrincipal(ctx, source)
+	run := activeBrokerRun(ctx)
+	current := a.currentPlugins()
+	if run == nil || principal == "" || current == nil || len(args) != 1 || scope == "" || !a.lookupAllowed(ctx, sess, source, lookupFilter{kind: "managed_http"}) || !modelToolVisible(a.tools, toolName) {
+		return nil, credentials.ErrRestricted
+	}
+	installed, ok := current.grants[toolName]
+	if !ok || scope != installed.Scope || pluginStatusName(installed.Name) != toolName {
 		return nil, credentials.ErrRestricted
 	}
 	home := a.cfg.HomeDir()
-	g, err := ResolvePluginGrant(home, name)
-	if err != nil || scope != g.Scope || a.currentPlugins() == nil || a.currentPlugins().grants[name] != g {
+	g, err := ResolvePluginGrant(home, installed.Name)
+	if err != nil || g != installed {
 		return nil, credentials.ErrRestricted
 	}
 	s, err := credentials.NewStore(home)
@@ -59,29 +98,38 @@ func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, so
 		return nil, credentials.ErrRestricted
 	}
 	defer s.Close()
-	pinned, err := s.PinPlugin(ctx, g)
+	pinned, err := s.PinPlugin(ctx, g.ForPrincipal(principal))
 	if err != nil {
 		return nil, credentials.ErrRestricted
 	}
-	return &pluginApproval{owner: a, home: home, source: source, session: sess, grant: pinned}, nil
+	return &pluginApproval{owner: a, run: run, expires: time.Now().Add(10 * time.Minute), principal: principal, home: home, source: source, session: sess, grant: pinned}, nil
 }
-
-func (a *Agent) pluginStatus() *tool.Tool {
-	return &tool.Tool{Name: pluginStatusTool, Description: "Check the status of a trusted plugin's explicitly bound read-only service. Requires user approval for this call. Never supply a credential, URL or token.", Category: pluginCategory, Permission: tool.PermApprove, RequiresContext: true, Enabled: true, Parameters: map[string]tool.Param{"plugin": {Type: "string", Required: true, Description: "Exact installed plugin name"}, "scope": {Type: "string", Required: true, Description: "Exact approved scope"}}, ContextDetailedHandler: a.callPluginStatus, Handler: func(map[string]any) (string, error) { return "", credentials.ErrRestricted }}
+func (a *Agent) pluginStatus(installed credentials.PluginGrant) *tool.Tool {
+	return &tool.Tool{
+		Name:        pluginStatusName(installed.Name),
+		Description: fmt.Sprintf("Check the approved read-only service status for installed plugin %s in scope %s. No credentials or target arguments.", installed.Name, installed.Scope),
+		Category:    pluginCategory, Permission: tool.PermApprove, RequiresContext: true, Enabled: true,
+		Parameters: map[string]tool.Param{"scope": {Type: "string", Required: true, Description: "Exact approved scope"}},
+		ContextDetailedHandler: func(ex tool.ExecutionContext, args map[string]any) (tool.ToolCallResult, error) {
+			return a.callPluginStatus(installed, ex, args)
+		},
+		Handler: func(map[string]any) (string, error) { return "", credentials.ErrRestricted },
+	}
 }
-func (a *Agent) callPluginStatus(ex tool.ExecutionContext, args map[string]any) (tool.ToolCallResult, error) {
+func (a *Agent) callPluginStatus(installed credentials.PluginGrant, ex tool.ExecutionContext, args map[string]any) (tool.ToolCallResult, error) {
 	var out tool.ToolCallResult
 	if ex.Context == nil || ex.Sandbox == nil || ex.Sandbox.Restricted() {
 		return out, credentials.ErrRestricted
 	}
 	p, _ := ex.Context.Value(pluginApprovalKey{}).(*pluginApproval)
-	if p == nil || p.owner != a || p.session == nil || p.session.ID != ex.SessionID || ex.UserID != "" || p.source != ex.Source || p.home != a.cfg.HomeDir() || len(args) != 2 || args["plugin"] != p.grant.Name || args["scope"] != p.grant.Scope || !p.used.CompareAndSwap(false, true) {
+	if p == nil || p.owner != a || p.session == nil || p.session.ID != ex.SessionID || ex.UserID != "" || p.source != ex.Source || p.home != a.cfg.HomeDir() || p.run == nil || activeBrokerRun(ex.Context) != p.run || !time.Now().Before(p.expires) || p.principal != pluginPrincipal(ex.Context, ex.Source) || !p.grant.SameInstallation(installed) || len(args) != 1 || args["scope"] != p.grant.Scope || !p.used.CompareAndSwap(false, true) {
 		return out, credentials.ErrRestricted
 	}
+	name := pluginStatusName(installed.Name)
 	verify := func() bool {
-		g, err := ResolvePluginGrant(p.home, p.grant.Name)
 		current := a.currentPlugins()
-		return err == nil && current != nil && current.grants[g.Name] == g && p.grant.SameInstallation(g) && modelToolVisible(a.tools, pluginStatusTool) && a.lookupAllowed(ex.Context, p.session, ex.Source, lookupFilter{kind: "managed_http"})
+		g, err := ResolvePluginGrant(p.home, installed.Name)
+		return err == nil && current != nil && current.grants[name] == installed && g == installed && activeBrokerRun(ex.Context) == p.run && time.Now().Before(p.expires) && modelToolVisible(a.tools, name) && a.lookupAllowed(ex.Context, p.session, ex.Source, lookupFilter{kind: "managed_http"})
 	}
 	store, err := credentials.NewStore(p.home)
 	if err != nil {
@@ -93,9 +141,4 @@ func (a *Agent) callPluginStatus(ex tool.ExecutionContext, args map[string]any) 
 		return out, credentials.ErrRestricted
 	}
 	return tool.ToolCallResult{Output: fmt.Sprintf(`{"ok":%t}`, ok)}, nil
-}
-func grantReason(args map[string]any) string {
-	name, _ := args["plugin"].(string)
-	scope, _ := args["scope"].(string)
-	return "Check the bound read-only service for " + strings.TrimSpace(name) + " in scope " + scope
 }

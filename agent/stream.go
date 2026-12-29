@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	toolkit "github.com/yurika0211/luckyagent-tools"
+
 	"slices"
 	"strings"
 	"time"
@@ -639,7 +639,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		defer close(events)
 		defer finish()
 		defer snapshot.Close()
-		ctx, finishGrants := toolkit.BeginCredentialRun(ctx)
+		ctx, finishGrants := beginCredentialRun(ctx)
 		defer finishGrants()
 		ctx, span := telemetry.StartSpan(ctx, "agent.loop",
 			trace.WithAttributes(

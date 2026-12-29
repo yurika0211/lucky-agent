@@ -139,16 +139,20 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	}
 
 	var pendingPlugin *pluginApproval
+	if canonical := a.canonicalToolName(name); strings.HasPrefix(canonical, pluginStatusPrefix) {
+		pendingPlugin, err = a.pluginApprovalFor(ctx, sess, source, canonical, args)
+		if err != nil {
+			return detailedToolExecutionResult{}, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, pendingPlugin.expires)
+		defer cancel()
+	}
 	// ask_user always waits for the host even when AutoApprove is on: the
 	// model is explicitly requesting free-form human input.
 	switch canonical := a.canonicalToolName(name); canonical {
 	case "memory", "memory_hygiene", "remember":
 		if err := validateMemoryBatch(canonical, args); err != nil {
-			return detailedToolExecutionResult{}, err
-		}
-	case pluginStatusTool:
-		pendingPlugin, err = a.pluginApprovalFor(ctx, sess, source, args)
-		if err != nil {
 			return detailedToolExecutionResult{}, err
 		}
 	case metadataTool:
@@ -393,7 +397,7 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 
 func requiresCredentialToolApproval(name string) bool {
 	name = strings.TrimSpace(name)
-	return name == pluginStatusTool || name == metadataTool || name == "create_ephemeral_credential_tool" ||
+	return strings.HasPrefix(name, pluginStatusPrefix) || name == metadataTool || name == "create_ephemeral_credential_tool" ||
 		name == "create_ephemeral_credential_terminal_tool" ||
 		strings.HasPrefix(name, "tmp_credential_") ||
 		strings.HasPrefix(name, "tmp_terminal_credential_")
@@ -594,9 +598,7 @@ func askUserNoReply(prompt string, waited time.Duration) detailedToolExecutionRe
 }
 
 func toolApprovalReason(name string, args map[string]any) string {
-	if name == pluginStatusTool {
-		return grantReason(args)
-	}
+
 	if name == metadataTool {
 		return metadataReason(args)
 	}

@@ -86,6 +86,7 @@ func (a *Agent) actionContext(ctx context.Context, sess *session.Session, source
 	var err error
 	switch {
 	case p != nil:
+		op.Operation = p.grant.Permission
 		op.Plugin = &p.grant
 		op.Caller = source + "/" + p.grant.Name
 		op.Scope = p.grant.Scope
@@ -166,7 +167,7 @@ func (a *Agent) approveAction(ctx context.Context, sessionID, name string, args 
 		reason += " 参数 " + string(b)
 	}
 	if op.Plugin != nil {
-		reason += " " + grantReason(args) + " (" + op.Plugin.Version + ")"
+		reason += fmt.Sprintf(" 插件 %s %s，服务 %s，用途 %s，仅返回状态。", op.Plugin.Name, op.Plugin.Version, op.Plugin.Service, op.Plugin.Purpose)
 	}
 	res, err := a.hitl.RequestAndWait(ctx, hitlRequest{Principal: credentialSubject(ctx), Kind: hitlKindApproval, Action: credentialAction, SessionID: sessionID, Tool: name, Reason: reason, Summary: reason, Args: args}, hitlEmitterFrom(ctx))
 	if err != nil || ctx.Err() != nil || !validCredentialPrincipal(ctx) {

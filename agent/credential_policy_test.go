@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"github.com/yurika0211/luckyagent-runtime/credentials"
+	"github.com/yurika0211/luckyagent-runtime/tool"
 	"os"
 	"path/filepath"
 	"testing"
@@ -131,5 +132,81 @@ func TestCredentialApprovedParamsStayFrozen(t *testing.T) {
 	args["_env"] = map[string]string{"TEST": "synthetic"}
 	if ok, err := s.RuleDecision(ctx, *op); err != nil || !ok {
 		t.Fatal("shell metadata mutated the approved action")
+	}
+}
+
+func TestCredentialPluginDispatchIdentity(t *testing.T) {
+	a, sess, _ := phase1Agent(t)
+	http := tool.NewEphemeralCredentialToolService(a.cfg.HomeDir())
+	http.RegisterTools(a.tools)
+	a.registerCredentialLookup()
+	root := t.TempDir()
+	doc := `{"name":"demo","version":"1.0.0","credential_requirement":{"kind":"managed_http","service":"calendar","purpose":"events","permission":"http.read_status","field":"access_token","scope":"work"}}`
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := installPluginFixture(t, a.cfg, root, true)
+	if err := a.preparePlugins(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.registerPluginTools(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := credentials.NewStore(a.cfg.HomeDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	parent := WithCredentialPrincipal(context.Background(), "alice")
+	ctx, end := beginCredentialRun(parent)
+	defer end()
+	profile := `{"recipe":{"alias":"agenda","service":"calendar","purpose":"events","host":"api.example.com","path":"/list","method":"GET","auth_type":"bearer","scope":"work"},"value":"SYNTHETIC_PRIVATE"}`
+	if s.ImportHTTP(ctx, "agenda", []byte(profile)) != nil {
+		t.Fatal("fixture")
+	}
+	name := pluginStatusName("demo")
+	g, err := ResolvePluginGrant(a.cfg.HomeDir(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"scope": "work"}
+	check := func(c context.Context, name string, params map[string]any, want bool) {
+		t.Helper()
+		p, err := a.pluginApprovalFor(c, sess, "http", name, params)
+		if (err == nil) != want {
+			t.Fatal("dispatch", name, want)
+		}
+		if want {
+			scoped, err := a.actionContext(c, sess, "http", name, params, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := scoped.Value(actionKey{}).(*credentials.Action)
+			if op.Credential != "agenda" || op.Operation != "http.read_status" || op.Caller != "http/demo" {
+				t.Fatal("grant did not come from binding")
+			}
+			if err = s.Remember(c, *op, "allow_session"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check(ctx, name, args, false)
+	if s.BindPlugin(ctx, g.ForPrincipal("alice"), "agenda") != nil {
+		t.Fatal("bind")
+	}
+	check(ctx, name, args, true)
+	check(parent, name, args, false)
+	check(WithCredentialPrincipal(ctx, "bob"), name, args, false)
+	check(ctx, pluginStatusName("other"), args, false)
+	for _, k := range []string{"credential_id", "credential_ref", "plugin", "method", "url", "operation"} {
+		check(ctx, name, map[string]any{"scope": "work", k: "guessed"}, false)
+	}
+	if err = mgr.Enable("demo", false); err != nil {
+		t.Fatal(err)
+	}
+	check(ctx, name, args, false)
+	end()
+	if activeBrokerRun(context.WithoutCancel(ctx)) != nil {
+		t.Fatal("stale broker run")
 	}
 }

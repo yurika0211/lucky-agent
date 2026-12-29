@@ -213,7 +213,7 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 		}
 		if item.Entry.Trusted {
 			if bundle.Manifest.Credential != nil {
-				runtime.grants[item.Entry.Name] = installedGrant(item)
+				runtime.grants[pluginStatusName(item.Entry.Name)] = installedGrant(item)
 			}
 			for name, server := range bundle.MCPServers {
 				// A bundle is not an authority to select an arbitrary host secret.
@@ -393,8 +393,13 @@ func (a *Agent) registerPluginTools() error {
 		return nil
 	}
 	var tools []*tool.Tool
-	if len(generation.grants) > 0 {
-		tools = append(tools, a.pluginStatus())
+	var operations []string
+	for name := range generation.grants {
+		operations = append(operations, name)
+	}
+	sort.Strings(operations)
+	for _, name := range operations {
+		tools = append(tools, a.pluginStatus(generation.grants[name]))
 	}
 	for _, skill := range generation.skills {
 		for _, definition := range skill.Tools {
