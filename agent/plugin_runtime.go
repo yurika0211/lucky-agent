@@ -214,7 +214,13 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 		if item.Entry.Trusted {
 			if bundle.Manifest.Credential != nil {
 				grant := installedGrant(item)
-				if grant.IsTencentMap() {
+				if grant.IsGoogleOAuth() {
+					for name, spec := range googleManagedTools {
+						if spec.plugin == grant.Name {
+							runtime.grants[name] = grant
+						}
+					}
+				} else if grant.IsTencentMap() {
 					for name := range tencentMapSpecs {
 						runtime.grants[name] = grant
 					}
@@ -411,7 +417,9 @@ func (a *Agent) registerPluginTools() error {
 	sort.Strings(operations)
 	for _, name := range operations {
 		grant := generation.grants[name]
-		if grant.IsTencentMap() {
+		if grant.IsGoogleOAuth() {
+			tools = append(tools, a.googleManagedTool(name, grant))
+		} else if grant.IsTencentMap() {
 			tools = append(tools, a.tencentMapTool(name, grant))
 		} else if grant.IsNetEaseMail() {
 			tools = append(tools, a.neteaseMailTool(name, grant))

@@ -402,6 +402,9 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 }
 
 func isBrokeredPluginTool(name string) bool {
+	if _, ok := googleManagedTools[name]; ok {
+		return true
+	}
 	return strings.HasPrefix(name, pluginStatusPrefix) || isTencentMapBrokerTool(name) || neteaseMailOperation(name) != ""
 }
 
