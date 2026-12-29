@@ -1,5 +1,6 @@
 好问题。让我先理清映射关系，再判断是否真的成立。
 
+主会话、任务投递与回访设置见[跨仓契约](proactive-main-conversation.md)。
 ---
 潮汐 Response Method ↔ Agent Proactive 的映射
 潮汐核心公式：
