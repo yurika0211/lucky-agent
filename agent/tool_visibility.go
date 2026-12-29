@@ -81,7 +81,7 @@ func (a *Agent) prepareModelToolCall(guard *toolExecutionGuard, call provider.To
 	}
 	canonical := call
 	canonical.Name = a.canonicalToolName(call.Name)
-	msg, blocked := a.modelCallBlocked(guard, canonical, sessionID)
+	msg, blocked := a.modelCallBlocked(guard, canonical, sessionID, call.Name)
 	if blocked || !a.hooks.Enabled() {
 		return call, msg, blocked
 	}
@@ -96,9 +96,14 @@ func (a *Agent) prepareModelToolCall(guard *toolExecutionGuard, call provider.To
 
 // Apply visibility only at the model boundary. Aggregate tools can still call
 // their internal implementations through the registry.
-func (a *Agent) modelCallBlocked(guard *toolExecutionGuard, call provider.ToolCall, sessionID string) (string, bool) {
+func (a *Agent) modelCallBlocked(guard *toolExecutionGuard, call provider.ToolCall, sessionID string, rawModelName ...string) (string, bool) {
 	if guard != nil && guard.capabilities != nil {
-		if msg, blocked := guard.capabilities.checkCall(a, call.Name); blocked {
+		// Only the currently owning session can request a schema repair.
+		// Revalidating after hooks or approval must never queue a new load.
+		if guard.capabilities.session != sessionID {
+			rawModelName = nil
+		}
+		if msg, blocked := guard.capabilities.checkCall(a, call.Name, rawModelName...); blocked {
 			return msg, true
 		}
 	}
