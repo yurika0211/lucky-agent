@@ -9,6 +9,18 @@
 返回经验证的 PNG，`saveTo` 仅接受工作区内的新 PNG 文件名。受限沙箱继续执行
 现有插件限制。
 
+## API 专用安装
+
+在 API 服务的启动环境设置 `LUCKYAGENT_TENCENT_MAP_CATALOG=api`。该服务只从
+受保护的 API 目录读取腾讯地图，其余插件仍来自共享目录。先用已审核的 bundle
+摘要安装，再启动 API。QQ 和其他旧实例继续使用共享目录里的旧版插件。
+API 侧移除或禁用专用 bundle 时，该侧腾讯地图停用。
+
+```sh
+export LUCKYAGENT_TENCENT_MAP_CATALOG=api
+lh plugin install <审核后的 bundle 路径> --tencent-map-api --trust --expected-digest <已审核摘要>
+```
+
 ## 导入和绑定
 
 在可信本机终端审核腾讯地图已安装的摘要，再执行：
@@ -30,5 +42,5 @@ CLI 绑定只供本机 CLI 身份使用。Android 等远程连接通过现有认
 `credential_id`、`scope`、已审核的 `digest` 和 `confirm: true`。
 正式聊天仍使用当前连接和任务的凭据审批。撤销绑定不会删除加密凭据。
 
-用过旧版工具目录的会话应开启新会话。回退以预先备份的 launcher 和已审核的旧
-插件摘要为准，恢复旧版后仍可使用保留的旧配置。
+用过旧版工具目录的会话应开启新会话。回退以预先备份的 API launcher 和启动配置为准。
+共享插件索引保留原安装，移除 API 专用启动选项并恢复旧 launcher 后，API 仍可选择共享版本。
