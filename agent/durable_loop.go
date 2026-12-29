@@ -34,6 +34,37 @@ type durableToolEvidence struct {
 	Arguments    string                      `json:"arguments"`
 }
 
+// Persist the guard's decision alongside the result, never in a tool's
+// caller-controlled metadata. Older operations may have only plain output.
+func (e durableToolEvidence) encode(sess *session.Session) ([]byte, error) {
+	if sess != nil {
+		e.Shell = &session.ShellContext{Cwd: sess.GetCwd(), Env: sess.GetEnv()}
+	}
+	return json.Marshal(e)
+}
+
+func restoreDurableEvidence(op turn.DurableOperation, args string, sess *session.Session) (durableToolEvidence, error) {
+	e := durableToolEvidence{Arguments: args}
+	if len(op.Detail) == 0 {
+		e.Result.Output = op.Output
+		return e, nil
+	}
+	if err := json.Unmarshal(op.Detail, &e); err != nil {
+		return durableToolEvidence{}, fmt.Errorf("%w: corrupt operation result %s", autonomy.ErrBlocked, op.ID)
+	}
+	if e.Shell != nil && sess != nil {
+		sess.RestoreShellContext(*e.Shell)
+	}
+	return e, nil
+}
+
+func (e durableToolEvidence) observation(call provider.ToolCall) executedToolCall {
+	return executedToolCall{
+		ToolCall: call, Result: e.Result.Output, Duration: e.Result.Duration,
+		schemaQueued: e.SchemaQueued, guardDenied: e.GuardDenied,
+	}
+}
+
 type durableCheckpoint struct {
 	Progress              evidenceWindow        `json:"progress,omitempty"`
 	ObserveOnlyBatches    int                   `json:"observe_only_batches,omitempty"`
@@ -595,10 +626,8 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 		if err != nil {
 			return fmt.Errorf("%w: persist tool intent: %v", autonomy.ErrBlocked, err)
 		}
-		var schemaQueued, guardDenied bool
-		var executed detailedToolExecutionResult
+		evidence := durableToolEvidence{Arguments: pending.Call.Arguments}
 		var toolErr error
-		executeArgs := pending.Call.Arguments
 		// A read-only call interrupted before its result was recorded has no
 		// side effect to reconcile, so recovery repeats it. Mutating, shell and
 		// approval-gated calls keep the human reconciliation path.
@@ -609,27 +638,19 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 		case "started":
 			return fmt.Errorf("%w: operation %s (%s) started without a durable result; reconcile before resuming", autonomy.ErrBlocked, op.ID, op.Name)
 		case "completed":
-			executed.Output = op.Output
-			if len(op.Detail) > 0 {
-				var evidence durableToolEvidence
-				if err := json.Unmarshal(op.Detail, &evidence); err != nil {
-					return fmt.Errorf("%w: corrupt operation result %s", autonomy.ErrBlocked, op.ID)
-				}
-				executed, executeArgs = evidence.Result, evidence.Arguments
-				schemaQueued, guardDenied = evidence.SchemaQueued, evidence.GuardDenied
-				if evidence.Shell != nil && sess != nil {
-					sess.RestoreShellContext(*evidence.Shell)
-				}
+			evidence, err = restoreDurableEvidence(op, pending.Call.Arguments, sess)
+			if err != nil {
+				return err
 			}
 		default:
 			if ctx.Err() != nil {
 				return fmt.Errorf("%w: canceled before operation %s could be confirmed", autonomy.ErrBlocked, op.ID)
 			}
 			prepared, denial := a.prepareModelToolCall(guard, pending.Call, cfg.Source, sess)
-			executeArgs = prepared.Arguments
+			evidence.Arguments = prepared.Arguments
 			if denial != nil {
-				schemaQueued, guardDenied = denial.schemaQueued, true
-				executed.Output = denial.reason
+				evidence.SchemaQueued, evidence.GuardDenied = denial.schemaQueued, true
+				evidence.Result.Output = denial.reason
 				toolErr = errors.New(denial.reason)
 			} else {
 				if ctx.Err() != nil {
@@ -640,7 +661,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 					return err
 				}
 				if hit {
-					executed.Output = cached
+					evidence.Result.Output = cached
 				} else {
 					execCtx := ctx
 					if cfg.emit != nil {
@@ -648,13 +669,13 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 						execCtx = withHITLEmitter(ctx, func(event ChatEvent) { emit(ctx, event) })
 					}
 					execCtx = withPluginCallPolicy(execCtx, cfg, input.Scope, input.RoutingText)
-					executed, toolErr = a.executeToolWithSessionDetailedContext(execCtx, pending.Call.Name, executeArgs, cfg.AutoApprove, sess, cfg.Source, input.RoutingText)
+					evidence.Result, toolErr = a.executeToolWithSessionDetailedContext(execCtx, pending.Call.Name, evidence.Arguments, cfg.AutoApprove, sess, cfg.Source, input.RoutingText)
 				}
 				if toolErr != nil {
-					executed.Output = fmt.Sprintf("Error: %v", toolErr)
+					evidence.Result.Output = fmt.Sprintf("Error: %v", toolErr)
 					var approvalErr *tool.ApprovalRequiredError
 					if errors.As(toolErr, &approvalErr) {
-						executed.Metadata = map[string]any{"approval_required": map[string]any{
+						evidence.Result.Metadata = map[string]any{"approval_required": map[string]any{
 							"tool": approvalErr.Tool, "action": string(approvalErr.Action.Kind),
 							"reason": approvalErr.Reason, "frame_id": approvalErr.Action.FrameID,
 						}}
@@ -667,23 +688,16 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			if errors.Is(toolErr, context.Canceled) || errors.Is(toolErr, context.DeadlineExceeded) || (toolErr != nil && ctx.Err() != nil) {
 				return fmt.Errorf("%w: operation %s was interrupted and may have partial effects: %v", autonomy.ErrBlocked, op.ID, toolErr)
 			}
-			evidence := durableToolEvidence{Result: executed, Arguments: executeArgs, SchemaQueued: schemaQueued, GuardDenied: guardDenied}
-			if sess != nil {
-				evidence.Shell = &session.ShellContext{Cwd: sess.GetCwd(), Env: sess.GetEnv()}
-			}
-			detail, err := json.Marshal(evidence)
+			detail, err := evidence.encode(sess)
 			if err != nil {
 				return fmt.Errorf("%w: encode tool result: %v", autonomy.ErrBlocked, err)
 			}
-			if err := cfg.Execution.FinishOperation(op.ID, executed.Output, toolErr != nil, detail); err != nil {
+			if err := cfg.Execution.FinishOperation(op.ID, evidence.Result.Output, toolErr != nil, detail); err != nil {
 				return fmt.Errorf("%w: persist tool result: %v", autonomy.ErrBlocked, err)
 			}
 		}
-		observed := executedToolCall{schemaQueued: schemaQueued, guardDenied: guardDenied,
-			ToolCall: pending.Call,
-			Result:   executed.Output,
-			Duration: executed.Duration,
-		}
+		executed := evidence.Result
+		observed := evidence.observation(pending.Call)
 		if delta, note := takeOrBuildOpenUIDelta(pending.Call.Name, executed.Output, cfg.Source); delta != nil {
 			emitForeground(cfg, ChatEvent{Type: ChatEventUIDelta, UI: delta})
 			executed.Output = note
@@ -697,7 +711,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 				return sessionError(err)
 			}
 		}
-		artifacts.RecordToolResult(pending.Call.Name, executeArgs, executed.Output)
+		artifacts.RecordToolResult(pending.Call.Name, evidence.Arguments, executed.Output)
 		cp.observeDurableResult(a, cfg, sig, pending.Call, executed.Output, toolErr)
 		cp.Pending = cp.Pending[1:]
 		if err := save(); err != nil {
