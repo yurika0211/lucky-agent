@@ -1,6 +1,6 @@
 # 本地凭据
 
-LuckyAgent 支持把模型凭据保存到本地加密凭据库。凭据值通过 TTY 隐藏输入，不作为命令行参数传递。模型需要凭据时调用 `request_credential`，用户在安全表单里填写。明文只进入本地加密库，工具结果只返回 `credential_ref`。
+LuckyAgent 支持把模型凭据保存到本地加密凭据库。凭据值通过 TTY 隐藏输入，不作为命令行参数传递。模型需要凭据时调用 `request_credential`，用户在安全表单里填写。表单输入交给宿主凭据服务加密保存。工具结果只包含 `credential_ref` 等非敏感字段。
 
 ```bash
 lh credential add openai-main --kind llm_api_key
@@ -41,7 +41,9 @@ lh credential unbind demo
 
 管理 API 仅接受已配置的服务端 API 密钥，拒绝匿名、配对密钥和带 Origin 的浏览器请求。`GET /api/v1/credential-bindings/demo` 检查声明与状态。对同一路径 POST 需提交 `credential_id`、`digest`、`scope` 和 `confirm=true`，DELETE 只解除此插件的绑定。已有绑定需先解除。`GET /api/v1/credential-rules` 仅列本主体规则，DELETE 请求体为 `{"id":"规则编号"}`。本机 CLI 能管理所有主体的规则。
 
-重启加载受信安装后，`plugin_credential_status` 由宿主代理固定 HTTPS GET 或 HEAD，仅返回成功与否。调用前重新验证安装、版本、信任、摘要、启用状态、绑定版本及凭据范围。令牌刷新沿用托管流程。插件不能自行选择地址、请求头、令牌或正文。禁用后无法调用，更新或重新绑定需重新验证。解绑保留凭据和其他绑定。普通凭据无需插件绑定。
+重启加载受信安装后，宿主按受信安装生成固定工具，例如 `plugin_credential_status_demo`。它只接收已批准的 `scope`，由宿主代理固定 HTTPS GET 或 HEAD，仅返回成功与否。调用前重新验证安装、版本、信任、摘要、启用状态、绑定版本及凭据范围。令牌刷新沿用托管流程。插件不能自行选择地址、请求头、令牌或正文。禁用后无法调用，更新或重新绑定需重新验证。解绑保留凭据和其他绑定。普通凭据无需插件绑定。
+
+绑定按主体和插件分开保存。本机 CLI 和不同的已认证 API 身份须各自显式绑定。`state` 区分 `unbound`、`active` 和 `revoked`。`bound` 还要检查凭据状态和已安装版本能否匹配。整条凭据撤销时仍保留绑定记录，但所有依赖它的调用立即失去取用资格。重新绑定生成新版本，不能继承旧授权。每次状态检查都限定为本次运行内的一次操作，最长十分钟，实际出站请求最长二十秒。
 
 ## 密钥服务和回滚
 
