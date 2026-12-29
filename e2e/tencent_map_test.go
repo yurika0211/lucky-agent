@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	plugins "github.com/yurika0211/luckyagent-plugins"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 )
 
@@ -109,40 +110,15 @@ func TestLauncherTencentMapCredential(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, lhBinary(t), args...)
 		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", plugins.TencentMapCatalogEnv + "=api"}
 		out, err := cmd.CombinedOutput()
 		if expectOK != (err == nil) || bytes.Contains(out, []byte(e2eMapKey)) {
 			t.Fatalf("unexpected CLI result for %s: success=%v", args[0], err == nil)
 		}
 		return out
 	}
-	bundle := os.Getenv("LH_TEST_TENCENT_MAP_BUNDLE")
-	if bundle == "" {
-		bundle = t.TempDir()
-		if err := os.WriteFile(filepath.Join(bundle, "plugin.json"), []byte(`{
-  "name": "tencent-map",
-  "version": "0.2.0",
-  "description": "腾讯位置服务。地理编码、地点、路线、距离、行政区、天气、静态地图和坐标转换通过 LuckyAgent 宿主的只读凭据代理执行。",
-  "license": "MIT",
-  "keywords": ["腾讯地图", "地点", "路线", "地图", "geocode"],
-  "credential_requirement": {
-    "kind": "managed_http",
-    "service": "tencent-map",
-    "field": "api_key",
-    "scope": "tencent-map",
-    "purpose": "maps-read",
-    "permission": "tencent_map.read"
-  }
-}
-`), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bundle, err := filepath.Abs(bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run(true, "plugin", "install", bundle, "--trust")
+	bundle, reviewed := tencentMapReview(t)
+	run(true, "plugin", "install", bundle, "--tencent-map-api", "--trust", "--expected-digest", reviewed)
 	out := run(true, "credential", "binding", "tencent-map")
 	var digest string
 	for _, line := range bytes.Split(out, []byte{'\n'}) {
@@ -161,12 +137,18 @@ func TestLauncherTencentMapCredential(t *testing.T) {
 		t.Fatal("legacy file changed")
 	}
 	run(true, "credential", "bind", "tencent-map", id, "--scope", "tencent-map", "--digest", digest, "--confirm")
+	unselected := exec.Command(lhBinary(t), "credential", "binding", "tencent-map")
+	unselected.Dir = home
+	unselected.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	if out, err := unselected.CombinedOutput(); err == nil || bytes.Contains(out, []byte(e2eMapKey)) {
+		t.Fatal("unselected launcher accessed the API-only binding")
+	}
 	if mock {
 		run(true, "credential", "probe-tencent-map", id, "--digest", digest, "--confirm")
 	}
 	run(true, "credential", "unbind", "tencent-map")
 
-	srv := startServeWithEnv(t, home, "LH_CAPABILITY_ROUTING=true")
+	srv := startServeWithEnv(t, home, "LH_CAPABILITY_ROUTING=true", plugins.TencentMapCatalogEnv+"=api")
 	defer srv.stop(t)
 	type response struct {
 		status int
@@ -278,4 +260,43 @@ func TestLauncherTencentMapCredential(t *testing.T) {
 	if strings.Contains(srv.out.String(), e2eMapKey) {
 		t.Fatal("map key entered launcher log")
 	}
+}
+
+func tencentMapReview(t *testing.T) (string, string) {
+	t.Helper()
+	bundle := os.Getenv("LH_TEST_TENCENT_MAP_BUNDLE")
+	if bundle == "" {
+		bundle = t.TempDir()
+		if err := os.WriteFile(filepath.Join(bundle, "plugin.json"), []byte(`{
+  "name": "tencent-map",
+  "version": "0.2.0",
+  "description": "腾讯位置服务。地理编码、地点、路线、距离、行政区、天气、静态地图和坐标转换通过 LuckyAgent 宿主的只读凭据代理执行。",
+  "license": "MIT",
+  "keywords": ["腾讯地图", "地点", "路线", "地图", "geocode"],
+  "credential_requirement": {
+    "kind": "managed_http",
+    "service": "tencent-map",
+    "field": "api_key",
+    "scope": "tencent-map",
+    "purpose": "maps-read",
+    "permission": "tencent_map.read"
+  }
+}
+`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bundle, err := filepath.Abs(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := plugins.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed, err := manager.Install(context.Background(), bundle, plugins.InstallOptions{Trust: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bundle, reviewed.Entry.Digest
 }

@@ -171,7 +171,27 @@ func (a *Agent) approveAction(ctx context.Context, sessionID, name string, args 
 		}
 		reason += " 参数 " + string(b)
 	}
-	if op.Plugin != nil {
+	if op.Plugin != nil && (op.Plugin.IsNetEaseMail() || op.Plugin.IsTencentMap()) {
+		var description string
+		if op.Plugin.IsNetEaseMail() {
+			spec, ok := neteaseMailSpecs[name]
+			if !ok || spec.Name != op.Operation {
+				return false, meta, credentials.ErrRestricted
+			}
+			description = spec.Description
+		} else {
+			spec, ok := tencentMapSpecs[name]
+			if !ok || spec.Name != op.Operation {
+				return false, meta, credentials.ErrRestricted
+			}
+			description = spec.Description
+		}
+		params, err := json.Marshal(op.Parameters)
+		if err != nil {
+			return false, meta, credentials.ErrRestricted
+		}
+		reason += fmt.Sprintf(" 插件 %s %s。%s 结果将提供给当前对话。参数 %s", op.Plugin.Name, op.Plugin.Version, description, params)
+	} else if op.Plugin != nil {
 		reason += fmt.Sprintf(" 插件 %s %s，服务 %s，用途 %s，仅返回状态。", op.Plugin.Name, op.Plugin.Version, op.Plugin.Service, op.Plugin.Purpose)
 	}
 	res, err := a.hitl.RequestAndWait(ctx, hitlRequest{Principal: credentialSubject(ctx), Kind: hitlKindApproval, Action: credentialAction, SessionID: sessionID, Tool: name, Reason: reason, Summary: reason, Args: args}, hitlEmitterFrom(ctx))

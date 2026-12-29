@@ -2980,7 +2980,7 @@ func TestBuildAutonomyRuntimeConfigUsesPoolAndHeartbeatConfig(t *testing.T) {
 	}
 }
 
-func TestAutonomyWorkerCompletionNotifiesRecentChat(t *testing.T) {
+func TestAutonomyWorkerCompletionPersistsWithoutNotifyingRecentChat(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg, _ := config.NewManagerWithDir(tmpDir)
 	cfg.Set("provider", "openai")
@@ -3008,25 +3008,42 @@ func TestAutonomyWorkerCompletionNotifiesRecentChat(t *testing.T) {
 	a.msgGateway = gm
 	a.RecordRecentChatTarget("telegram", "12345", "77")
 
-	if err := a.StartAutonomyNow(context.Background()); err != nil {
-		t.Fatalf("StartAutonomyNow() error = %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kit := a.Autonomy()
+	if err := kit.Start(ctx); err != nil {
+		t.Fatalf("start autonomy: %v", err)
 	}
-	a.Autonomy().AddTask("worker completion report", "Return a short result.", autonomy.PriorityNormal, nil)
+	task, err := kit.AddTaskWithError("worker completion report", "Return a short result.", autonomy.PriorityNormal, nil)
+	if err != nil {
+		t.Fatalf("add worker task: %v", err)
+	}
+	var result *autonomy.WorkerResult
+	select {
+	case result = <-kit.Pool().Results():
+	case <-ctx.Done():
+		t.Fatalf("wait for worker completion: %v", ctx.Err())
+	}
+	if result == nil || result.TaskID != task.ID || result.State != autonomy.TaskDone || !result.Verified ||
+		!strings.Contains(result.Output, "mock completed response") {
+		t.Fatalf("unexpected worker result: %+v", result)
+	}
+	reopened := autonomy.NewTaskQueue(16)
+	if _, err := reopened.EnablePersistence(kit.Status().QueueStore); err != nil {
+		t.Fatalf("reopen worker queue: %v", err)
+	}
+	stored, ok := reopened.Get(task.ID)
+	if !ok || stored.State != autonomy.TaskDone || !stored.Verified || len(stored.Checkpoint) == 0 {
+		t.Fatalf("worker completion was not persisted: %+v", stored)
+	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	var messages []string
-	for time.Now().Before(deadline) {
-		messages = gw.messageSnapshot()
-		if len(messages) > 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if len(messages) == 0 {
-		t.Fatal("expected worker completion notification")
-	}
-	if !strings.Contains(messages[0], "worker completion report") || !strings.Contains(messages[0], "mock") {
-		t.Fatalf("unexpected worker notification: %q", messages[0])
+	// Consume the actual result synchronously before checking the gateway.
+	results := make(chan *autonomy.WorkerResult, 1)
+	results <- result
+	close(results)
+	a.consumeAutonomyResults(context.Background(), results)
+	if messages := gw.messageSnapshot(); len(messages) != 0 {
+		t.Fatalf("worker result went to an unrelated recent chat: %q", messages)
 	}
 }
 
