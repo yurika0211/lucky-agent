@@ -45,7 +45,7 @@ func pluginPrincipal(ctx context.Context, source string) string {
 // ResolvePluginGrant uses the installed snapshot, never caller-supplied policy.
 func ResolvePluginGrant(home, name string) (credentials.PluginGrant, error) {
 	var empty credentials.PluginGrant
-	mgr, err := plugins.NewHostManager(home)
+	mgr, err := plugins.OpenHostManager(home)
 	if err != nil {
 		return empty, credentials.ErrRestricted
 	}
