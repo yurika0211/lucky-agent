@@ -458,8 +458,13 @@ func startServe(t *testing.T, home string) *runningServer {
 
 func startServeWithEnv(t *testing.T, home string, env ...string) *runningServer {
 	t.Helper()
+	return startServeBinary(t, lhBinary(t), home, env...)
+}
+
+func startServeBinary(t *testing.T, binary, home string, env ...string) *runningServer {
+	t.Helper()
 	port := freePort(t)
-	cmd := exec.Command(lhBinary(t), "serve", "--addr", "127.0.0.1:"+port)
+	cmd := exec.Command(binary, "serve", "--addr", "127.0.0.1:"+port)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),

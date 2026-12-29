@@ -167,8 +167,8 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 	// The fingerprint is taken before reading so a change that lands while
 	// loading is still seen as newer than this generation by the watcher.
 	runtime := newPluginRuntime()
-	runtime.digest = pluginIndexFingerprint(root)
-	mgr, err := plugins.NewManager(root)
+	runtime.digest = hostPluginFingerprint(a.cfg.HomeDir())
+	mgr, err := plugins.OpenHostManager(a.cfg.HomeDir())
 	if err != nil {
 		return nil, err
 	}

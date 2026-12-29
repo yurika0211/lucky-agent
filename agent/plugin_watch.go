@@ -10,8 +10,17 @@ import (
 	"sync"
 	"time"
 
+	plugins "github.com/yurika0211/luckyagent-plugins"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 )
+
+func hostPluginFingerprint(home string) string {
+	shared := pluginIndexFingerprint(filepath.Join(home, "plugins"))
+	if !plugins.UsesTencentMapAPICatalog() {
+		return shared
+	}
+	return shared + "\x00" + pluginIndexFingerprint(plugins.TencentMapAPIRoot(home))
+}
 
 func pluginIndexFingerprint(root string) string {
 	info, err := os.Lstat(root)
@@ -141,7 +150,7 @@ func (a *Agent) pollPlugins(ctx context.Context, interval time.Duration, baselin
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			current := pluginIndexFingerprint(filepath.Join(a.cfg.HomeDir(), "plugins"))
+			current := hostPluginFingerprint(a.cfg.HomeDir())
 			if !poller.observe(current, now) {
 				continue
 			}
