@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,9 @@ func TestAppendEphemeralToolSchemasUsesSessionScope(t *testing.T) {
 	if !ok {
 		t.Fatal("temporary tool factory was not registered")
 	}
-	created, err := factory.ContextDetailedHandler(tool.ExecutionContext{Context: context.Background(), SessionID: "session-a"}, map[string]any{
+	run, finish := toolkit.BeginCredentialRun(context.Background())
+	defer finish()
+	created, err := factory.ContextDetailedHandler(tool.ExecutionContext{Context: run, SessionID: "session-a"}, map[string]any{
 		"credential_ref": "ref-1",
 		"name":           "temporary",
 		"description":    "temporary test tool",

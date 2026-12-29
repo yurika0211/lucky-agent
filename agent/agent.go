@@ -18,6 +18,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/bootstrap"
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/contextx"
+	"github.com/yurika0211/luckyagent-runtime/credentials"
 	"github.com/yurika0211/luckyagent-runtime/embedder"
 	"github.com/yurika0211/luckyagent-runtime/gateway"
 	"github.com/yurika0211/luckyagent-runtime/hook"
@@ -1110,12 +1111,21 @@ func (a *Agent) Tools() *tool.Registry {
 // PendingApprovals returns runtime HITL waits in a provider-neutral shape
 // for HTTP/mobile/GUI surfaces.
 func (a *Agent) PendingApprovals() []tool.PendingApproval {
+	return a.PendingApprovalsFor(context.Background())
+}
+
+// PendingApprovalsFor keeps principal-bound prompts out of other devices.
+func (a *Agent) PendingApprovalsFor(ctx context.Context) []tool.PendingApproval {
 	if a == nil {
 		return nil
 	}
 	var out []tool.PendingApproval
 	if a.hitl != nil {
-		out = append(out, a.hitl.list()...)
+		for _, p := range a.hitl.core().List() {
+			if p.Principal == "" || p.Principal == credentialSubject(ctx) {
+				out = append(out, pendingToAPI(p))
+			}
+		}
 	}
 	if a.toolServices != nil {
 		out = append(out, a.toolServices.PendingApprovals()...)
@@ -1143,13 +1153,19 @@ func (a *Agent) RespondApprovalWithInput(ctx context.Context, providerName, appr
 	if a == nil {
 		return tool.PendingApproval{}, fmt.Errorf("approval services are unavailable")
 	}
-	_ = ctx
 	providerName = strings.ToLower(strings.TrimSpace(providerName))
 	if providerName == "" || providerName == hitlProviderRuntime || providerName == "agent" || providerName == "local" {
 		if a.hitl == nil {
 			return tool.PendingApproval{}, fmt.Errorf("runtime hitl gate is unavailable")
 		}
-		return a.hitl.Resolve(approvalID, decision, input)
+		if ctx != nil && (ctx.Err() != nil || !validCredentialPrincipal(ctx)) {
+			return tool.PendingApproval{}, credentials.ErrRestricted
+		}
+		p, err := a.hitl.core().ResolveFor(credentialSubject(ctx), approvalID, decision, input)
+		if err != nil {
+			return tool.PendingApproval{}, err
+		}
+		return pendingToAPI(p), nil
 	}
 	if a.toolServices == nil {
 		return tool.PendingApproval{}, fmt.Errorf("approval services are unavailable")

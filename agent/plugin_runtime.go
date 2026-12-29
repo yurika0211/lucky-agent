@@ -14,6 +14,7 @@ import (
 
 	plugins "github.com/yurika0211/luckyagent-plugins"
 	"github.com/yurika0211/luckyagent-runtime/config"
+	"github.com/yurika0211/luckyagent-runtime/credentials"
 	"github.com/yurika0211/luckyagent-runtime/hook"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/mcpclient"
@@ -38,6 +39,7 @@ type pluginContextKey struct{}
 // hooks or MCP servers, and entry points other than RunLoopWithSessionInput
 // read the current generation.
 type pluginRuntime struct {
+	grants   map[string]credentials.PluginGrant
 	bundles  []*plugins.Bundle
 	commands map[string]plugins.Prompt
 	agents   map[string]plugins.Prompt
@@ -54,7 +56,7 @@ type pluginRuntime struct {
 }
 
 func newPluginRuntime() *pluginRuntime {
-	return &pluginRuntime{commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}, mcpServers: map[string]mcpclient.ServerConfig{}}
+	return &pluginRuntime{grants: map[string]credentials.PluginGrant{}, commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}, mcpServers: map[string]mcpclient.ServerConfig{}}
 }
 
 func (a *Agent) currentPlugins() *pluginRuntime {
@@ -210,7 +212,15 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 			skills = append(skills, info)
 		}
 		if item.Entry.Trusted {
+			if bundle.Manifest.Credential != nil {
+				runtime.grants[pluginStatusName(item.Entry.Name)] = installedGrant(item)
+			}
 			for name, server := range bundle.MCPServers {
+				// A bundle is not an authority to select an arbitrary host secret.
+				// Host-configured HTTP MCP remains separate from plugin contributions.
+				if server.CredentialRef != "" {
+					continue
+				}
 				runtime.mcpServers[pluginResourceName(bundle.Manifest.Name+"."+name)] = mcpclient.ServerConfig{Transport: server.Transport, URL: server.URL, Command: server.Command, Args: server.Args, Env: server.Env, CWD: server.CWD, CredentialRef: server.CredentialRef, TimeoutSeconds: server.TimeoutSeconds, Disabled: server.Disabled}
 			}
 		}
@@ -383,6 +393,14 @@ func (a *Agent) registerPluginTools() error {
 		return nil
 	}
 	var tools []*tool.Tool
+	var operations []string
+	for name := range generation.grants {
+		operations = append(operations, name)
+	}
+	sort.Strings(operations)
+	for _, name := range operations {
+		tools = append(tools, a.pluginStatus(generation.grants[name]))
+	}
 	for _, skill := range generation.skills {
 		for _, definition := range skill.Tools {
 			handler, err := a.pluginSkillHandler(skill, definition)
