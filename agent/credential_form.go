@@ -17,6 +17,9 @@ func (a *Agent) executeRequestCredentialHITL(ctx context.Context, sessionID stri
 	if a == nil || a.hitl == nil {
 		return detailedToolExecutionResult{}, fmt.Errorf("request_credential requires the runtime hitl gate")
 	}
+	if !validCredentialPrincipal(ctx) {
+		return detailedToolExecutionResult{}, credentials.ErrRestricted
+	}
 	fields, err := credentialFormFields(args)
 	meta := credentialFormMeta(fields, err)
 	if err != nil {
@@ -40,6 +43,9 @@ func (a *Agent) executeRequestCredentialHITL(ctx context.Context, sessionID stri
 	}, hitlEmitterFrom(ctx))
 	if err != nil {
 		return detailedToolExecutionResult{Metadata: meta}, err
+	}
+	if !validCredentialPrincipal(ctx) || ctx.Err() != nil {
+		return detailedToolExecutionResult{}, credentials.ErrRestricted
 	}
 	if isDenyDecision(res.Decision) || strings.TrimSpace(res.Input) == "" {
 		return detailedToolExecutionResult{

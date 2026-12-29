@@ -106,3 +106,30 @@ func TestPluginGrantTrustedSnapshot(t *testing.T) {
 		t.Fatal("disabled plugin accepted")
 	}
 }
+
+func TestCredentialApprovedParamsStayFrozen(t *testing.T) {
+	a, sess, _ := phase1Agent(t)
+	s, err := credentials.NewStore(a.cfg.HomeDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := WithCredentialPrincipal(context.Background(), "synthetic")
+	if s.Put(ctx, "fixture", "generic", "default", "SYNTHETIC") != nil {
+		t.Fatal("fixture")
+	}
+	args := map[string]any{"credential_ref": "fixture", "command_template": "true"}
+	scoped, err := a.actionContext(ctx, sess, "http", terminalFactory, args, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := scoped.Value(actionKey{}).(*credentials.Action)
+	if err = s.Remember(ctx, *op, "allow_session"); err != nil {
+		t.Fatal(err)
+	}
+	args["_cwd"] = "/synthetic"
+	args["_env"] = map[string]string{"TEST": "synthetic"}
+	if ok, err := s.RuleDecision(ctx, *op); err != nil || !ok {
+		t.Fatal("shell metadata mutated the approved action")
+	}
+}

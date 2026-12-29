@@ -18,6 +18,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/bootstrap"
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/contextx"
+	"github.com/yurika0211/luckyagent-runtime/credentials"
 	"github.com/yurika0211/luckyagent-runtime/embedder"
 	"github.com/yurika0211/luckyagent-runtime/gateway"
 	"github.com/yurika0211/luckyagent-runtime/hook"
@@ -1156,6 +1157,9 @@ func (a *Agent) RespondApprovalWithInput(ctx context.Context, providerName, appr
 	if providerName == "" || providerName == hitlProviderRuntime || providerName == "agent" || providerName == "local" {
 		if a.hitl == nil {
 			return tool.PendingApproval{}, fmt.Errorf("runtime hitl gate is unavailable")
+		}
+		if ctx != nil && (ctx.Err() != nil || !validCredentialPrincipal(ctx)) {
+			return tool.PendingApproval{}, credentials.ErrRestricted
 		}
 		p, err := a.hitl.core().ResolveFor(credentialSubject(ctx), approvalID, decision, input)
 		if err != nil {

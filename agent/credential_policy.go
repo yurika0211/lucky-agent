@@ -74,7 +74,14 @@ func (a *Agent) actionContext(ctx context.Context, sess *session.Session, source
 	if principal == "" {
 		return ctx, nil
 	} // no durable identity: strict one-time prompt
-	op := credentials.Action{Principal: principal, Session: sess.CredentialIncarnation(), Operation: name, Caller: source, Parameters: args}
+	// The shell gateway adds private execution metadata to the dispatch map.
+	// Freeze a separate copy of approved public parameters before any hook.
+	var params map[string]any
+	raw, marshalErr := json.Marshal(args)
+	if marshalErr != nil || json.Unmarshal(raw, &params) != nil {
+		return ctx, credentials.ErrRestricted
+	}
+	op := credentials.Action{Principal: principal, Session: sess.CredentialIncarnation(), Operation: name, Caller: source, Parameters: params}
 	ex := tool.ExecutionContext{Context: ctx, SessionID: sess.ID, Source: source}
 	var err error
 	switch {
@@ -103,7 +110,7 @@ func (a *Agent) actionContext(ctx context.Context, sess *session.Session, source
 	}
 	if op.Operation == "terminal" || name == terminalFactory {
 		// Include the resolved execution directory in the exact approval.
-		op.Parameters = map[string]any{"arguments": args, "workspace": sess.GetCwd()}
+		op.Parameters = map[string]any{"arguments": params, "workspace": sess.GetCwd()}
 	}
 	s, err := credentials.NewStore(a.cfg.HomeDir())
 	if err != nil {
