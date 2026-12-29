@@ -69,7 +69,7 @@ func TestLauncherTencentMapCatalogIsolation(t *testing.T) {
 		}
 	}()
 	legacy, err := apiMapNames(older, key)
-	if err != nil || len(legacy) == 0 {
+	if err != nil || len(legacy) != 13 {
 		t.Fatalf("legacy Tencent Map absent: %v", err)
 	}
 	out := run(lhBinary(t), true, "plugin", "list", "--json")
@@ -97,13 +97,13 @@ func TestLauncherTencentMapCatalogIsolation(t *testing.T) {
 			api.stop(t)
 		}
 	}()
-	waitMapNames(t, api, key, 13)
+	waitMapNames(t, api, key, legacy)
 
 	// API management operations may disable and reenable only the private slot.
 	run(lhBinary(t), true, "plugin", "disable", "tencent-map")
-	waitMapNames(t, api, key, 0)
+	waitMapNames(t, api, key, nil)
 	run(lhBinary(t), true, "plugin", "enable", "tencent-map")
-	waitMapNames(t, api, key, 13)
+	waitMapNames(t, api, key, legacy)
 	checkSharedIndex()
 
 	// Recovery does not require restoring the index or discarding the private bundle.
@@ -154,13 +154,16 @@ func apiMapNames(server *runningServer, key string) (map[string]string, error) {
 	return result, nil
 }
 
-func waitMapNames(t *testing.T, server *runningServer, key string, expected int) {
+func waitMapNames(t *testing.T, server *runningServer, key string, expected map[string]string) {
 	t.Helper()
 	deadline := time.Now().Add(26 * time.Second)
 	for time.Now().Before(deadline) {
 		names, err := apiMapNames(server, key)
-		if err == nil && len(names) == expected {
-			for _, permission := range names {
+		if err == nil && len(names) == len(expected) {
+			for name, permission := range names {
+				if _, found := expected[name]; !found {
+					t.Fatal("API catalog changed a legacy tool name")
+				}
 				if permission != "approve" {
 					t.Fatal("API broker tools lost the approval policy")
 				}
@@ -169,7 +172,7 @@ func waitMapNames(t *testing.T, server *runningServer, key string, expected int)
 		}
 		time.Sleep(350 * time.Millisecond)
 	}
-	t.Fatalf("selected catalog did not expose %d tools", expected)
+	t.Fatalf("selected catalog did not expose %d tools", len(expected))
 }
 
 func legacyTencentMapFixture(t *testing.T) string {
@@ -203,7 +206,10 @@ for line in sys.stdin:
     if method=='initialize':
         result={'protocolVersion':msg['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'0.1.1'}}
     elif method=='tools/list':
-        result={'tools':[{'name':'tmap_geocode','description':'Synthetic legacy Tencent Map','inputSchema':{'type':'object','properties':{}}}]}
+        names = ('status', 'geocode', 'reverse_geocode', 'search', 'suggest', 'place_detail',
+                 'direction', 'distance', 'ip_location', 'district', 'weather', 'static_map', 'coord_convert')
+        result={'tools':[{'name':'tmap_'+name,'description':'Synthetic legacy Tencent Map',
+                          'inputSchema':{'type':'object','properties':{}}} for name in names]}
     else:
         result={'content':[{'type':'text','text':'synthetic legacy result'}]}
     print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}),flush=True)
