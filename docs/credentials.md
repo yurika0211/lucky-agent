@@ -23,6 +23,8 @@ lh credential remove openai-main
 
 ## 插件的只读代理
 
+Gmail 和 Google 日历使用独立的原生只读操作。详见[接入、审批范围与回退](google-plugin-credentials.md)。
+
 插件在 `plugin.json` 顶层声明一个要求。以下是支持的最小操作。`field` 也可以是 `api_key`，必须匹配已确认的认证方式。
 
 ```json
