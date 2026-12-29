@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"slices"
 	"strings"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/openui"
 	"github.com/yurika0211/luckyagent-runtime/provider"
-	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/telemetry"
 	"github.com/yurika0211/luckyagent-runtime/turn"
@@ -630,8 +628,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 	}
 	loopCfg.Sandbox = snapshot
 	loopCfg.SessionID = strings.TrimSpace(sess.ID)
-	ctx = sandbox.WithSnapshot(ctx, snapshot)
-	ctx = withRetrievalTrace(ctx)
+	ctx = withTurnSnapshot(ctx, snapshot)
 
 	events := make(chan ChatEvent, 64)
 

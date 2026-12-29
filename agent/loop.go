@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-
 	"hash/fnv"
 	"net/url"
 	"os"
@@ -472,6 +471,12 @@ func (a *Agent) runLoopWithProviderSnapshot(ctx context.Context, sess *session.S
 	return runner.RunWithProviderSnapshot(ctx, sess, turnInput, loopCfg, turnProvider)
 }
 
+// withTurnSnapshot keeps the sandbox and retrieval trace paired on both
+// streaming and synchronous turns. The caller owns the snapshot lifetime.
+func withTurnSnapshot(ctx context.Context, snapshot *sandbox.Snapshot) context.Context {
+	return withRetrievalTrace(sandbox.WithSnapshot(ctx, snapshot))
+}
+
 // runLoopWithProviderSnapshot executes one turn using the provider selected at
 // its boundary. Every model call in the loop receives this same snapshot,
 // including retries and tool-result follow-up iterations.
@@ -515,8 +520,7 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	}
 	ctx, finishGrants := beginCredentialRun(ctx)
 	defer finishGrants()
-	ctx = sandbox.WithSnapshot(ctx, snapshot)
-	ctx = withRetrievalTrace(ctx)
+	ctx = withTurnSnapshot(ctx, snapshot)
 	if loopCfg.emit != nil {
 		emit := loopCfg.emit
 		ctx = withHITLEmitter(ctx, func(event ChatEvent) {
