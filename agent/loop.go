@@ -107,7 +107,7 @@ func formatToolCallsForLog(calls []provider.ToolCall) string {
 		return "[]"
 	}
 	for _, call := range calls {
-		if strings.HasPrefix(strings.TrimSpace(call.Name), "mcp_") || isCapabilityOperation(call.Name) {
+		if strings.HasPrefix(strings.TrimSpace(call.Name), "mcp_") || isCapabilityOperation(call.Name) || call.Name == appendExecuteName {
 			return "[redacted capability batch]"
 		}
 	}
@@ -699,6 +699,8 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	loopState.artifactGuard = artifact.NewGuard(routingText)
 	memoryGate := l.runtime.buildMemoryToolGate(routingText, turnInput.Scope, loopCfg.DisabledTools)
 
+	// Resolve forced-tool/native fallback before choosing the system prompt.
+	callOpts := l.runtime.buildLoopCallOptions(routingText, loopCfg)
 	// 构建初始消息
 	l.runtime.maybeAutoCompactSessionWithProvider(loopCfg.turn.Ctx, sess, routingText, loopCfg.Ephemeral, loopCfg.turn.Provider, compactProgressEmitter(loopCfg))
 	buildOpts := contextBuildOptionsForProfileSource(loopCfg.Profile, loopCfg.ProfileSource)
@@ -716,7 +718,6 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 		}
 	}
 
-	callOpts := l.runtime.buildLoopCallOptions(routingText, loopCfg)
 	logger.Debug("agent loop context prepared",
 		"session_id", sessionID,
 		"messages", len(messages),
@@ -1070,11 +1071,13 @@ func (a *Agent) processToolCallBatch(
 	} else {
 		loopState.consecutiveToolOnlyIters = 0
 	}
-	if loopState.trackComputerObservationLoop(resp.ToolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
+	effective := *resp
+	effective.ToolCalls = loopCfg.capabilities.effectiveCalls(resp.ToolCalls)
+	if loopState.trackComputerObservationLoop(effective.ToolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
 		return messages, true, computerObservationLoopMessage
 	}
 
-	if synthesize, reason := loopState.checkRepeatedBatch(resp, loopCfg); synthesize {
+	if synthesize, reason := loopState.checkRepeatedBatch(&effective, loopCfg); synthesize {
 		return append(messages, provider.Message{Role: "user", Content: searchSynthesisPrompt}), false, ""
 	} else if reason != "" {
 		return messages, true, reason
@@ -1163,7 +1166,7 @@ func (a *Agent) processToolCallBatch(
 	}
 
 	messages = appendLatestComputerObservation(messages, executed)
-	messages = appendComputerActDirective(messages, resp.ToolCalls)
+	messages = appendComputerActDirective(messages, effective.ToolCalls)
 	messages = a.drainParentMessagesAfterToolRound(messages, sess, loopCfg.delegateTaskID)
 	messages = a.fitContextWindow(messages)
 	if sess == nil {
@@ -1426,7 +1429,10 @@ func compactToolResultForContextKey(toolName, result, assignmentKey string, tool
 	if out == "" {
 		return result
 	}
-
+	// A replayed result is evidence of a previous load, never a grant for a new turn.
+	if toolName == "tool_load" && isAppendResult(out) {
+		return appendOmitted
+	}
 	summary := summarizeToolResult(toolName, out)
 	if summary != "" && toolName != "file_list" {
 		out = fmt.Sprintf("[Tool Summary]\n- tool: %s\n- finding: %s\n\n%s", toolName, summary, out)

@@ -22,9 +22,10 @@ type capabilityDescriptor struct {
 }
 
 type capabilityVersion struct {
-	registered *tool.Tool
-	skill      *tool.SkillInfo
-	generation *pluginRuntime
+	registered   *tool.Tool
+	skill        *tool.SkillInfo
+	generation   *pluginRuntime
+	scopedDigest string
 }
 type capabilityEntry struct {
 	capabilityDescriptor
@@ -70,7 +71,7 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 	collisions := map[string]bool{}
 	for _, t := range a.tools.ListModelVisible() {
 		wire := tool.ToOpenAIName(t.Name)
-		if isCapabilityOperation(wire) || !c.allows(t.Name) || !modelToolVisible(a.tools, t.Name) || !modelToolVisible(a.tools, wire) {
+		if c.isOperation(wire) || !c.allows(t.Name) || !modelToolVisible(a.tools, t.Name) || !modelToolVisible(a.tools, wire) {
 			continue
 		}
 		id := "tool:" + wire
@@ -115,7 +116,7 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 		idx[id] = entry
 	}
 	for name, s := range a.scopedSchemas(c.session) {
-		if !c.allows(name) || isCapabilityOperation(name) {
+		if !c.allows(name) || c.isOperation(name) {
 			continue
 		}
 		registered, ok := a.tools.Get(name)
@@ -125,7 +126,11 @@ func (c *capabilityTurn) index(a *Agent) capabilityIndex {
 		fn, _ := s["function"].(map[string]any)
 		description, _ := fn["description"].(string)
 		id := "tool:" + name
-		idx[id] = capabilityEntry{name: name, ephemeral: s, capabilityVersion: capabilityVersion{registered: registered}, capabilityDescriptor: capabilityDescriptor{ID: id, Kind: "tool", Summary: briefCapability(description)}}
+		version := capabilityVersion{registered: registered}
+		if c.appended {
+			version.scopedDigest = appendSchemaDigest([]map[string]any{s})
+		}
+		idx[id] = capabilityEntry{name: name, ephemeral: s, capabilityVersion: version, capabilityDescriptor: capabilityDescriptor{ID: id, Kind: "tool", Summary: briefCapability(description)}}
 	}
 	if _, ok := idx["tool:skill_read"]; ok && c.allows("skill_load") {
 		for _, skill := range a.snapshotSkills() {

@@ -122,7 +122,7 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	if sess != nil {
 		sessionID = sess.ID
 	}
-	if policy, ok := pluginPolicyFromContext(ctx); ok && policy.Config.capabilities != nil && isCapabilityOperation(name) {
+	if policy, ok := pluginPolicyFromContext(ctx); ok && policy.Config.capabilities != nil && policy.Config.capabilities.isOperation(name) {
 		return a.runCapability(ctx, policy, name, arguments, autoApprove, sess, source)
 	}
 	if snapshot := sandbox.SnapshotFromContext(ctx); snapshot != nil && snapshot.Restricted() && a.tools != nil {
@@ -283,6 +283,9 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		// should set an explicit allowed_sources policy before enabling control.
 		Source: source, UserID: "", UserRequest: userRequest, AutoApprove: autoApprove, Sandbox: snapshot,
 	}
+	if err := a.validateAppendExecution(ctx, name, sessionID); err != nil {
+		return detailedToolExecutionResult{}, err
+	}
 	if attempt != nil {
 		if err := attempt.validate(ctx, a); err != nil {
 			return detailedToolExecutionResult{}, err
@@ -308,6 +311,9 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 			}
 			if !allowed {
 				return detailedToolExecutionResult{Output: "Error: tool execution denied by user", Metadata: meta}, fmt.Errorf("tool %s denied by user", name)
+			}
+			if err := a.validateAppendExecution(ctx, name, sessionID); err != nil {
+				return detailedToolExecutionResult{}, err
 			}
 			exec.AutoApprove = true
 			if sc != nil {

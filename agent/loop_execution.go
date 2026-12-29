@@ -247,6 +247,9 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 		resp, err = turnProvider.provider.Chat(ctx, messages)
 	}
 	a.recordProviderChat(ctx, turnProvider.name(), started, err)
+	if resp != nil {
+		turnProvider.capabilities.recordCacheUsage(resp.Usage)
+	}
 	return resp, err
 }
 
@@ -371,6 +374,7 @@ func filterFunctionToolsByName(tools []map[string]any, name string) []map[string
 type executedToolCall struct {
 	Index        int
 	ToolCall     provider.ToolCall
+	wireToolName string // preserve provider function-result name for translated dispatch
 	Result       string
 	Duration     time.Duration
 	Metadata     map[string]any
@@ -405,6 +409,9 @@ func (a *Agent) executeToolCallsOrderedContext(
 	if len(sourceOpt) > 0 && strings.TrimSpace(sourceOpt[0]) != "" {
 		source = strings.TrimSpace(sourceOpt[0])
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	resultCh := make(chan executedToolCall, len(toolCalls))
 	executionOpts := []string{source}
 	if len(sourceOpt) > 1 {
@@ -413,7 +420,15 @@ func (a *Agent) executeToolCallsOrderedContext(
 
 	runOne := func(idx int, tc provider.ToolCall) {
 		start := time.Now()
-		toolResult, err := a.executeToolMaybeDedupDetailedContext(ctx, tc.Name, tc.Arguments, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, executionOpts...)
+		callCtx := ctx
+		if c, _ := callCtx.Value(appendGuardKey{}).(*capabilityTurn); c != nil && c.isOperation(tc.Name) {
+			// Internal operations such as skill_load -> skill_read have their own guard.
+			callCtx = context.WithValue(ctx, appendGuardKey{}, (*capabilityTurn)(nil))
+			if tc.Name == "tool_load" {
+				callCtx = context.WithValue(callCtx, appendLoadKey{}, tc.ID)
+			}
+		}
+		toolResult, err := a.executeToolMaybeDedupDetailedContext(callCtx, tc.Name, tc.Arguments, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, executionOpts...)
 		resultText := toolResult.Output
 		if err != nil {
 			resultText = fmt.Sprintf("Error: %v", err)
@@ -711,7 +726,7 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	blockedResults := make(map[int]executedToolCall, len(toolCalls))
 	allowed := make([]provider.ToolCall, 0, len(toolCalls))
 	for idx, tc := range toolCalls {
-		prepared, msg, blocked := a.prepareModelToolCall(guard, tc, source, sess)
+		prepared, msg, blocked := a.prepareAppendOrNativeCall(guard, tc, source, sess)
 		if blocked {
 			result := executedToolCall{Index: idx, ToolCall: prepared, Result: msg}
 			blockedResults[idx] = result
@@ -725,11 +740,19 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	// guard/hook and therefore is absent from allowed. The original batch still
 	// contained a desktop operation, so any surviving calls must not race it (or
 	// a hook that may inspect/alter desktop state).
-	if containsComputerUseToolCall(toolCalls) {
+	computerBatch := containsComputerUseToolCall(toolCalls)
+	if guard != nil && guard.capabilities != nil && guard.capabilities.appended {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx = context.WithValue(ctx, appendGuardKey{}, guard.capabilities)
+		computerBatch = computerBatch || containsComputerUseToolCall(guard.capabilities.effectiveCalls(toolCalls))
+	}
+	if computerBatch {
 		allowMixedParallel = false
 	}
 	var executed []executedToolCall
-	if containsComputerUseToolCall(toolCalls) && !containsComputerUseToolCall(allowed) {
+	if computerBatch && !containsComputerUseToolCall(allowed) {
 		// A computer call may have been blocked by the guard or a hook. Keep the
 		// remaining calls serial nevertheless: the original model batch still
 		// represented one desktop-dependent plan, and running its survivors in
@@ -753,6 +776,9 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 		}
 		execResult := executed[next]
 		execResult.Index = idx
+		if toolCalls[idx].Name == appendExecuteName {
+			execResult.wireToolName = appendExecuteName
+		}
 		results = append(results, execResult)
 		next++
 	}
@@ -794,6 +820,9 @@ func projectToolResultForPrompt(toolName, rawResult string, canReadBack bool, su
 // on the current session. Otherwise the prompt keeps that original text and
 // does not invent a context_history_read pointer.
 func liveToolPromptMessage(runID string, exec executedToolCall, canReadBack bool, successfulSearchEvidence, detailedSearchEvidence *int) provider.Message {
+	if exec.ToolCall.Name == "tool_load" && isAppendResult(exec.Result) {
+		return observedToolMessage(runID, exec, exec.Result)
+	}
 	body := projectToolResultForPrompt(exec.ToolCall.Name, exec.Result, canReadBack, successfulSearchEvidence, detailedSearchEvidence)
 	msg := observedToolMessage(runID, exec, body)
 	if !canReadBack {

@@ -24,6 +24,10 @@ var capabilityOperations = []string{"capability_find", "tool_load", "skill_load"
 
 func isCapabilityOperation(name string) bool { return slices.Contains(capabilityOperations, name) }
 
+func (c *capabilityTurn) isOperation(name string) bool {
+	return isCapabilityOperation(name) || c != nil && c.appended && name == appendExecuteName
+}
+
 func positiveSetting(name string, fallback int) int {
 	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
 	if err != nil || n <= 0 {
@@ -35,6 +39,10 @@ func positiveSetting(name string, fallback int) int {
 // Only the current user turn holds this pointer. Tool calls from a single
 // model response can run concurrently. Never hold mu while invoking a tool.
 type capabilityTurn struct {
+	appended               bool
+	appendReady            map[string]capabilityVersion
+	appendReceipts         map[string]appendReceipt
+	cacheProbe             *capabilityCacheProbe
 	mcp                    *mcpRecovery
 	mu                     sync.Mutex
 	session                string
@@ -84,6 +92,13 @@ func (a *Agent) startCapabilityTurn(cfg *LoopConfig, input string) bool {
 		required: slices.Clone(cfg.turn.Provider.requiredTools),
 	}
 	c.setPolicy(*cfg)
+	c.appended = appendModeEnabled(*cfg, input) && c.allows(appendExecuteName)
+	if on, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("LH_CAPABILITY_CACHE_DIAGNOSTICS"))); on {
+		c.cacheProbe = &capabilityCacheProbe{}
+	}
+	if _, exists := a.tools.Get(appendExecuteName); exists {
+		c.appended = false
+	}
 	if !c.allows("capability_find") || !c.allows("tool_load") {
 		return false
 	}
@@ -148,12 +163,18 @@ func (c *capabilityTurn) initial(a *Agent, input string, cfg LoopConfig) provide
 			}
 		}
 	}
+	if cfg.Execution != nil || cfg.task != nil || c.restricted || len(c.required) > 0 || !c.allows(appendExecuteName) || !c.allows("tool_load") || !c.allows("capability_find") {
+		c.appended = false
+	}
 	return c.route(a, opts, idx)
 }
 
 // Rebuild from current visibility before each request. A registry replacement
 // invalidates loads even when the replacement reuses an identical wire name.
 func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabilityIndex) provider.CallOptions {
+	if c.appended {
+		return c.appendRoute(a, base)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.offered = map[string]capabilityVersion{}
@@ -269,10 +290,13 @@ func (c *capabilityTurn) pins() []string {
 			names = append(names, name)
 		}
 	}
+	if c.appended {
+		return append(names, appendExecuteName)
+	}
 	return append(names, c.pending...)
 }
 
-func (c *capabilityTurn) recordSent(opts provider.CallOptions) {
+func (c *capabilityTurn) recordSent(opts provider.CallOptions, messages ...provider.Message) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sent = map[string]capabilityVersion{}
@@ -296,6 +320,10 @@ func (c *capabilityTurn) recordSent(opts provider.CallOptions) {
 		if _, load := c.sent["tool_load"]; load {
 			c.recoverySent = c.recoveryCatalog
 		}
+	}
+	if c.appended {
+		c.publishAppendReady(messages)
+		return
 	}
 	for name, v := range c.offered {
 		if v.registered == nil || v.registered.Category != tool.CatMCP {
@@ -390,7 +418,7 @@ func (c *capabilityTurn) checkCall(a *Agent, name string, rawModelName ...string
 		}
 		return "Error: Tool not loaded in this request. Use capability_find and the appropriate loader first.", true
 	}
-	if isCapabilityOperation(name) {
+	if c.isOperation(name) {
 		if _, exists := a.tools.Get(name); exists {
 			return "Capability interface changed. Retry in a new turn.", true
 		}
