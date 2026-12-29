@@ -91,6 +91,8 @@ func (a *Agent) actionContext(ctx context.Context, sess *session.Session, source
 			op.Operation = name
 		} else if p.grant.IsTencentMap() {
 			op.Operation = tencentMapOperation(name)
+		} else if p.grant.IsNetEaseMail() {
+			op.Operation = neteaseMailOperation(name)
 		}
 		op.Plugin = &p.grant
 		op.Caller = source + "/" + p.grant.Name
@@ -171,7 +173,27 @@ func (a *Agent) approveAction(ctx context.Context, sessionID, name string, args 
 		}
 		reason += " 参数 " + string(b)
 	}
-	if op.Plugin != nil && op.Plugin.IsGoogleOAuth() {
+	if op.Plugin != nil && (op.Plugin.IsNetEaseMail() || op.Plugin.IsTencentMap()) {
+		var description string
+		if op.Plugin.IsNetEaseMail() {
+			spec, ok := neteaseMailSpecs[name]
+			if !ok || spec.Name != op.Operation {
+				return false, meta, credentials.ErrRestricted
+			}
+			description = spec.Description
+		} else {
+			spec, ok := tencentMapSpecs[name]
+			if !ok || spec.Name != op.Operation {
+				return false, meta, credentials.ErrRestricted
+			}
+			description = spec.Description
+		}
+		params, err := json.Marshal(op.Parameters)
+		if err != nil {
+			return false, meta, credentials.ErrRestricted
+		}
+		reason += fmt.Sprintf(" 插件 %s %s。%s 结果将提供给当前对话。参数 %s", op.Plugin.Name, op.Plugin.Version, description, params)
+	} else if op.Plugin != nil && op.Plugin.IsGoogleOAuth() {
 		spec, ok := googleManagedTools[op.Operation]
 		params, err := json.Marshal(op.Parameters)
 		if !ok || spec.plugin != op.Plugin.Name || err != nil {

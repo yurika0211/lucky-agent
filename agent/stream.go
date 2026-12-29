@@ -725,6 +725,9 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			"disabled_tools", strings.Join(loopCfg.DisabledTools, ","),
 		)
 
+		callOpts := a.buildLoopCallOptions(routingText, loopCfg)
+		// Gating binds the final capability policy after the initial snapshot.
+		turnProvider = loopCfg.turn.Provider
 		buildOpts := contextBuildOptionsForProfileSource(loopCfg.Profile, loopCfg.ProfileSource)
 		buildOpts.DisabledTools = append([]string(nil), loopCfg.DisabledTools...)
 		a.maybeAutoCompactSessionWithProvider(ctx, sess, routingText, loopCfg.Ephemeral, turnProvider, compactProgressEmitter(loopCfg))
@@ -735,7 +738,6 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventError, Err: streamStop})
 			return
 		}
-		callOpts := a.buildLoopCallOptions(routingText, loopCfg)
 
 		state := &streamConvergenceState{
 			progressLimit:          loopCfg.evidenceLimit(),
@@ -876,6 +878,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 	var iterationUsage *provider.UsageDetails
 	recordIterationUsage := func() {
 		if iterationUsage != nil {
+			state.provider.capabilities.recordCacheUsage(iterationUsage)
 			state.addUsage(iterationUsage, state.provider.model)
 			roundUsage := &provider.TokenUsage{}
 			roundUsage.AddDetails(iterationUsage, state.provider.model)
@@ -1041,7 +1044,8 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		toolCalls = append(toolCalls, textToolCalls...)
 
 		if len(toolCalls) > 0 {
-			if state.trackComputerObservationLoop(toolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
+			effective := state.provider.capabilities.effectiveCalls(toolCalls)
+			if state.trackComputerObservationLoop(effective, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
 				a.finalizeStreamWithState(events, sess, turnInput, computerObservationLoopMessage, state)
 				return
 			}
@@ -1053,7 +1057,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 			)
 			// Closed thinking is reasoning, not round content, in history and persistence.
 			roundContent, roundReasoning := detachInlineThinking(assistantContent, reasoning.String())
-			if shouldStop, repeatedSigs := state.trackToolCallPattern(toolCalls, roundContent); shouldStop {
+			if shouldStop, repeatedSigs := state.trackToolCallPattern(effective, roundContent); shouldStop {
 				if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 					return
 				}
@@ -1077,7 +1081,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 				}
 			}
 
-			emitChatToolCallEvents(events, toolCalls)
+			emitChatToolCallEvents(events, effective)
 			executed := a.executeToolCallsOrderedGuardedContext(
 				ctx,
 				toolCalls,
@@ -1119,7 +1123,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 
 			// 裁剪上下文，继续下一轮；保留最新 computer frame transiently。
 			messages = appendLatestComputerObservation(messages, executed)
-			messages = appendComputerActDirective(messages, toolCalls)
+			messages = appendComputerActDirective(messages, effective)
 			messages = a.fitContextWindow(messages)
 			if sess == nil {
 				messages = dropUnreadToolResultRefs(messages)
@@ -1325,11 +1329,12 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 	// 有工具调用 → 展示过程 → 执行 → 继续循环
 	if len(resp.ToolCalls) > 0 {
 		state.emptyResponseRetries = 0
-		if state.trackComputerObservationLoop(resp.ToolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
+		effective := state.provider.capabilities.effectiveCalls(resp.ToolCalls)
+		if state.trackComputerObservationLoop(effective, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
 			a.finalizeStreamWithState(events, sess, turnInput, computerObservationLoopMessage, state)
 			return
 		}
-		if shouldStop, repeatedSigs := state.trackToolCallPattern(resp.ToolCalls, roundContent); shouldStop {
+		if shouldStop, repeatedSigs := state.trackToolCallPattern(effective, roundContent); shouldStop {
 			if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 				return
 			}
@@ -1350,7 +1355,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 			}
 		}
 
-		emitChatToolCallEvents(events, resp.ToolCalls)
+		emitChatToolCallEvents(events, effective)
 		executed := a.executeToolCallsOrderedGuardedContext(
 			ctx,
 			resp.ToolCalls,
@@ -1392,7 +1397,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 
 		// 裁剪上下文，递归继续；保留最新 computer frame transiently。
 		messages = appendLatestComputerObservation(messages, executed)
-		messages = appendComputerActDirective(messages, resp.ToolCalls)
+		messages = appendComputerActDirective(messages, effective)
 		messages = a.fitContextWindow(messages)
 		if sess == nil {
 			messages = dropUnreadToolResultRefs(messages)

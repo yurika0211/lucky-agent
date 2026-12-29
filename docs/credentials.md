@@ -56,3 +56,17 @@ lh credential unbind demo
 这里提供的是宿主可配置接口。默认没有接入外部 KMS，也没有去除本地 KEK。密钥服务必须受信，因为它处理 DEK。没有供模型设置密钥服务地址、绑定插件或修改授权策略的工具。
 
 宿主配置的 HTTP MCP 保留现有入口。插件清单不能自行选择宿主凭据，带直接引用的插件 MCP 项跳过加载。stdio 清单仍禁止凭据引用。没有通用的插件密钥转发、任意 HTTP 代理或全局环境注入。终端子进程可以读取授权环境变量。只批准已核实的固定程序和参数，输出脱敏无法防御恶意程序主动转发或变换秘密。需要更强隔离时使用固定操作的代理。
+
+## NetEase Mail (read-only managed-mail profile)
+
+NetEase personal email uses a separate provider-generated client authorization code rather than OAuth. The `netease-mail` declarative bundle requests exactly:
+
+```json
+{"credential_requirement":{"kind":"managed_mail","service":"netease-mail","purpose":"inbox-read","scope":"netease-mail","field":"client_code","permission":"netease_mail.read"}}
+```
+
+Use the local hidden TTY input `lh credential add personal-mail --kind managed_mail --scope netease-mail` (or the existing secure credential form). Enter a JSON object containing only `account` and `client_code` inside that secure prompt; never pass a secret as a command-line argument or tool parameter. It is encrypted as a managed v2 record and inaccessible to generic model, terminal, HTTP, or stdio plugin secret APIs. Confirm plugin install digest and bind the credential for the authenticated principal; CLI and authenticated API subjects remain separate. No provider auth code is printed.
+
+The host registers exactly three native read-only operations: status (connect only), recent INBOX header search (at most 100 scanned, 20 results), bounded plain-text message read by UID+UIDVALIDITY. Each operation requires a pinned installation/binding, authenticated subject, exact approved arguments, live run and generation. IMAP TLS only to fixed NetEase domains on port 993; no arbitrary command/host, plain HTTP/network proxy, or writes. EXAMINE + BODY.PEEK preserve mailbox read state. Provider errors are generic and returned email text is untrusted, bounded, and has reflected authorization codes removed. Local revocation prevents future access and suppresses in-flight results; revoke the authorization code on NetEase independently. SMTP sending, deletion, attachment downloads and arbitrary folder interaction are out of scope.
+
+This is not a general mail proxy. Tests use synthetic NetEase protocol fixtures; real provider behavior remains a separate user-authorized verification.

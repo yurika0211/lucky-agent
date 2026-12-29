@@ -95,7 +95,11 @@ func (a *Agent) buildSystemPromptWithOptions(sess *session.Session, opts systemP
 		parts = append(parts, core)
 	}
 	if opts.turnProvider.capabilities != nil {
-		parts = append(parts, capabilityPrompt)
+		if opts.turnProvider.capabilities.appended {
+			parts = append(parts, appendCapabilityPrompt)
+		} else {
+			parts = append(parts, capabilityPrompt)
+		}
 	}
 	if len(toolNames) > 0 {
 		if toolPolicy := a.buildToolPolicyPromptBlockWithTools(toolNames); toolPolicy != "" {

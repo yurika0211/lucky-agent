@@ -110,6 +110,15 @@ func (r *mcpRecovery) unresolved(name string) bool {
 	return r.traces[name] != nil && r.traces[name].unknown
 }
 
+func (r *mcpRecovery) inFlight(name string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.traces[name] != nil && r.traces[name].busy
+}
+
 type mcpAttempt struct {
 	turn                 *mcpRecovery
 	trace                *mcpTrace
@@ -163,7 +172,11 @@ func (m *mcpAttempt) validate(ctx context.Context, a *Agent) error {
 	if current, ok := a.tools.Get(name); !ok || current != m.original || !modelToolVisible(a.tools, name) {
 		return errMCPUnavailable
 	}
-	if m.cap != nil {
+	if m.cap != nil && m.cap.appended {
+		if turn, _ := ctx.Value(appendGuardKey{}).(*capabilityTurn); turn != m.cap {
+			return errMCPUnavailable
+		}
+	} else if m.cap != nil {
 		if _, blocked := m.cap.checkCall(a, name); blocked {
 			return errMCPUnavailable
 		}

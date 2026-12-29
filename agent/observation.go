@@ -51,11 +51,15 @@ func toolResultStatus(result string) string {
 
 func observedToolMessage(runID string, exec executedToolCall, content string) provider.Message {
 	started, durationMS, status := toolObservation(exec)
+	name := exec.ToolCall.Name
+	if exec.wireToolName != "" {
+		name = exec.wireToolName
+	}
 	return provider.Message{
 		Role:       "tool",
 		Content:    content,
 		ToolCallID: exec.ToolCall.ID,
-		Name:       exec.ToolCall.Name,
+		Name:       name,
 		RunID:      runID,
 		StartedAt:  started,
 		DurationMS: durationMS,

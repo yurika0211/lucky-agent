@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -46,7 +45,7 @@ func pluginPrincipal(ctx context.Context, source string) string {
 // ResolvePluginGrant uses the installed snapshot, never caller-supplied policy.
 func ResolvePluginGrant(home, name string) (credentials.PluginGrant, error) {
 	var empty credentials.PluginGrant
-	mgr, err := plugins.NewManager(filepath.Join(home, "plugins"))
+	mgr, err := plugins.OpenHostManager(home)
 	if err != nil {
 		return empty, credentials.ErrRestricted
 	}
@@ -80,11 +79,11 @@ func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, so
 	principal := pluginPrincipal(ctx, source)
 	run := activeBrokerRun(ctx)
 	current := a.currentPlugins()
-	if run == nil || principal == "" || current == nil || !a.lookupAllowed(ctx, sess, source, lookupFilter{kind: "managed_http"}) || !modelToolVisible(a.tools, toolName) {
+	if run == nil || principal == "" || current == nil || !modelToolVisible(a.tools, toolName) {
 		return nil, credentials.ErrRestricted
 	}
 	installed, ok := current.grants[toolName]
-	if !ok {
+	if !ok || !a.lookupAllowed(ctx, sess, source, lookupFilter{kind: pluginLookupKind(installed)}) {
 		return nil, credentials.ErrRestricted
 	}
 	if installed.IsGoogleOAuth() {
@@ -93,6 +92,10 @@ func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, so
 		}
 	} else if installed.IsTencentMap() {
 		if err := credentials.TencentMapArguments(tencentMapOperation(toolName), args); err != nil {
+			return nil, err
+		}
+	} else if installed.IsNetEaseMail() {
+		if err := credentials.NetEaseMailArguments(neteaseMailOperation(toolName), args); err != nil {
 			return nil, err
 		}
 	} else if scope, _ := args["scope"].(string); len(args) != 1 || scope != installed.Scope || pluginStatusName(installed.Name) != toolName {
@@ -126,10 +129,16 @@ func (a *Agent) pluginStatus(installed credentials.PluginGrant) *tool.Tool {
 		Handler: func(map[string]any) (string, error) { return "", credentials.ErrRestricted },
 	}
 }
+func pluginLookupKind(installed credentials.PluginGrant) string {
+	if installed.IsNetEaseMail() {
+		return credentials.NetEaseMailKind
+	}
+	return "managed_http"
+}
 func (a *Agent) pluginInstallationCurrent(ctx context.Context, sess *session.Session, source, name, home string, installed credentials.PluginGrant) bool {
 	current := a.currentPlugins()
 	if current == nil || current.grants[name] != installed || !modelToolVisible(a.tools, name) ||
-		!a.lookupAllowed(ctx, sess, source, lookupFilter{kind: "managed_http"}) {
+		!a.lookupAllowed(ctx, sess, source, lookupFilter{kind: pluginLookupKind(installed)}) {
 		return false
 	}
 	g, err := ResolvePluginGrant(home, installed.Name)
