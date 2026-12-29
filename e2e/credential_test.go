@@ -79,6 +79,24 @@ def submit(profile, *args):
         os.close(slave)
 
 submit(sample, "add", "agenda", "--kind", "managed_http", "--scope", "work")
+plugin = pathlib.Path("demo-plugin")
+plugin.mkdir()
+requirement = dict(kind="managed_http", service="calendar", purpose="events", permission="http.read_status", field="access_token", scope="work")
+(plugin/"plugin.json").write_text(json.dumps(dict(name="demo", version="1.0.0", credential_requirement=requirement)))
+subprocess.check_output([binary,"plugin","install",str(plugin.resolve()),"--trust"],stderr=subprocess.STDOUT,timeout=15)
+def inspect():
+    data=run("binding","demo")
+    assert b"PRIVATE" not in data
+    return next(json.loads(line) for line in data.decode().splitlines() if line.startswith('{') and 'requirement' in line)
+info=inspect()
+assert not info["bound"]
+args=["bind","demo","agenda","--scope","work","--digest",info["requirement"]["digest"]]
+assert subprocess.run([binary,"credential",*args],capture_output=True,timeout=10).returncode != 0
+run(*args,"--confirm")
+assert inspect()["bound"]
+run("unbind","demo")
+assert not inspect()["bound"] and b"agenda" in run("list")
+assert b"PRIVATE" not in run("rules")
 profile = dict(recipe=sample["recipe"], authorization_endpoint="https://auth.example.com/authorize",
                oauth={key: sample["oauth"][key] for key in ("provider","issuer","client_id","scope","token_endpoint")})
 submit(profile, "login", "agenda")
