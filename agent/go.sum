@@ -141,6 +141,8 @@ github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229085924-a0c0c783632b h1:
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229085924-a0c0c783632b/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229090532-7e18f2afd225 h1:NioLyoDjJcR+0RtXEAnkt1sSZEZ0m2X2V7iewMfvcmU=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229090532-7e18f2afd225/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
+github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229092051-f0edd54810fd h1:Ib4qMZo9XL1IQeJDndMK3jNMbRB1PdVc9KbS7TTzcUI=
+github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229092051-f0edd54810fd/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
 go.mongodb.org/mongo-driver/v2 v2.5.0 h1:yXUhImUjjAInNcpTcAlPHiT7bIXhshCTL3jVBkF3xaE=
 go.mongodb.org/mongo-driver/v2 v2.5.0/go.mod h1:yOI9kBsufol30iFsl1slpdq1I0eHPzybRWdyYUs8K/0=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
