@@ -14,6 +14,12 @@ import (
 const capabilityRoutingEnv = "LH_CAPABILITY_ROUTING"
 const capabilityPrompt = "Available capabilities include tools, skills and installed plugins. For a missing capability call capability_find, then the matching loader with its exact IDs. Only call tools present in this request. A load never grants permission. For privileged terminal work or missing credential references, discover the approved credential lookup and terminal factory. Never guess references or inspect credential storage. Continue the original task after loading. Do not replace native delegation with external CLIs."
 
+// Automatic recovery is schema-only, bounded, and shares the explicit load
+// budget. Four unsolicited names cannot expand an entire capability catalog.
+const maxAutomaticToolRecoveries = 4
+
+const schemaQueuedResult = `Error: {"code":"tool_schema_queued","executed":false,"schema":"next_request","message":"The tool schema has been queued for the next model request. When it is present, generate a fresh tool call using that schema. The original arguments were not executed."}`
+
 var capabilityOperations = []string{"capability_find", "tool_load", "skill_load", "plugin_load"}
 
 func isCapabilityOperation(name string) bool { return slices.Contains(capabilityOperations, name) }
@@ -33,24 +39,29 @@ func positiveSetting(name string, fallback int) int {
 // Only the current user turn holds this pointer. Tool calls from a single
 // model response can run concurrently. Never hold mu while invoking a tool.
 type capabilityTurn struct {
-	appended                bool
-	appendReady             map[string]capabilityVersion
-	appendReceipts          map[string]appendReceipt
-	cacheProbe              *capabilityCacheProbe
-	mcp                     *mcpRecovery
-	mu                      sync.Mutex
-	session                 string
-	restricted              bool
-	disabled, allowed       map[string]struct{}
-	countLimit, tokenLimit  int
-	preferred               map[string]struct{}
-	required                []string
-	loaded, seen            map[string]capabilityVersion
-	pending                 []string
-	offered                 map[string]capabilityVersion
-	sent                    map[string]capabilityVersion
-	searches                map[string]bool
-	searchesUsed, loadsUsed int
+	appended               bool
+	appendReady            map[string]capabilityVersion
+	appendReceipts         map[string]appendReceipt
+	cacheProbe             *capabilityCacheProbe
+	mcp                    *mcpRecovery
+	mu                     sync.Mutex
+	session                string
+	restricted             bool
+	disabled, allowed      map[string]struct{}
+	countLimit, tokenLimit int
+	preferred              map[string]struct{}
+	required               []string
+	loaded, seen           map[string]capabilityVersion
+	pending                []string
+	offered                map[string]capabilityVersion
+	sent                   map[string]capabilityVersion
+	// Recovery is based on a snapshot of exact authorized wire names taken
+	// before dispatch, not on a live lookup of names guessed by the model.
+	recoveryCatalog, recoverySent, schemaSeen map[string]capabilityVersion
+	recovered                                 map[string]struct{}
+	sentOrder                                 []string
+	searches                                  map[string]bool
+	searchesUsed, loadsUsed                   int
 }
 
 func (a *Agent) startCapabilityTurn(cfg *LoopConfig, input string) bool {
@@ -167,6 +178,14 @@ func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabili
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.offered = map[string]capabilityVersion{}
+	c.recoveryCatalog = map[string]capabilityVersion{}
+	for _, e := range idx {
+		// Temporary credential wrappers are intentionally excluded from
+		// unsolicited recovery; use their explicit session-scoped loader.
+		if e.Kind == "tool" && e.registered != nil && !e.registered.HiddenFromModel && e.ephemeral == nil {
+			c.recoveryCatalog[e.name] = e.capabilityVersion
+		}
+	}
 	var schemas []map[string]any
 	// The host can publish or retire skills and plugins between model calls.
 	// Recompute the available loaders together with their targets.
@@ -235,6 +254,28 @@ func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabili
 	for _, name := range optional {
 		add(name)
 	}
+	// A schema recovery should append the new definition, not reorder the
+	// previous request's unchanged schemas. Budget trimming can still remove
+	// optional entries; this only preserves relative order of the survivors.
+	if len(c.recovered) > 0 && len(c.sentOrder) > 0 {
+		byName := make(map[string]map[string]any, len(schemas))
+		for _, schema := range schemas {
+			byName[functionToolNameFromSchema(schema)] = schema
+		}
+		ordered := make([]map[string]any, 0, len(schemas))
+		for _, name := range c.sentOrder {
+			if schema, ok := byName[name]; ok {
+				ordered = append(ordered, schema)
+				delete(byName, name)
+			}
+		}
+		for _, schema := range schemas {
+			if _, ok := byName[functionToolNameFromSchema(schema)]; ok {
+				ordered = append(ordered, schema)
+			}
+		}
+		schemas = ordered
+	}
 	base.Tools = schemas
 	base.ToolChoice = normalizeToolChoiceForTools(base.ToolChoice, schemas)
 	return base
@@ -259,9 +300,26 @@ func (c *capabilityTurn) recordSent(opts provider.CallOptions, messages ...provi
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sent = map[string]capabilityVersion{}
+	c.sentOrder = c.sentOrder[:0]
+	if c.schemaSeen == nil {
+		c.schemaSeen = map[string]capabilityVersion{}
+	}
 	for _, schema := range opts.Tools {
 		name := functionToolNameFromSchema(schema)
-		c.sent[name] = c.offered[name]
+		v := c.offered[name]
+		c.sent[name] = v
+		c.sentOrder = append(c.sentOrder, name)
+		if v.registered != nil {
+			c.schemaSeen[name] = v
+		}
+	}
+	// Only an actual provider dispatch with the discovery interface can
+	// authorize a repair. Synthesis/empty requests cannot recover tools.
+	c.recoverySent = nil
+	if _, find := c.sent["capability_find"]; find {
+		if _, load := c.sent["tool_load"]; load {
+			c.recoverySent = c.recoveryCatalog
+		}
 	}
 	if c.appended {
 		c.publishAppendReady(messages)
@@ -285,7 +343,60 @@ func (c *capabilityTurn) recordSent(opts provider.CallOptions, messages ...provi
 	})
 }
 
-func (c *capabilityTurn) checkCall(a *Agent, name string) (string, bool) {
+// queueSchemaRecovery runs with c.mu held. All visibility and generation
+// decisions reuse the same index as explicit discovery/loading. It cannot
+// dispatch or authorize the original operation.
+func (c *capabilityTurn) queueSchemaRecovery(a *Agent, name string) bool {
+	if a == nil || a.tools == nil || isCapabilityOperation(name) || c.mcp.inFlight(name) {
+		return false
+	}
+	for _, op := range []string{"capability_find", "tool_load"} {
+		if _, exists := a.tools.Get(op); exists || !c.allows(op) {
+			return false // the host interface was replaced or withdrawn
+		}
+	}
+	id := "tool:" + name
+	snapshot, ok := c.recoverySent[name]
+	if !ok {
+		return false
+	}
+	current, ok := c.index(a)[id]
+	if !ok || current.capabilityVersion != snapshot || current.registered == nil || current.registered.HiddenFromModel || current.ephemeral != nil {
+		return false
+	}
+	// A previously discovered/sent generation must not be rebound to a
+	// replacement by an unsolicited call. Explicit rediscovery is required.
+	if old, seen := c.seen[id]; seen && old != snapshot {
+		return false
+	}
+	if old, seen := c.schemaSeen[name]; seen && old != snapshot {
+		return false
+	}
+	if old, loaded := c.loaded[id]; loaded && old != snapshot {
+		return false
+	}
+	if slices.Contains(c.pending, name) {
+		return c.loaded[id] == snapshot // explicit or automatic load already queued
+	}
+	if _, recovered := c.recovered[name]; recovered || len(c.recovered) >= maxAutomaticToolRecoveries || c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls {
+		return false
+	}
+	if c.recovered == nil {
+		c.recovered = map[string]struct{}{}
+	}
+	c.recovered[name] = struct{}{}
+	c.loadsUsed++
+	c.loaded[id] = snapshot
+	c.seen[id] = snapshot
+	c.pending = append(c.pending, name)
+	c.mcp.trace(name, snapshot.registered).record("load", "schema_recovery", "not_executed")
+	return true
+}
+
+// rawModelName is supplied only at the first model-call boundary, before
+// hooks, never during approval/dispatch revalidation. Aliases and fuzzy or
+// typed IDs remain on the explicit discovery path.
+func (c *capabilityTurn) checkCall(a *Agent, name string, rawModelName ...string) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	name = tool.ToOpenAIName(name)
@@ -298,6 +409,9 @@ func (c *capabilityTurn) checkCall(a *Agent, name string) (string, bool) {
 		c.mcp.trace(name, nil).record("call", reason, "not_executed")
 		if c.mcp.unresolved(name) {
 			return errMCPUnknown.Error(), true
+		}
+		if len(rawModelName) == 1 && rawModelName[0] == name && c.queueSchemaRecovery(a, name) {
+			return schemaQueuedResult, true
 		}
 		if c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls {
 			return "Discovery limit reached. Use available capabilities or report the gap.", true

@@ -11,6 +11,7 @@ import (
 
 	"github.com/yurika0211/lucky-agent/agent/artifact"
 	"github.com/yurika0211/lucky-agent/agent/textcall"
+	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-runtime/contextx"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
@@ -475,6 +476,15 @@ func (a *Agent) runDurableVerifyStep(ctx context.Context, input UserTurnInput, c
 		if err := save(); err != nil {
 			return false, err
 		}
+		if !cfg.Foreground && len(verification.Evidence) != 0 {
+			for _, op := range current.Operations {
+				if op.State == "completed" && !op.Failed && strings.TrimSpace(op.Output) != "" {
+					// Report a partial observation without promoting the candidate
+					// or its raw evidence into the conversation.
+					return false, fmt.Errorf("%w: %w: %s", autonomy.ErrBlocked, orchautonomy.ErrPartialResult, verification.Reason)
+				}
+			}
+		}
 		return false, fmt.Errorf("%w: %s", autonomy.ErrBlocked, verification.Reason)
 	default:
 		cp.Messages = append(cp.Messages,
@@ -694,7 +704,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 		}
 		var approvalErr *tool.ApprovalRequiredError
 		if errors.As(toolErr, &approvalErr) {
-			return fmt.Errorf("%w: %v", autonomy.ErrBlocked, toolErr)
+			return fmt.Errorf("%w: %w: %v", autonomy.ErrBlocked, orchautonomy.ErrWaitingApproval, toolErr)
 		}
 		// The matching result just observed is the first repeat, so stop when
 		// the configured limit is reached instead of running one more call.

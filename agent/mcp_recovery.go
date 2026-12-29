@@ -110,6 +110,15 @@ func (r *mcpRecovery) unresolved(name string) bool {
 	return r.traces[name] != nil && r.traces[name].unknown
 }
 
+func (r *mcpRecovery) inFlight(name string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.traces[name] != nil && r.traces[name].busy
+}
+
 type mcpAttempt struct {
 	turn                 *mcpRecovery
 	trace                *mcpTrace

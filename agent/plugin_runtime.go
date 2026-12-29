@@ -167,8 +167,8 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 	// The fingerprint is taken before reading so a change that lands while
 	// loading is still seen as newer than this generation by the watcher.
 	runtime := newPluginRuntime()
-	runtime.digest = pluginIndexFingerprint(root)
-	mgr, err := plugins.NewManager(root)
+	runtime.digest = hostPluginFingerprint(a.cfg.HomeDir())
+	mgr, err := plugins.OpenHostManager(a.cfg.HomeDir())
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +216,10 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 				grant := installedGrant(item)
 				if grant.IsTencentMap() {
 					for name := range tencentMapSpecs {
+						runtime.grants[name] = grant
+					}
+				} else if grant.IsNetEaseMail() {
+					for name := range neteaseMailSpecs {
 						runtime.grants[name] = grant
 					}
 				} else {
@@ -409,6 +413,8 @@ func (a *Agent) registerPluginTools() error {
 		grant := generation.grants[name]
 		if grant.IsTencentMap() {
 			tools = append(tools, a.tencentMapTool(name, grant))
+		} else if grant.IsNetEaseMail() {
+			tools = append(tools, a.neteaseMailTool(name, grant))
 		} else {
 			tools = append(tools, a.pluginStatus(grant))
 		}
