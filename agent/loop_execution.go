@@ -372,6 +372,8 @@ func filterFunctionToolsByName(tools []map[string]any, name string) []map[string
 }
 
 type executedToolCall struct {
+	schemaQueued bool
+	guardDenied  bool
 	Index        int
 	ToolCall     provider.ToolCall
 	wireToolName string // preserve provider function-result name for translated dispatch
@@ -726,9 +728,9 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	blockedResults := make(map[int]executedToolCall, len(toolCalls))
 	allowed := make([]provider.ToolCall, 0, len(toolCalls))
 	for idx, tc := range toolCalls {
-		prepared, msg, blocked := a.prepareAppendOrNativeCall(guard, tc, source, sess)
-		if blocked {
-			result := executedToolCall{Index: idx, ToolCall: prepared, Result: msg}
+		prepared, denial := a.prepareAppendOrNativeCall(guard, tc, source, sess)
+		if denial != nil {
+			result := executedToolCall{Index: idx, ToolCall: prepared, Result: denial.reason, guardDenied: true, schemaQueued: denial.schemaQueued}
 			blockedResults[idx] = result
 			a.recordProactiveToolEvent(sess, result, true)
 			continue
@@ -888,10 +890,11 @@ func maybeAppendSearchSynthesisMessage(messages []provider.Message, forceSearchS
 func emitChatToolCallEvents(events chan<- ChatEvent, toolCalls []provider.ToolCall) {
 	for _, tc := range toolCalls {
 		events <- ChatEvent{
-			Type:    ChatEventToolCall,
-			Name:    tc.Name,
-			Args:    tc.Arguments,
-			Content: fmt.Sprintf("🔧 %s", tc.Name),
+			Type:       ChatEventToolCall,
+			ToolCallID: tc.ID,
+			Name:       tc.Name,
+			Args:       tc.Arguments,
+			Content:    fmt.Sprintf("🔧 %s", tc.Name),
 		}
 	}
 }
@@ -901,16 +904,26 @@ func emitChatToolResultEvent(events chan<- ChatEvent, toolName, result string, m
 }
 
 func emitChatToolResultEventForSource(events chan<- ChatEvent, source, toolName, result string, metadata map[string]any, duration time.Duration) {
+	emitObservedToolResult(events, source, executedToolCall{
+		ToolCall: provider.ToolCall{Name: toolName}, Result: result, Metadata: metadata, Duration: duration,
+	})
+}
+
+func emitObservedToolResult(events chan<- ChatEvent, source string, exec executedToolCall) {
+	toolName, result, metadata, duration := exec.ToolCall.Name, exec.Result, exec.Metadata, exec.Duration
+	_, _, status := toolObservation(exec)
 	if delta, note := takeOrBuildOpenUIDelta(toolName, result, source); delta != nil {
 		events <- ChatEvent{Type: ChatEventUIDelta, UI: delta}
 		result = note
 	}
 	events <- ChatEvent{
-		Type:     ChatEventToolResult,
-		Name:     toolName,
-		Result:   result,
-		Duration: duration,
-		Content:  fmt.Sprintf("📋 %s → %s", toolName, result),
+		Type:       ChatEventToolResult,
+		ToolCallID: exec.ToolCall.ID,
+		ToolStatus: status,
+		Name:       toolName,
+		Result:     result,
+		Duration:   duration,
+		Content:    fmt.Sprintf("📋 %s → %s", toolName, result),
 	}
 	if memoryTracePayload, ok := marshalMemoryTracePayload(metadata); ok {
 		events <- ChatEvent{

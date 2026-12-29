@@ -20,7 +20,7 @@ import (
 
 const appendModeEnv = "LH_CAPABILITY_APPEND_SCHEMA"
 const appendExecuteName = "capability_execute"
-const appendCapabilityPrompt = "Discover authorized capabilities using capability_find, then tool_load with exact typed IDs. tool_load returns the complete typed schema in a tool result, not a new function. On the next model request, invoke capability_execute with the loaded exact ID and an arguments object conforming to that schema. Never call a dynamic tool name directly. A load grants no permission; execution still requires authorization. For skills or plugins use skill_load or plugin_load. Continue the original task after loading. Use approved credential tools only. Never substitute external CLIs for native delegation."
+const appendCapabilityPrompt = "Batch exact typed IDs from authorized discovery in one tool_load. For unknown IDs use capability_find first. Never guess IDs. tool_load returns the complete typed schema in a tool result, not a new function. On the next model request, invoke capability_execute with the loaded exact ID and an arguments object conforming to that schema. Never call a dynamic tool name directly. A load grants no permission; execution still requires authorization. For skills or plugins use skill_load or plugin_load. Continue the original task after loading. Use approved credential tools only. Never substitute external CLIs for native delegation."
 
 // Explicitly experimental: durable recovery and native forced-tool turns retain
 // the established native schema path. The selection never changes mid-turn.
@@ -157,14 +157,14 @@ func (c *capabilityTurn) appendTarget(a *Agent, id, sessionID string) (capabilit
 // parallel classification, image handling and metrics as a native call. The
 // original provider call ID remains unchanged and its name is restored in the
 // provider-facing result only.
-func (a *Agent) prepareAppendOrNativeCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session) (provider.ToolCall, string, bool) {
+func (a *Agent) prepareAppendOrNativeCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session) (provider.ToolCall, *toolBlock) {
 	if call.Name != appendExecuteName || guard == nil || guard.capabilities == nil || !guard.capabilities.appended {
 		return a.prepareModelToolCall(guard, call, source, sess)
 	}
-	fail := func(msg string) (provider.ToolCall, string, bool) { return call, "Error: " + msg, true }
+	fail := func(msg string) (provider.ToolCall, *toolBlock) { return call, blockTool("Error: " + msg) }
 	c := guard.capabilities
-	if msg, blocked := c.checkCall(a, appendExecuteName); blocked {
-		return call, msg, true
+	if denial := c.checkModelCall(a, appendExecuteName); denial != nil {
+		return call, denial
 	}
 	args, err := decodeAppendExecute(call.Arguments)
 	if err != nil {
@@ -186,9 +186,9 @@ func (a *Agent) prepareAppendOrNativeCall(guard *toolExecutionGuard, call provid
 	// is replaced by the explicit per-turn load snapshot check above.
 	checkedGuard := *guard
 	checkedGuard.capabilities = nil
-	prepared, msg, blocked := a.prepareModelToolCall(&checkedGuard, translated, source, sess)
-	if blocked {
-		return call, msg, true
+	prepared, denial := a.prepareModelToolCall(&checkedGuard, translated, source, sess)
+	if denial != nil {
+		return call, denial
 	}
 	current, ok := c.appendTarget(a, args.ID, sessionID)
 	if !ok || current.capabilityVersion != target.capabilityVersion {
@@ -199,7 +199,7 @@ func (a *Agent) prepareAppendOrNativeCall(guard *toolExecutionGuard, call provid
 			return fail(err.Error())
 		}
 	}
-	return prepared, "", false
+	return prepared, nil
 }
 
 type appendGuardKey struct{}

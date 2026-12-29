@@ -72,7 +72,9 @@ func (d delegationIntent) block(call provider.ToolCall) (string, bool) {
 
 func (a *Agent) prepareTurnCallOptions(messages []provider.Message, base provider.CallOptions, synthesize bool, s providerSnapshot) (provider.CallOptions, error) {
 	if s.capabilities != nil && !synthesize && len(base.Tools) > 0 {
-		base = s.capabilities.route(a, base, s.capabilities.index(a))
+		idx := s.capabilities.index(a)
+		s.capabilities.suggestPreviousTools(idx, messages)
+		base = s.capabilities.route(a, base, idx)
 	}
 	base = a.filterRegisteredSchemas(base, s.toolSessionID)
 	if s.nativeDelegation && !synthesize {

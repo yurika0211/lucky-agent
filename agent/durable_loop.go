@@ -27,9 +27,11 @@ type durablePendingCall struct {
 }
 
 type durableToolEvidence struct {
-	Result    detailedToolExecutionResult `json:"result"`
-	Shell     *session.ShellContext       `json:"shell,omitempty"`
-	Arguments string                      `json:"arguments"`
+	GuardDenied  bool                        `json:"guard_denied,omitempty"`
+	SchemaQueued bool                        `json:"schema_queued,omitempty"`
+	Result       detailedToolExecutionResult `json:"result"`
+	Shell        *session.ShellContext       `json:"shell,omitempty"`
+	Arguments    string                      `json:"arguments"`
 }
 
 type durableCheckpoint struct {
@@ -583,7 +585,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			}
 			continue
 		}
-		emitForeground(cfg, ChatEvent{Type: ChatEventToolCall, Name: pending.Call.Name, Args: pending.Call.Arguments})
+		emitForeground(cfg, ChatEvent{Type: ChatEventToolCall, ToolCallID: pending.Call.ID, Name: pending.Call.Name, Args: pending.Call.Arguments})
 		if err := checkDurablePauseBoundary(ctx, cfg, save); err != nil {
 			return err
 		}
@@ -593,6 +595,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 		if err != nil {
 			return fmt.Errorf("%w: persist tool intent: %v", autonomy.ErrBlocked, err)
 		}
+		var schemaQueued, guardDenied bool
 		var executed detailedToolExecutionResult
 		var toolErr error
 		executeArgs := pending.Call.Arguments
@@ -613,6 +616,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 					return fmt.Errorf("%w: corrupt operation result %s", autonomy.ErrBlocked, op.ID)
 				}
 				executed, executeArgs = evidence.Result, evidence.Arguments
+				schemaQueued, guardDenied = evidence.SchemaQueued, evidence.GuardDenied
 				if evidence.Shell != nil && sess != nil {
 					sess.RestoreShellContext(*evidence.Shell)
 				}
@@ -621,11 +625,12 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			if ctx.Err() != nil {
 				return fmt.Errorf("%w: canceled before operation %s could be confirmed", autonomy.ErrBlocked, op.ID)
 			}
-			prepared, blockMessage, blocked := a.prepareModelToolCall(guard, pending.Call, cfg.Source, sess)
+			prepared, denial := a.prepareModelToolCall(guard, pending.Call, cfg.Source, sess)
 			executeArgs = prepared.Arguments
-			if blocked {
-				executed.Output = blockMessage
-				toolErr = fmt.Errorf("%s", blockMessage)
+			if denial != nil {
+				schemaQueued, guardDenied = denial.schemaQueued, true
+				executed.Output = denial.reason
+				toolErr = errors.New(denial.reason)
 			} else {
 				if ctx.Err() != nil {
 					return fmt.Errorf("%w: canceled after preparing operation %s", autonomy.ErrBlocked, op.ID)
@@ -662,7 +667,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			if errors.Is(toolErr, context.Canceled) || errors.Is(toolErr, context.DeadlineExceeded) || (toolErr != nil && ctx.Err() != nil) {
 				return fmt.Errorf("%w: operation %s was interrupted and may have partial effects: %v", autonomy.ErrBlocked, op.ID, toolErr)
 			}
-			evidence := durableToolEvidence{Result: executed, Arguments: executeArgs}
+			evidence := durableToolEvidence{Result: executed, Arguments: executeArgs, SchemaQueued: schemaQueued, GuardDenied: guardDenied}
 			if sess != nil {
 				evidence.Shell = &session.ShellContext{Cwd: sess.GetCwd(), Env: sess.GetEnv()}
 			}
@@ -674,7 +679,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 				return fmt.Errorf("%w: persist tool result: %v", autonomy.ErrBlocked, err)
 			}
 		}
-		observed := executedToolCall{
+		observed := executedToolCall{schemaQueued: schemaQueued, guardDenied: guardDenied,
 			ToolCall: pending.Call,
 			Result:   executed.Output,
 			Duration: executed.Duration,
@@ -698,7 +703,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 		if err := save(); err != nil {
 			return err
 		}
-		emitForeground(cfg, ChatEvent{Type: ChatEventToolResult, Name: msg.Name, Result: executed.Output, Duration: executed.Duration})
+		emitForeground(cfg, ChatEvent{Type: ChatEventToolResult, ToolCallID: msg.ToolCallID, ToolStatus: msg.Status, Name: msg.Name, Result: executed.Output, Duration: executed.Duration})
 		if cfg.emit != nil {
 			emitObservationEvents(func(event ChatEvent) { emitForeground(cfg, event) }, executedToolCall{ToolCall: pending.Call, Metadata: executed.Metadata, Observations: executed.Observations})
 		}

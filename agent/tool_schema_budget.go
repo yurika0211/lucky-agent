@@ -62,6 +62,11 @@ func (a *Agent) selectRequestTools(b *modelRequestBudget, messages []provider.Me
 		required[forced] = struct{}{}
 	}
 	for i := len(messages) - 1; i >= 0; i-- {
+		// A prior user turn may suggest a schema. It cannot pin one past
+		// the new turn's budget. Keep the latest in-turn batch mandatory.
+		if b.countLimit > 0 && messages[i].Role == "user" && !isTransientComputerObservation(messages[i]) {
+			break
+		}
 		if len(messages[i].ToolCalls) > 0 {
 			for _, call := range messages[i].ToolCalls {
 				required[call.Name] = struct{}{}
