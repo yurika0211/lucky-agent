@@ -67,6 +67,8 @@ func (a *Agent) lookupAllowed(ctx context.Context, sess *session.Session, source
 	factory := terminalFactory
 	if f.kind == "managed_http" {
 		factory = httpFactory
+	} else if f.kind == credentials.NetEaseMailKind {
+		factory = metadataTool
 	}
 	if !modelToolVisible(a.tools, metadataTool) || !modelToolVisible(a.tools, factory) {
 		return false
@@ -98,10 +100,10 @@ func (a *Agent) registerCredentialLookup() {
 		a.tools.Register(&wrapped)
 	}
 	a.tools.Register(&tool.Tool{Name: metadataTool, Category: tool.CatBuiltin, Source: "builtin", Permission: tool.PermApprove,
-		Description: "Find a saved credential_ref before privileged terminal or authenticated HTTP work, or after a missing ref. One approved metadata lookup only. Never guess refs, inspect storage or pass secrets. Ask if missing or ambiguous. Create and run a temporary tool separately.",
+		Description: "Find a saved credential_ref before privileged terminal or authenticated HTTP work, or after a missing ref. One approved metadata lookup only. Never guess refs, inspect storage or pass secrets. Ask if missing or ambiguous. Use a bound native host plugin for managed_mail; create and run a temporary tool separately for legacy or managed_http profiles.",
 		Parameters: map[string]tool.Param{
 			"query": {Type: "string", Required: true, Description: "Short natural-language task or keyword matching a saved name or public alias, service or purpose. No passwords or tokens."},
-			"kind":  {Type: "string", Default: "generic", Description: "generic for legacy terminal credentials, managed_http for HTTP profiles."},
+			"kind":  {Type: "string", Default: "generic", Description: "generic for legacy terminal credentials, managed_http for HTTP profiles, managed_mail for NetEase host-broker credentials."},
 			"scope": {Type: "string", Default: "default", Description: "Exact user-approved vault scope. No wildcard."},
 		}, ContextDetailedHandler: a.findCredentialMetadata})
 }
@@ -134,7 +136,11 @@ func (a *Agent) findCredentialMetadata(exec tool.ExecutionContext, args map[stri
 		if f.kind == "managed_http" {
 			factory = httpFactory
 		}
-		next = fmt.Sprintf("Metadata only. Confirm suitability. If %s is absent, use tool_load for its exact tool ID immediately before use. Creation and execution require separate approvals.", factory)
+		if f.kind == credentials.NetEaseMailKind {
+			next = "Metadata only. The local operator must bind this record to the trusted NetEase Mail plugin. Never create a temporary HTTP or terminal tool with this reference."
+		} else {
+			next = fmt.Sprintf("Metadata only. Confirm suitability. If %s is absent, use tool_load for its exact tool ID immediately before use. Creation and execution require separate approvals.", factory)
+		}
 	}
 	b, _ := json.Marshal(map[string]any{"matches": matches, "next": next})
 	return tool.ToolCallResult{Output: string(b)}, nil

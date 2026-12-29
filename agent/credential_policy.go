@@ -89,6 +89,8 @@ func (a *Agent) actionContext(ctx context.Context, sess *session.Session, source
 		op.Operation = p.grant.Permission
 		if p.grant.IsTencentMap() {
 			op.Operation = tencentMapOperation(name)
+		} else if p.grant.IsNetEaseMail() {
+			op.Operation = neteaseMailOperation(name)
 		}
 		op.Plugin = &p.grant
 		op.Caller = source + "/" + p.grant.Name

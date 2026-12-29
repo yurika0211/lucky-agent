@@ -218,6 +218,10 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 					for name := range tencentMapSpecs {
 						runtime.grants[name] = grant
 					}
+				} else if grant.IsNetEaseMail() {
+					for name := range neteaseMailSpecs {
+						runtime.grants[name] = grant
+					}
 				} else {
 					runtime.grants[pluginStatusName(item.Entry.Name)] = grant
 				}
@@ -409,6 +413,8 @@ func (a *Agent) registerPluginTools() error {
 		grant := generation.grants[name]
 		if grant.IsTencentMap() {
 			tools = append(tools, a.tencentMapTool(name, grant))
+		} else if grant.IsNetEaseMail() {
+			tools = append(tools, a.neteaseMailTool(name, grant))
 		} else {
 			tools = append(tools, a.pluginStatus(grant))
 		}

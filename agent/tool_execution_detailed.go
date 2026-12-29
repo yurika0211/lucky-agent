@@ -397,7 +397,7 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 
 func isBrokeredPluginTool(name string) bool {
 	operation := tencentMapOperation(name)
-	return strings.HasPrefix(name, pluginStatusPrefix) || operation != "" && operation != credentials.TencentMapStatus
+	return strings.HasPrefix(name, pluginStatusPrefix) || operation != "" && operation != credentials.TencentMapStatus || neteaseMailOperation(name) != ""
 }
 
 func requiresCredentialToolApproval(name string) bool {

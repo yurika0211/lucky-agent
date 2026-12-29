@@ -133,7 +133,12 @@ func credentialFormFields(args map[string]any) (credentialFields, error) {
 		fields.prompt = fields.prompt[:240]
 	}
 	fields.bind = strings.TrimSpace(fields.bind)
-	if fields.kind == "managed_http" {
+	if fields.kind == credentials.NetEaseMailKind {
+		if fields.bind != "" || fields.scope != credentials.NetEaseMailScope {
+			return fields, fmt.Errorf("managed mail requires netease-mail scope and cannot bind to model endpoints")
+		}
+		fields.prompt = "Enter the NetEase account and separate client authorization code ONLY in this secure form, as JSON with account and client_code fields. Never use website password, chat or tool arguments."
+	} else if fields.kind == "managed_http" {
 		if fields.bind != "" {
 			return fields, fmt.Errorf("managed HTTP credentials cannot bind to model endpoints")
 		}
