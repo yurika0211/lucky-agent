@@ -213,7 +213,14 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 		}
 		if item.Entry.Trusted {
 			if bundle.Manifest.Credential != nil {
-				runtime.grants[pluginStatusName(item.Entry.Name)] = installedGrant(item)
+				grant := installedGrant(item)
+				if grant.IsTencentMap() {
+					for name := range tencentMapSpecs {
+						runtime.grants[name] = grant
+					}
+				} else {
+					runtime.grants[pluginStatusName(item.Entry.Name)] = grant
+				}
 			}
 			for name, server := range bundle.MCPServers {
 				// A bundle is not an authority to select an arbitrary host secret.
@@ -399,7 +406,12 @@ func (a *Agent) registerPluginTools() error {
 	}
 	sort.Strings(operations)
 	for _, name := range operations {
-		tools = append(tools, a.pluginStatus(generation.grants[name]))
+		grant := generation.grants[name]
+		if grant.IsTencentMap() {
+			tools = append(tools, a.tencentMapTool(name, grant))
+		} else {
+			tools = append(tools, a.pluginStatus(grant))
+		}
 	}
 	for _, skill := range generation.skills {
 		for _, definition := range skill.Tools {

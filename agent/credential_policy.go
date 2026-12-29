@@ -87,6 +87,9 @@ func (a *Agent) actionContext(ctx context.Context, sess *session.Session, source
 	switch {
 	case p != nil:
 		op.Operation = p.grant.Permission
+		if p.grant.IsTencentMap() {
+			op.Operation = tencentMapOperation(name)
+		}
 		op.Plugin = &p.grant
 		op.Caller = source + "/" + p.grant.Name
 		op.Scope = p.grant.Scope

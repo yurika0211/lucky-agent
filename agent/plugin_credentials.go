@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	toolkit "github.com/yurika0211/luckyagent-tools"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/credentials"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 )
 
 const pluginStatusPrefix = "plugin_credential_status_"
@@ -70,22 +70,28 @@ type pluginApproval struct {
 	principal    string
 	grant        credentials.PluginGrant
 	home, source string
+	name         string
 	session      *session.Session
 	used         atomic.Bool
 }
 
-// Resolve only an operation installed by the host. The tool takes no
-// plugin identifier, credential reference, URL or request data.
+// Resolve the native operation only from a trusted installation.
 func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, source, toolName string, args map[string]any) (*pluginApproval, error) {
-	scope, _ := args["scope"].(string)
 	principal := pluginPrincipal(ctx, source)
 	run := activeBrokerRun(ctx)
 	current := a.currentPlugins()
-	if run == nil || principal == "" || current == nil || len(args) != 1 || scope == "" || !a.lookupAllowed(ctx, sess, source, lookupFilter{kind: "managed_http"}) || !modelToolVisible(a.tools, toolName) {
+	if run == nil || principal == "" || current == nil || !a.lookupAllowed(ctx, sess, source, lookupFilter{kind: "managed_http"}) || !modelToolVisible(a.tools, toolName) {
 		return nil, credentials.ErrRestricted
 	}
 	installed, ok := current.grants[toolName]
-	if !ok || scope != installed.Scope || pluginStatusName(installed.Name) != toolName {
+	if !ok {
+		return nil, credentials.ErrRestricted
+	}
+	if installed.IsTencentMap() {
+		if err := credentials.TencentMapArguments(tencentMapOperation(toolName), args); err != nil {
+			return nil, err
+		}
+	} else if scope, _ := args["scope"].(string); len(args) != 1 || scope != installed.Scope || pluginStatusName(installed.Name) != toolName {
 		return nil, credentials.ErrRestricted
 	}
 	home := a.cfg.HomeDir()
@@ -102,7 +108,7 @@ func (a *Agent) pluginApprovalFor(ctx context.Context, sess *session.Session, so
 	if err != nil {
 		return nil, credentials.ErrRestricted
 	}
-	return &pluginApproval{owner: a, run: run, expires: time.Now().Add(10 * time.Minute), principal: principal, home: home, source: source, session: sess, grant: pinned}, nil
+	return &pluginApproval{owner: a, run: run, expires: time.Now().Add(10 * time.Minute), principal: principal, home: home, source: source, name: toolName, session: sess, grant: pinned}, nil
 }
 func (a *Agent) pluginStatus(installed credentials.PluginGrant) *tool.Tool {
 	return &tool.Tool{
@@ -116,20 +122,44 @@ func (a *Agent) pluginStatus(installed credentials.PluginGrant) *tool.Tool {
 		Handler: func(map[string]any) (string, error) { return "", credentials.ErrRestricted },
 	}
 }
-func (a *Agent) callPluginStatus(installed credentials.PluginGrant, ex tool.ExecutionContext, args map[string]any) (tool.ToolCallResult, error) {
-	var out tool.ToolCallResult
+func (a *Agent) pluginInstallationCurrent(ctx context.Context, sess *session.Session, source, name, home string, installed credentials.PluginGrant) bool {
+	current := a.currentPlugins()
+	if current == nil || current.grants[name] != installed || !modelToolVisible(a.tools, name) ||
+		!a.lookupAllowed(ctx, sess, source, lookupFilter{kind: "managed_http"}) {
+		return false
+	}
+	g, err := ResolvePluginGrant(home, installed.Name)
+	return err == nil && g == installed
+}
+
+func (a *Agent) consumePluginApproval(name string, installed credentials.PluginGrant, ex tool.ExecutionContext) (*pluginApproval, func() bool, error) {
 	if ex.Context == nil || ex.Sandbox == nil || ex.Sandbox.Restricted() {
-		return out, credentials.ErrRestricted
+		return nil, nil, credentials.ErrRestricted
 	}
 	p, _ := ex.Context.Value(pluginApprovalKey{}).(*pluginApproval)
-	if p == nil || p.owner != a || p.session == nil || p.session.ID != ex.SessionID || ex.UserID != "" || p.source != ex.Source || p.home != a.cfg.HomeDir() || p.run == nil || activeBrokerRun(ex.Context) != p.run || !time.Now().Before(p.expires) || p.principal != pluginPrincipal(ex.Context, ex.Source) || !p.grant.SameInstallation(installed) || len(args) != 1 || args["scope"] != p.grant.Scope || !p.used.CompareAndSwap(false, true) {
+	if p == nil || p.owner != a || p.session == nil || p.session.ID != ex.SessionID || ex.UserID != "" ||
+		p.source != ex.Source || p.home != a.cfg.HomeDir() || p.name != name || p.run == nil ||
+		activeBrokerRun(ex.Context) != p.run || !time.Now().Before(p.expires) ||
+		p.principal != pluginPrincipal(ex.Context, ex.Source) || !p.grant.SameInstallation(installed) ||
+		!p.used.CompareAndSwap(false, true) {
+		return nil, nil, credentials.ErrRestricted
+	}
+	verify := func() bool {
+		return activeBrokerRun(ex.Context) == p.run && time.Now().Before(p.expires) &&
+			a.pluginInstallationCurrent(ex.Context, p.session, ex.Source, name, p.home, installed)
+	}
+	return p, verify, nil
+}
+
+func (a *Agent) callPluginStatus(installed credentials.PluginGrant, ex tool.ExecutionContext, args map[string]any) (tool.ToolCallResult, error) {
+	var out tool.ToolCallResult
+	scope, _ := args["scope"].(string)
+	if len(args) != 1 || scope != installed.Scope {
 		return out, credentials.ErrRestricted
 	}
-	name := pluginStatusName(installed.Name)
-	verify := func() bool {
-		current := a.currentPlugins()
-		g, err := ResolvePluginGrant(p.home, installed.Name)
-		return err == nil && current != nil && current.grants[name] == installed && g == installed && activeBrokerRun(ex.Context) == p.run && time.Now().Before(p.expires) && modelToolVisible(a.tools, name) && a.lookupAllowed(ex.Context, p.session, ex.Source, lookupFilter{kind: "managed_http"})
+	p, verify, err := a.consumePluginApproval(pluginStatusName(installed.Name), installed, ex)
+	if err != nil {
+		return out, err
 	}
 	store, err := credentials.NewStore(p.home)
 	if err != nil {
