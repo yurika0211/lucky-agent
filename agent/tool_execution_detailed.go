@@ -139,7 +139,7 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	}
 
 	var pendingPlugin *pluginApproval
-	if canonical := a.canonicalToolName(name); strings.HasPrefix(canonical, pluginStatusPrefix) {
+	if canonical := a.canonicalToolName(name); isBrokeredPluginTool(canonical) {
 		pendingPlugin, err = a.pluginApprovalFor(ctx, sess, source, canonical, args)
 		if err != nil {
 			return detailedToolExecutionResult{}, err
@@ -395,9 +395,14 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 	}
 }
 
+func isBrokeredPluginTool(name string) bool {
+	operation := tencentMapOperation(name)
+	return strings.HasPrefix(name, pluginStatusPrefix) || operation != "" && operation != credentials.TencentMapStatus
+}
+
 func requiresCredentialToolApproval(name string) bool {
 	name = strings.TrimSpace(name)
-	return strings.HasPrefix(name, pluginStatusPrefix) || name == metadataTool || name == "create_ephemeral_credential_tool" ||
+	return isBrokeredPluginTool(name) || name == metadataTool || name == "create_ephemeral_credential_tool" ||
 		name == "create_ephemeral_credential_terminal_tool" ||
 		strings.HasPrefix(name, "tmp_credential_") ||
 		strings.HasPrefix(name, "tmp_terminal_credential_")
