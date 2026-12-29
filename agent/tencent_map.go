@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	plugins "github.com/yurika0211/luckyagent-plugins"
 	"github.com/yurika0211/luckyagent-runtime/credentials"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-tools/sandbox"
@@ -20,6 +21,11 @@ var tencentMapSpecs = func() map[string]credentials.TencentMapTool {
 	}
 	return out
 }()
+
+func isTencentMapBrokerTool(name string) bool {
+	operation := tencentMapOperation(name)
+	return plugins.UsesTencentMapAPICatalog() && operation != "" && operation != credentials.TencentMapStatus
+}
 
 func tencentMapOperation(name string) string {
 	return tencentMapSpecs[name].Name

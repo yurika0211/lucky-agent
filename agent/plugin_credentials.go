@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -46,7 +45,7 @@ func pluginPrincipal(ctx context.Context, source string) string {
 // ResolvePluginGrant uses the installed snapshot, never caller-supplied policy.
 func ResolvePluginGrant(home, name string) (credentials.PluginGrant, error) {
 	var empty credentials.PluginGrant
-	mgr, err := plugins.NewManager(filepath.Join(home, "plugins"))
+	mgr, err := plugins.NewHostManager(home)
 	if err != nil {
 		return empty, credentials.ErrRestricted
 	}
