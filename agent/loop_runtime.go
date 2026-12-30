@@ -163,11 +163,11 @@ func (r *agentLoopRuntime) recordLoopStop(reason string) {
 	r.agent.recordLoopStop(reason)
 }
 
-func (r *agentLoopRuntime) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage, ttftMS int64) {
+func (r *agentLoopRuntime) recordTurnUsage(sessionID, key string, usage *provider.TokenUsage, ttftMS int64, incomplete bool) {
 	if r == nil || r.agent == nil {
 		return
 	}
-	r.agent.recordUsageAndTTFT(sessionID, usage, ttftMS)
+	r.agent.recordTurnUsage(sessionID, key, usage, ttftMS, incomplete)
 }
 
 func (r *agentLoopRuntime) maybeRollSession(sess *session.Session) {

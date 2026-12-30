@@ -44,11 +44,17 @@ func iterationLimitFallback(calls []toolCallLog) string {
 
 // buildLoopCallOptions constructs the model-visible tool schema for one user input.
 func (a *Agent) buildLoopCallOptions(userInput string, loopCfg LoopConfig) provider.CallOptions {
+	if c := loopCfg.capabilities; c != nil {
+		return c.initial(a, userInput, loopCfg)
+	}
+	if loopCfg.turn != nil {
+		loopCfg.turn.Provider.mcp.pinLegacyCatalog(a.tools)
+	}
 	fcMgr := function.NewManager(a.tools)
 	modelTools := fcMgr.BuildTools()
 	opts := a.buildFunctionCallOptionsForInput(userInput, modelTools)
 	opts = a.appendEphemeralToolSchemas(opts, loopCfg.SessionID)
-	return applyToolAllowlist(opts, loopCfg)
+	return applyToolAllowlist(a.filterRegisteredSchemas(opts, loopCfg.SessionID), loopCfg)
 }
 
 func applyToolAllowlist(opts provider.CallOptions, cfg LoopConfig) provider.CallOptions {
@@ -223,8 +229,11 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	opts := prepareLoopCallOptions(messages, base, forceSearchSynthesis)
-	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
+	opts, err := a.prepareTurnCallOptions(messages, base, forceSearchSynthesis, turnProvider)
+	if err != nil {
+		return nil, err
+	}
+	messages, opts, err = a.prepareDispatch(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -238,6 +247,9 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 		resp, err = turnProvider.provider.Chat(ctx, messages)
 	}
 	a.recordProviderChat(ctx, turnProvider.name(), started, err)
+	if resp != nil {
+		turnProvider.capabilities.recordCacheUsage(resp.Usage)
+	}
 	return resp, err
 }
 
@@ -305,8 +317,11 @@ func (a *Agent) streamLoopIteration(ctx context.Context, messages []provider.Mes
 	if !turnProvider.valid() {
 		return nil, fmt.Errorf("provider not initialized")
 	}
-	opts := prepareLoopCallOptions(messages, base, forceSearchSynthesis)
-	messages, opts, err := a.prepareModelRequest(messages, opts, turnProvider)
+	opts, err := a.prepareTurnCallOptions(messages, base, forceSearchSynthesis, turnProvider)
+	if err != nil {
+		return nil, err
+	}
+	messages, opts, err = a.prepareDispatch(messages, opts, turnProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -357,8 +372,11 @@ func filterFunctionToolsByName(tools []map[string]any, name string) []map[string
 }
 
 type executedToolCall struct {
+	schemaQueued bool
+	guardDenied  bool
 	Index        int
 	ToolCall     provider.ToolCall
+	wireToolName string // preserve provider function-result name for translated dispatch
 	Result       string
 	Duration     time.Duration
 	Metadata     map[string]any
@@ -393,6 +411,9 @@ func (a *Agent) executeToolCallsOrderedContext(
 	if len(sourceOpt) > 0 && strings.TrimSpace(sourceOpt[0]) != "" {
 		source = strings.TrimSpace(sourceOpt[0])
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	resultCh := make(chan executedToolCall, len(toolCalls))
 	executionOpts := []string{source}
 	if len(sourceOpt) > 1 {
@@ -401,7 +422,15 @@ func (a *Agent) executeToolCallsOrderedContext(
 
 	runOne := func(idx int, tc provider.ToolCall) {
 		start := time.Now()
-		toolResult, err := a.executeToolMaybeDedupDetailedContext(ctx, tc.Name, tc.Arguments, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, executionOpts...)
+		callCtx := ctx
+		if c, _ := callCtx.Value(appendGuardKey{}).(*capabilityTurn); c != nil && c.isOperation(tc.Name) {
+			// Internal operations such as skill_load -> skill_read have their own guard.
+			callCtx = context.WithValue(ctx, appendGuardKey{}, (*capabilityTurn)(nil))
+			if tc.Name == "tool_load" {
+				callCtx = context.WithValue(callCtx, appendLoadKey{}, tc.ID)
+			}
+		}
+		toolResult, err := a.executeToolMaybeDedupDetailedContext(callCtx, tc.Name, tc.Arguments, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, executionOpts...)
 		resultText := toolResult.Output
 		if err != nil {
 			resultText = fmt.Sprintf("Error: %v", err)
@@ -690,14 +719,8 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	if len(sourceOpt) > 0 && strings.TrimSpace(sourceOpt[0]) != "" {
 		source = strings.TrimSpace(sourceOpt[0])
 	}
-	hooksActive := a.hooks.Enabled()
-	if (guard == nil && !hooksActive) || len(toolCalls) == 0 {
-		return a.executeToolCallsOrderedContext(ctx, toolCalls, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, allowMixedParallel, sourceOpt...)
-	}
-
-	sessionID := ""
-	if sess != nil {
-		sessionID = sess.ID
+	if len(toolCalls) == 0 {
+		return nil
 	}
 
 	// blockedResults 按原始下标记录被拦截的调用；allowed 保存放行（PreToolUse
@@ -705,47 +728,33 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	blockedResults := make(map[int]executedToolCall, len(toolCalls))
 	allowed := make([]provider.ToolCall, 0, len(toolCalls))
 	for idx, tc := range toolCalls {
-		// Providers receive OpenAI-compatible names (for example
-		// demo_echo), while guard rules use the registry's canonical
-		// names (demo.echo). Resolve the name before policy checks so an
-		// aliased call cannot bypass the turn guard.
-		guardCall := tc
-		guardCall.Name = a.canonicalToolName(tc.Name)
-		if msg, blocked := guard.blockMessage(guardCall); blocked {
-			result := executedToolCall{Index: idx, ToolCall: tc, Result: msg}
+		prepared, denial := a.prepareAppendOrNativeCall(guard, tc, source, sess, len(toolCalls) == 1)
+		if denial != nil {
+			result := executedToolCall{Index: idx, ToolCall: prepared, Result: denial.reason, guardDenied: true, schemaQueued: denial.schemaQueued}
 			blockedResults[idx] = result
 			a.recordProactiveToolEvent(sess, result, true)
 			continue
 		}
-		if hooksActive {
-			finalArgs, blocked, blockMsg := a.hooks.RunPre(a.canonicalToolName(tc.Name), tc.Arguments, source, sessionID)
-			if blocked {
-				result := executedToolCall{Index: idx, ToolCall: tc, Result: blockMsg}
-				blockedResults[idx] = result
-				a.recordProactiveToolEvent(sess, result, true)
-				continue
-			}
-			tc.Arguments = finalArgs
-			guardCall.Arguments = finalArgs
-			if msg, blocked := guard.blockMessage(guardCall); blocked {
-				result := executedToolCall{Index: idx, ToolCall: tc, Result: msg}
-				blockedResults[idx] = result
-				a.recordProactiveToolEvent(sess, result, true)
-				continue
-			}
-		}
-		allowed = append(allowed, tc)
+		allowed = append(allowed, prepared)
 	}
 
 	// Preserve the serial barrier even if a computer-use call was blocked by a
 	// guard/hook and therefore is absent from allowed. The original batch still
 	// contained a desktop operation, so any surviving calls must not race it (or
 	// a hook that may inspect/alter desktop state).
-	if containsComputerUseToolCall(toolCalls) {
+	computerBatch := containsComputerUseToolCall(toolCalls)
+	if guard != nil && guard.capabilities != nil && guard.capabilities.appended {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx = context.WithValue(ctx, appendGuardKey{}, guard.capabilities)
+		computerBatch = computerBatch || containsComputerUseToolCall(guard.capabilities.effectiveCalls(toolCalls))
+	}
+	if computerBatch {
 		allowMixedParallel = false
 	}
 	var executed []executedToolCall
-	if containsComputerUseToolCall(toolCalls) && !containsComputerUseToolCall(allowed) {
+	if computerBatch && !containsComputerUseToolCall(allowed) {
 		// A computer call may have been blocked by the guard or a hook. Keep the
 		// remaining calls serial nevertheless: the original model batch still
 		// represented one desktop-dependent plan, and running its survivors in
@@ -769,6 +778,9 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 		}
 		execResult := executed[next]
 		execResult.Index = idx
+		if toolCalls[idx].Name == appendExecuteName {
+			execResult.wireToolName = appendExecuteName
+		}
 		results = append(results, execResult)
 		next++
 	}
@@ -810,6 +822,9 @@ func projectToolResultForPrompt(toolName, rawResult string, canReadBack bool, su
 // on the current session. Otherwise the prompt keeps that original text and
 // does not invent a context_history_read pointer.
 func liveToolPromptMessage(runID string, exec executedToolCall, canReadBack bool, successfulSearchEvidence, detailedSearchEvidence *int) provider.Message {
+	if (exec.ToolCall.Name == "tool_load" || exec.ToolCall.Name == appendExecuteName && exec.schemaQueued) && isAppendResult(exec.Result) {
+		return observedToolMessage(runID, exec, exec.Result)
+	}
 	body := projectToolResultForPrompt(exec.ToolCall.Name, exec.Result, canReadBack, successfulSearchEvidence, detailedSearchEvidence)
 	msg := observedToolMessage(runID, exec, body)
 	if !canReadBack {
@@ -875,25 +890,40 @@ func maybeAppendSearchSynthesisMessage(messages []provider.Message, forceSearchS
 func emitChatToolCallEvents(events chan<- ChatEvent, toolCalls []provider.ToolCall) {
 	for _, tc := range toolCalls {
 		events <- ChatEvent{
-			Type:    ChatEventToolCall,
-			Name:    tc.Name,
-			Args:    tc.Arguments,
-			Content: fmt.Sprintf("🔧 %s", tc.Name),
+			Type:       ChatEventToolCall,
+			ToolCallID: tc.ID,
+			Name:       tc.Name,
+			Args:       tc.Arguments,
+			Content:    fmt.Sprintf("🔧 %s", tc.Name),
 		}
 	}
 }
 
 func emitChatToolResultEvent(events chan<- ChatEvent, toolName, result string, metadata map[string]any, duration time.Duration) {
-	if delta, note := takeOpenUIDelta(toolName, result); delta != nil {
+	emitChatToolResultEventForSource(events, "", toolName, result, metadata, duration)
+}
+
+func emitChatToolResultEventForSource(events chan<- ChatEvent, source, toolName, result string, metadata map[string]any, duration time.Duration) {
+	emitObservedToolResult(events, source, executedToolCall{
+		ToolCall: provider.ToolCall{Name: toolName}, Result: result, Metadata: metadata, Duration: duration,
+	})
+}
+
+func emitObservedToolResult(events chan<- ChatEvent, source string, exec executedToolCall) {
+	toolName, result, metadata, duration := exec.ToolCall.Name, exec.Result, exec.Metadata, exec.Duration
+	_, _, status := toolObservation(exec)
+	if delta, note := takeOrBuildOpenUIDelta(toolName, result, source); delta != nil {
 		events <- ChatEvent{Type: ChatEventUIDelta, UI: delta}
 		result = note
 	}
 	events <- ChatEvent{
-		Type:     ChatEventToolResult,
-		Name:     toolName,
-		Result:   result,
-		Duration: duration,
-		Content:  fmt.Sprintf("📋 %s → %s", toolName, result),
+		Type:       ChatEventToolResult,
+		ToolCallID: exec.ToolCall.ID,
+		ToolStatus: status,
+		Name:       toolName,
+		Result:     result,
+		Duration:   duration,
+		Content:    fmt.Sprintf("📋 %s → %s", toolName, result),
 	}
 	if memoryTracePayload, ok := marshalMemoryTracePayload(metadata); ok {
 		events <- ChatEvent{

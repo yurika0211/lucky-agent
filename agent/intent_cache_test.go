@@ -23,7 +23,7 @@ func TestIntentDecisionCacheHitExpiryAndEviction(t *testing.T) {
 		t.Fatal("expired entry was not removed")
 	}
 	for i := 0; i < intentCacheMaxEntries+10; i++ {
-		c.put(intentCacheKey("m", "low", string(rune('a'+i%26))+string(rune('0'+i/26))), intentCacheEntry{profile: RequestProfileChat}, now)
+		c.put(intentCacheKey(providerSnapshot{model: "m"}, "low", string(rune('a'+i%26))+string(rune('0'+i/26))), intentCacheEntry{profile: RequestProfileChat}, now)
 	}
 	if len(c.entries) != intentCacheMaxEntries {
 		t.Fatalf("entries = %d, want %d", len(c.entries), intentCacheMaxEntries)
@@ -101,4 +101,59 @@ func liveStyleHarness(t *testing.T) (*Agent, LoopConfig) {
 	loaded.LlmProvider.Name = "foreground-test"
 	a.cfg.SetConfig(loaded)
 	return a, cfg
+}
+
+// An expired key must lose its FIFO slot as well as its value. Otherwise
+// its old slot evicts the refreshed decision before the cache is full.
+func TestIntentDecisionCacheKeepsRefreshedKey(t *testing.T) {
+	c := newIntentDecisionCache()
+	now := time.Now()
+	entry := intentCacheEntry{profile: RequestProfileToolTask}
+	c.put("refresh", entry, now.Add(-intentCacheTTL-time.Second))
+	if _, ok := c.get("refresh", now); ok {
+		t.Fatal("expired hit")
+	}
+	c.put("refresh", entry, now)
+	for i := 0; i < intentCacheMaxEntries-1; i++ {
+		c.put(string(rune(i)), entry, now)
+	}
+	if _, ok := c.get("refresh", now); !ok {
+		t.Fatal("refreshed key evicted with only one cacheful of live entries")
+	}
+}
+
+// A routed endpoint can serve a different model under the same name. A
+// caller's injected provider must also bypass a warm configured cache.
+func TestClassifierCacheFollowsProvider(t *testing.T) {
+	a, cfg := liveStyleHarness(t)
+	calls := 0
+	stub := &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
+		calls++
+		return &provider.Response{Content: `{"profile":"chat"}`}, nil
+	}}
+	original := buildConfiguredProvider
+	t.Cleanup(func() { buildConfiguredProvider = original })
+	buildConfiguredProvider = func(*config.Config, *provider.Registry) (provider.Provider, error) { return stub, nil }
+	input := intentRoutingInput{Text: "比较两个方案"}
+	snap := providerSnapshot{provider: stub, model: "m", apiBase: "https://one.invalid"}
+	route := func() RequestProfileDecision {
+		return a.classifyRequestProfileWithModel(t.Context(), input, cfg, snap)
+	}
+	if got := route(); got.Profile != RequestProfileChat || calls != 1 {
+		t.Fatalf("initial route = %+v, calls=%d", got, calls)
+	}
+	snap.apiBase = "https://two.invalid"
+	if got := route(); got.Source == intentCacheSource || calls != 2 {
+		t.Errorf("changed endpoint = %+v, calls=%d", got, calls)
+	}
+	snap.apiBase = "https://one.invalid"
+	loaded := a.cfg.Get()
+	loaded.LlmProvider.Name = "different-provider"
+	a.cfg.SetConfig(loaded)
+	snap.provider = &foregroundProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
+		return &provider.Response{Content: `{"profile":"tool_task"}`}, nil
+	}}
+	if got := route(); got.Profile != RequestProfileToolTask || got.Source == intentCacheSource {
+		t.Errorf("injected provider = %+v", got)
+	}
 }

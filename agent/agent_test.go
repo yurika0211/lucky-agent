@@ -308,63 +308,6 @@ func TestSplitIntoChunks_EmptyString(t *testing.T) {
 	}
 }
 
-// --- inferCategory ---
-
-func TestInferCategory(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"我喜欢编程", "preference"},
-		{"I prefer dark mode", "preference"},
-		{"讨厌这个设计", "preference"},
-		{"项目进度如何", "project"},
-		{"project deadline", "project"},
-		{"代码仓库在哪", "project"},
-		{"什么是RAG", "knowledge"},
-		{"解释一下", "knowledge"},
-		{"你好", "conversation"},
-		{"hello", "conversation"},
-		{"随便聊聊", "conversation"},
-	}
-	for _, tt := range tests {
-		got := inferCategory(tt.input)
-		if got != tt.expected {
-			t.Errorf("inferCategory(%q) = %q, want %q", tt.input, got, tt.expected)
-		}
-	}
-}
-
-// --- inferImportance ---
-
-func TestInferImportance(t *testing.T) {
-	tests := []struct {
-		input       string
-		minExpected float64
-		maxExpected float64
-	}{
-		{"重要：请记住这个", 0.7, 0.7},
-		{"remember this", 0.7, 0.7},
-		{"密码是123456", 0.7, 0.7},
-		{"API token expired", 0.7, 0.7},
-		{"你好", 0.2, 0.2},
-		{"hi", 0.2, 0.2},
-	}
-	for _, tt := range tests {
-		got := inferImportance(tt.input)
-		if got < tt.minExpected || got > tt.maxExpected {
-			t.Errorf("inferImportance(%q) = %f, want [%f, %f]", tt.input, got, tt.minExpected, tt.maxExpected)
-		}
-	}
-
-	// Long messages should have at least medium importance
-	longMsg := "这是一段超过50个字符的较长消息，包含了具体的项目信息和上下文描述"
-	got := inferImportance(longMsg)
-	if got < 0.4 {
-		t.Errorf("long message importance = %f, expected >= 0.4", got)
-	}
-}
-
 // --- sanitizeLoopConfig ---
 
 func TestSanitizeLoopConfig_Defaults(t *testing.T) {
@@ -711,41 +654,34 @@ func TestUpdateShellContext_MultipleExports(t *testing.T) {
 
 // --- saveConversationMemory ---
 
-func TestSaveConversationMemory(t *testing.T) {
+func TestSaveConversationMemoryDoesNotWriteDurableMemory(t *testing.T) {
 	a := newTestAgentWithMemory(t)
 
-	a.saveConversationMemory("我喜欢Rust语言", "Rust确实很棒")
+	// Preference-like wording must not trigger a side-effect write: durable
+	// memory is written only through an explicit remember call.
+	a.saveConversationMemory("我喜欢Rust语言，请记住这个偏好", "Rust确实很棒")
 
-	// Reusable user preferences should still be saved as memory facts.
-	recent := a.memory.Recent(10)
-	found := false
-	for _, e := range recent {
-		if strings.Contains(e.Content, "Rust") && !strings.HasPrefix(e.Content, "User:") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Error("expected Rust-related memory to be saved")
+	if recent := a.memory.Recent(10); len(recent) != 0 {
+		t.Fatalf("conversation turn must not write durable memory, got %#v", recent)
 	}
 }
 
-func TestSaveConversationMemoryDoesNotPersistTruncationEllipsis(t *testing.T) {
+func TestWriteMemoryPersistsModelSuppliedMetadata(t *testing.T) {
 	a := newTestAgentWithMemory(t)
-	userInput := "我喜欢Rust语言，" + strings.Repeat("这是一个很长的偏好描述", 40)
 
-	a.saveConversationMemory(userInput, "Rust确实很棒")
+	if _, err := a.WriteMemory(context.Background(), memory.RememberRequest{
+		Content: "用户偏好 Rust 语言", Category: "preference", Tier: memory.TierLong, Importance: 0.9,
+	}); err != nil {
+		t.Fatalf("explicit remember failed: %v", err)
+	}
 
 	recent := a.memory.Recent(10)
-	for _, e := range recent {
-		if strings.Contains(e.Content, "Rust") {
-			if strings.HasSuffix(strings.TrimSpace(e.Content), "...") {
-				t.Fatalf("persisted memory should not end with generated ellipsis: %q", e.Content)
-			}
-			return
-		}
+	if len(recent) != 1 {
+		t.Fatalf("expected one explicit memory, got %#v", recent)
 	}
-	t.Fatal("expected Rust-related memory to be saved")
+	if recent[0].Category != "preference" || recent[0].Tier != memory.TierLong || recent[0].Importance != 0.9 {
+		t.Fatalf("stored metadata diverged from the caller: %#v", recent[0])
+	}
 }
 
 func TestSaveConversationMemoryDoesNotStoreRawConversationInMemoryStore(t *testing.T) {
@@ -832,7 +768,7 @@ func TestContextPlannerInjectsLinkedBlockNotWholeNote(t *testing.T) {
 	}
 
 	planner := newContextPlanner(a, defaultContextBuildOptions())
-	msg := planner.buildRelevantMemoryMessage("排障指向", TurnScope{})
+	msg := planner.buildRelevantMemoryMessage(context.Background(), "排障指向", TurnScope{})
 	if !strings.Contains(msg.Content, "凭据过期") {
 		t.Fatalf("linked block was not injected:\n%s", msg.Content)
 	}
@@ -848,7 +784,7 @@ func TestContextPlannerFiltersRawConversationShortMemory(t *testing.T) {
 	fixtureMemory(a).SaveWithTier("Project deploy constraint: run tests before release", "project", memory.TierShort, 0.9)
 
 	planner := newContextPlanner(a, defaultContextBuildOptions())
-	msg := planner.buildRelevantMemoryMessage("deploy", TurnScope{})
+	msg := planner.buildRelevantMemoryMessage(context.Background(), "deploy", TurnScope{})
 	if msg.Content == "" {
 		t.Fatal("expected filtered working memory to keep project fact")
 	}
@@ -860,7 +796,7 @@ func TestContextPlannerFiltersRawConversationShortMemory(t *testing.T) {
 	}
 }
 
-func TestSaveConversationMemoryFromTurnAddsScopeTags(t *testing.T) {
+func TestSaveConversationMemoryFromTurnDoesNotWriteDurableMemory(t *testing.T) {
 	a := newTestAgentWithMemory(t)
 	scope := TurnScope{
 		Platform: "qqofficial",
@@ -871,19 +807,8 @@ func TestSaveConversationMemoryFromTurnAddsScopeTags(t *testing.T) {
 
 	a.saveConversationMemoryFromTurn(TextUserTurnInput("我喜欢Rust语言").WithScope(scope), "Rust确实很棒")
 
-	recent := a.memory.Recent(10)
-	var got *memory.Entry
-	for i := range recent {
-		if strings.Contains(recent[i].Content, "Rust") {
-			got = &recent[i]
-			break
-		}
-	}
-	if got == nil {
-		t.Fatal("expected scoped Rust memory to be saved")
-	}
-	if !stringSliceContains(got.Tags, scope.UserTag()) || !stringSliceContains(got.Tags, scope.GroupTag()) || !stringSliceContains(got.Tags, "scope:personal") {
-		t.Fatalf("expected personal scope tags, got %#v", got.Tags)
+	if recent := a.memory.Recent(10); len(recent) != 0 {
+		t.Fatalf("scoped turn must not write durable memory automatically, got %#v", recent)
 	}
 }
 
@@ -899,7 +824,7 @@ func TestContextPlannerFiltersOtherUserScopedMemory(t *testing.T) {
 	}
 
 	planner := newContextPlanner(a, defaultContextBuildOptions())
-	msg := planner.buildRelevantMemoryMessage("deploy constraint", scopeA)
+	msg := planner.buildRelevantMemoryMessage(context.Background(), "deploy constraint", scopeA)
 	if !strings.Contains(msg.Content, "user A") {
 		t.Fatalf("expected user A memory in scoped context:\n%s", msg.Content)
 	}
@@ -1895,13 +1820,17 @@ func TestCompactSessionRejectsLowQualitySummary(t *testing.T) {
 	sess := session.NewSession("compact-bad", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and run go test ./internal/agent.")
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: context planner dropped latest user turn")
+	sess.AddMessage("user", "Explain the failure.")
 	before := sess.MessageCount()
 
 	a := &Agent{
 		provider:   &staticChatProvider{name: "static", content: "Looks good."},
 		contextEst: contextx.NewTokenEstimator(4096),
 	}
-	_, err := a.CompactSession(context.Background(), sess, "manual")
+	_, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
+	if a.provider.(*staticChatProvider).calls == 0 {
+		t.Fatal("invalid summary fixture never reached the provider")
+	}
 	if err == nil || (!strings.Contains(err.Error(), "invalid summary") && !strings.Contains(err.Error(), "headings incomplete") && !errors.Is(err, ErrCompactNoBenefit)) {
 		t.Fatalf("expected invalid summary error, got %v", err)
 	}
@@ -1914,6 +1843,7 @@ func TestCompactSessionAcceptsValidatedSummary(t *testing.T) {
 	sess := session.NewSession("compact-good", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and run go test ./internal/agent. "+strings.Repeat("planner-note ", 180))
 	sess.AddToolMessage("terminal", "go test ./internal/agent passed after preserving latest user turn. "+strings.Repeat("pass-line ", 80))
+	sess.AddMessage("user", "Review the result.")
 	summary := strings.Join([]string{
 		"Current user goal:",
 		"Continue implementing LuckyAgent compact behavior and keep internal/agent/context_planner.go consistent with session compact boundaries.",
@@ -1932,13 +1862,14 @@ func TestCompactSessionAcceptsValidatedSummary(t *testing.T) {
 	}, "\n")
 	a := &Agent{
 		provider:   &staticChatProvider{name: "static", content: summary},
-		contextEst: contextx.NewTokenEstimator(4096),
+		contextEst: contextx.NewTokenEstimator(16000),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
 	}
-	result, err := a.CompactSession(context.Background(), sess, "manual")
+	result, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
 	if err != nil {
 		t.Fatalf("CompactSession: %v", err)
 	}
-	if result.BoundaryID == "" || result.DroppedMessages != 2 || result.RestoredAttachments == 0 || result.SummarySource != "llm" || result.SummaryTokens == 0 {
+	if result.BoundaryID == "" || result.DroppedMessages != 2 || result.RetainedMessages != 1 || result.RestoredAttachments == 0 || result.SummarySource != "llm" || result.SummaryTokens == 0 {
 		t.Fatalf("unexpected compact result: %+v", result)
 	}
 	messages := sess.GetMessages()
@@ -1959,13 +1890,17 @@ func TestCompactSessionProviderFailureDoesNotWriteBoundary(t *testing.T) {
 	sess := session.NewSession("compact-provider-fail", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and run go test ./internal/agent.")
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: provider compact summary timed out")
+	sess.AddMessage("user", "Review the timeout.")
 	before := sess.MessageCount()
 
 	a := &Agent{
 		provider:   &staticChatProvider{name: "static", err: fmt.Errorf("timeout")},
 		contextEst: contextx.NewTokenEstimator(4096),
 	}
-	_, err := a.CompactSession(context.Background(), sess, "manual")
+	_, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{RetainRecentTurns: 1})
+	if a.provider.(*staticChatProvider).sawErr == nil {
+		t.Fatal("provider failure fixture never reached the provider")
+	}
 	if err == nil || (!strings.Contains(err.Error(), "generate summary") && !strings.Contains(err.Error(), "timeout") && !errors.Is(err, ErrCompactNoBenefit)) {
 		t.Fatalf("expected provider summary error, got %v", err)
 	}
@@ -2003,21 +1938,29 @@ func TestCompactSessionCreatesIndependentImmutableSegments(t *testing.T) {
 	sess := session.NewSession("compact-segments", t.TempDir())
 	sess.AddMessage("user", "first segment request about alpha.go "+strings.Repeat("alpha detail ", 300))
 	sess.AddMessage("assistant", "first segment answer about alpha.go "+strings.Repeat("alpha answer ", 200))
-	a := &Agent{contextEst: contextx.NewTokenEstimator(4096)}
-	first, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{ForceLocal: true})
+	// The next request is retained by the first boundary and becomes the
+	// start of the second segment once its answer arrives.
+	sess.AddMessage("user", "second segment request about beta.go "+strings.Repeat("beta detail ", 300))
+	a := &Agent{
+		contextEst: contextx.NewTokenEstimator(16000),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
+	}
+	opts := CompactSessionOptions{ForceLocal: true, RetainRecentTurns: 1}
+	first, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", opts)
 	if err != nil {
 		t.Fatalf("first compact segment: %v", err)
 	}
 
-	sess.AddMessage("user", "second segment request about beta.go "+strings.Repeat("beta detail ", 300))
 	sess.AddMessage("assistant", "second segment answer about beta.go "+strings.Repeat("beta answer ", 200))
-	second, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{ForceLocal: true})
+	const followup = "Review the second answer."
+	sess.AddMessage("user", followup)
+	second, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", opts)
 	if err != nil {
 		t.Fatalf("second compact segment: %v", err)
 	}
 
 	segments, tail, covered := session.CompactSegments(sess.GetMessages())
-	if len(segments) != 2 || len(tail) != 0 || covered != 4 {
+	if len(segments) != 2 || len(tail) != 1 || tail[0].Content != followup || covered != 4 {
 		t.Fatalf("unexpected segments: segments=%+v tail=%+v covered=%d", segments, tail, covered)
 	}
 	if first.FromMessage != 0 || first.ToMessage != 2 || second.FromMessage != 2 || second.ToMessage != 4 {
@@ -2054,17 +1997,22 @@ func TestCompactSessionDryRunDoesNotWriteBoundary(t *testing.T) {
 	sess := session.NewSession("compact-dry-run", t.TempDir())
 	sess.AddMessage("user", "Fix internal/agent/context_planner.go and commit small chunks. "+strings.Repeat("dry note ", 400))
 	sess.AddToolMessage("terminal", "go test ./internal/agent passed for dry-run compact behavior "+strings.Repeat("dry ", 200))
+	sess.AddMessage("user", "Review the dry run.")
 	before := sess.MessageCount()
 
-	a := &Agent{contextEst: contextx.NewTokenEstimator(4096)}
+	a := &Agent{
+		contextEst: contextx.NewTokenEstimator(16000),
+		contextWin: contextx.NewContextWindow(contextx.WindowConfig{MaxTokens: 16000, ReservedTokens: 512}),
+	}
 	result, err := a.CompactSessionWithOptions(context.Background(), sess, "manual", CompactSessionOptions{
-		ForceLocal: true,
-		DryRun:     true,
+		ForceLocal:        true,
+		DryRun:            true,
+		RetainRecentTurns: 1,
 	})
 	if err != nil {
 		t.Fatalf("CompactSessionWithOptions dry-run: %v", err)
 	}
-	if !result.DryRun || result.SummarySource != "local" {
+	if !result.DryRun || result.SummarySource != "local" || result.DroppedMessages != 2 || result.RetainedMessages != 1 {
 		t.Fatalf("unexpected dry-run result: %+v", result)
 	}
 	if got := sess.MessageCount(); got != before {
@@ -2198,10 +2146,8 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	// the separate "auto-degraded" retry. The old fixture had no context window, so the host budget was
 	// 1500 and rejected the summary request at about 1728 tokens before the
 	// fake provider ran. The same legal 16000/512 window now leaves room for
-	// that request. The original one long user message plus tool result is
-	// larger than the 138 token tail, so the whole turn is the compact
-	// source. The fake Chat records the configured error before local
-	// fallback. Validation and the net-benefit gate stay on.
+	// that request. Retain the follow-up so the entire preceding user/tool
+	// exchange reaches the fake provider before local fallback.
 	cfg, err := config.NewManagerWithDir(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManagerWithDir: %v", err)
@@ -2214,13 +2160,14 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	loaded.Context.AutoCompactMinMessages = 2
 	loaded.Context.AutoCompactCooldownTurns = 1
 	loaded.Context.AutoCompactReservedSummaryTokens = 1
-	loaded.Context.AutoCompactRetainTurns = 6
+	loaded.Context.AutoCompactRetainTurns = 1
 	loaded.ContextBudget.ReservedRatio = 512.0 / 16000.0
 	cfg.SetConfig(loaded)
 
 	sess := session.NewSession("auto-compact-degrade", t.TempDir())
 	sess.AddMessage("user", strings.Repeat("Fix internal/agent/context_planner.go and run go test ./internal/agent. ", 80))
 	sess.AddToolMessage("terminal", "go test ./internal/agent failed: context deadline exceeded during prior compact")
+	sess.AddMessage("user", "Review the earlier timeout.")
 	wantErr := fmt.Errorf("context deadline exceeded")
 	prov := &staticChatProvider{name: "static", err: wantErr}
 	a := &Agent{
@@ -2240,7 +2187,7 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a local auto compact boundary")
 	}
-	if trace.Trigger != "auto" || trace.SummarySource != "local" {
+	if trace.Trigger != "auto" || trace.SummarySource != "local" || trace.DroppedMessages != 2 || trace.RetainedMessages != 1 {
 		t.Fatalf("unexpected degrade trace: %+v", trace)
 	}
 	if a.autoCompactFailureCount(sess.ID) != 0 {
@@ -2250,8 +2197,8 @@ func TestMaybeAutoCompactSessionDegradesToLocalOnProviderFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListBackups: %v", err)
 	}
-	if len(backups) != 1 || backups[0].MessageCount != 2 {
-		t.Fatalf("expected one pre-compaction backup of the original 2 messages, got %+v", backups)
+	if len(backups) != 1 || backups[0].MessageCount != 3 {
+		t.Fatalf("expected one pre-compaction backup of the original 3 messages, got %+v", backups)
 	}
 }
 
@@ -2572,26 +2519,6 @@ func TestAgent_splitIntoChunks(t *testing.T) {
 		chunks := splitIntoChunks(tt.text, tt.maxLen)
 		if len(chunks) != tt.expected {
 			t.Errorf("splitIntoChunks(%q, %d) returned %d chunks, want %d", tt.text, tt.maxLen, len(chunks), tt.expected)
-		}
-	}
-}
-
-func TestAgent_inferImportance(t *testing.T) {
-	// Test that inferImportance returns a value in valid range
-	tests := []struct {
-		content string
-	}{
-		{""},
-		{"hello"},
-		{"IMPORTANT: critical information"},
-		{"TODO: remember this"},
-	}
-
-	for _, tt := range tests {
-		got := inferImportance(tt.content)
-		// Should return value between 0 and 1
-		if got < 0 || got > 1 {
-			t.Errorf("inferImportance(%q) = %f, should be between 0 and 1", tt.content, got)
 		}
 	}
 }
@@ -3053,7 +2980,7 @@ func TestBuildAutonomyRuntimeConfigUsesPoolAndHeartbeatConfig(t *testing.T) {
 	}
 }
 
-func TestAutonomyWorkerCompletionNotifiesRecentChat(t *testing.T) {
+func TestAutonomyWorkerCompletionPersistsWithoutNotifyingRecentChat(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg, _ := config.NewManagerWithDir(tmpDir)
 	cfg.Set("provider", "openai")
@@ -3081,25 +3008,42 @@ func TestAutonomyWorkerCompletionNotifiesRecentChat(t *testing.T) {
 	a.msgGateway = gm
 	a.RecordRecentChatTarget("telegram", "12345", "77")
 
-	if err := a.StartAutonomyNow(context.Background()); err != nil {
-		t.Fatalf("StartAutonomyNow() error = %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kit := a.Autonomy()
+	if err := kit.Start(ctx); err != nil {
+		t.Fatalf("start autonomy: %v", err)
 	}
-	a.Autonomy().AddTask("worker completion report", "Return a short result.", autonomy.PriorityNormal, nil)
+	task, err := kit.AddTaskWithError("worker completion report", "Return a short result.", autonomy.PriorityNormal, nil)
+	if err != nil {
+		t.Fatalf("add worker task: %v", err)
+	}
+	var result *autonomy.WorkerResult
+	select {
+	case result = <-kit.Pool().Results():
+	case <-ctx.Done():
+		t.Fatalf("wait for worker completion: %v", ctx.Err())
+	}
+	if result == nil || result.TaskID != task.ID || result.State != autonomy.TaskDone || !result.Verified ||
+		!strings.Contains(result.Output, "mock completed response") {
+		t.Fatalf("unexpected worker result: %+v", result)
+	}
+	reopened := autonomy.NewTaskQueue(16)
+	if _, err := reopened.EnablePersistence(kit.Status().QueueStore); err != nil {
+		t.Fatalf("reopen worker queue: %v", err)
+	}
+	stored, ok := reopened.Get(task.ID)
+	if !ok || stored.State != autonomy.TaskDone || !stored.Verified || len(stored.Checkpoint) == 0 {
+		t.Fatalf("worker completion was not persisted: %+v", stored)
+	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	var messages []string
-	for time.Now().Before(deadline) {
-		messages = gw.messageSnapshot()
-		if len(messages) > 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if len(messages) == 0 {
-		t.Fatal("expected worker completion notification")
-	}
-	if !strings.Contains(messages[0], "worker completion report") || !strings.Contains(messages[0], "mock") {
-		t.Fatalf("unexpected worker notification: %q", messages[0])
+	// Consume the actual result synchronously before checking the gateway.
+	results := make(chan *autonomy.WorkerResult, 1)
+	results <- result
+	close(results)
+	a.consumeAutonomyResults(context.Background(), results)
+	if messages := gw.messageSnapshot(); len(messages) != 0 {
+		t.Fatalf("worker result went to an unrelated recent chat: %q", messages)
 	}
 }
 
@@ -4774,9 +4718,26 @@ func TestAgent_MsgGateway(t *testing.T) {
 	}
 }
 
+func TestSessionManagerFixtureIsolated(t *testing.T) {
+	// Keep even a regressed relative path inside test-owned storage.
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	first, second := mustSessionManager(t), mustSessionManager(t)
+	if first.Dir() == second.Dir() {
+		t.Fatal("session managers share their backing directory")
+	}
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("session manager polluted the working directory: %v", entries)
+	}
+}
+
 func mustSessionManager(t *testing.T) *session.Manager {
 	t.Helper()
-	mgr, err := session.NewManager("test-agent")
+	mgr, err := session.NewManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("create session manager: %v", err)
 	}

@@ -84,12 +84,19 @@ func providerNameForLog(p provider.Provider) string {
 	return p.Name()
 }
 
+func toolLogLabel(name string) string {
+	if strings.HasPrefix(name, "mcp_") {
+		return "mcp"
+	}
+	return name
+}
+
 func toolCallNamesForLog(calls []provider.ToolCall) []string {
 	names := make([]string, 0, len(calls))
 	for _, call := range calls {
 		name := strings.TrimSpace(call.Name)
 		if name != "" {
-			names = append(names, name)
+			names = append(names, toolLogLabel(name))
 		}
 	}
 	return names
@@ -98,6 +105,11 @@ func toolCallNamesForLog(calls []provider.ToolCall) []string {
 func formatToolCallsForLog(calls []provider.ToolCall) string {
 	if len(calls) == 0 {
 		return "[]"
+	}
+	for _, call := range calls {
+		if strings.HasPrefix(strings.TrimSpace(call.Name), "mcp_") || isCapabilityOperation(call.Name) || call.Name == appendExecuteName {
+			return "[redacted capability batch]"
+		}
 	}
 	data, err := json.Marshal(calls)
 	if err != nil {
@@ -131,6 +143,7 @@ type LoopConfig struct {
 	Timeout                time.Duration       // 单次循环超时
 	AutoApprove            bool                // 自动批准工具调用 (--yolo)
 	RepeatToolCallLimit    int                 // 相同工具签名重复上限
+	NoProgressWindow       int                 // stagnant tool batches before one review, 0 inherits tool-only cadence (4..8), negative disables
 	ToolOnlyIterationLimit int                 // 连续纯工具轮次上限
 	DuplicateFetchLimit    int                 // 同一 URL 抓取上限
 	DisabledTools          []string            // 本轮对模型隐藏的工具名
@@ -144,7 +157,8 @@ type LoopConfig struct {
 	RunID                  string              // one user turn, shared by its tool results
 	// turn is the admitted slice for this call. Nil on paths that have not
 	// entered ResourceOwner. It is not a second copy of the session.
-	turn *TurnContext
+	turn         *TurnContext
+	capabilities *capabilityTurn
 	// task is set only for a durable or foreground slice. Ordinary chat leaves it nil.
 	task              *TaskExecutionContext
 	Profile           RequestProfile // resource profile selected before tool gating
@@ -376,6 +390,8 @@ LoopResult 描述一次 Agent Loop 执行完成后的结果摘要。
 type LoopResult struct {
 	foregroundInput   *UserTurnInput
 	foregroundControl bool
+	UsageKey          string // opaque reconciliation key shared by all views of this run
+	UsageIncomplete   bool
 	Verified          bool
 	Verification      string
 	Response          string               // 最终回复
@@ -455,6 +471,12 @@ func (a *Agent) runLoopWithProviderSnapshot(ctx context.Context, sess *session.S
 	return runner.RunWithProviderSnapshot(ctx, sess, turnInput, loopCfg, turnProvider)
 }
 
+// withTurnSnapshot keeps the sandbox and retrieval trace paired on both
+// streaming and synchronous turns. The caller owns the snapshot lifetime.
+func withTurnSnapshot(ctx context.Context, snapshot *sandbox.Snapshot) context.Context {
+	return withRetrievalTrace(sandbox.WithSnapshot(ctx, snapshot))
+}
+
 // runLoopWithProviderSnapshot executes one turn using the provider selected at
 // its boundary. Every model call in the loop receives this same snapshot,
 // including retries and tool-result follow-up iterations.
@@ -496,7 +518,9 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	if ownedSnapshot {
 		defer snapshot.Close()
 	}
-	ctx = sandbox.WithSnapshot(ctx, snapshot)
+	ctx, finishGrants := beginCredentialRun(ctx)
+	defer finishGrants()
+	ctx = withTurnSnapshot(ctx, snapshot)
 	if loopCfg.emit != nil {
 		emit := loopCfg.emit
 		ctx = withHITLEmitter(ctx, func(event ChatEvent) {
@@ -569,6 +593,10 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	defer span.End()
 	defer func() {
 		recordRuntimeLoopStop(l.runtime, loopStopReason(err, ""))
+		// All successful synchronous paths, including a resumed checkpoint,
+		// cross this boundary once. The outer Chat wrapper must not record it again.
+		completed := err == nil && ctx.Err() == nil && result != nil && result.State == StateDone && !result.foregroundControl
+		recordRuntimeUsage(l.runtime, sessionID, result, completed)
 	}()
 
 	if loopCfg.Execution != nil {
@@ -655,14 +683,10 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 			attribute.Int64("agent.duration_ms", time.Since(startAt).Milliseconds()),
 		)
 		logger.Info("agent loop finished", fields...)
-		// A provider error or a cancelled context returns before this line.
-		// Only a finished answer refreshes the compact measurement.
-		if result != nil && err == nil && (ctx == nil || ctx.Err() == nil) {
-			recordRuntimeUsage(l.runtime, sessionID, result.Usage, result.LastTTFT, true)
-		}
 	}()
 
 	result = &LoopResult{
+		UsageKey:          usageKey(runKeyPrefix, sessionID, loopCfg.RunID),
 		State:             StateReason,
 		Profile:           profile.Profile,
 		ProfileSource:     profile.Source,
@@ -675,6 +699,8 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 	loopState.artifactGuard = artifact.NewGuard(routingText)
 	memoryGate := l.runtime.buildMemoryToolGate(routingText, turnInput.Scope, loopCfg.DisabledTools)
 
+	// Resolve forced-tool/native fallback before choosing the system prompt.
+	callOpts := l.runtime.buildLoopCallOptions(routingText, loopCfg)
 	// 构建初始消息
 	l.runtime.maybeAutoCompactSessionWithProvider(loopCfg.turn.Ctx, sess, routingText, loopCfg.Ephemeral, loopCfg.turn.Provider, compactProgressEmitter(loopCfg))
 	buildOpts := contextBuildOptionsForProfileSource(loopCfg.Profile, loopCfg.ProfileSource)
@@ -692,7 +718,6 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 		}
 	}
 
-	callOpts := l.runtime.buildLoopCallOptions(routingText, loopCfg)
 	logger.Debug("agent loop context prepared",
 		"session_id", sessionID,
 		"messages", len(messages),
@@ -742,19 +767,9 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 			return result, fmt.Errorf("loop iteration %d: %w", i+1, err)
 		}
 
-		result.TokensUsed += resp.TokensUsed
-		var roundUsage *provider.TokenUsage
-		if resp.Usage != nil || resp.TokensUsed > 0 {
-			if result.Usage == nil {
-				result.Usage = &provider.TokenUsage{}
-			}
-			result.Usage.AddResponse(resp)
-			roundUsage = &provider.TokenUsage{}
-			roundUsage.AddResponse(resp)
-		}
+		result.observeRoundUsage(resp)
 		textcall.ApplyToResponse(resp, loopCfg.DisabledTools)
 		result.LastRound = measuredMillis(time.Since(roundStarted))
-		result.RoundUsage = roundUsage
 		if synthesizeAtLimit && (len(resp.ToolCalls) > 0 || strings.TrimSpace(resp.Content) == "") {
 			return result, finalizer.Finalize(iterationLimitFallback(result.ToolCalls), "")
 		}
@@ -798,6 +813,9 @@ func (l *Loop) RunWithProviderSnapshot(ctx context.Context, sess *session.Sessio
 
 		var finalized bool
 		var finalResponse string
+		if loopState.progress.Review {
+			return result, finalizer.Finalize(progressGap, "")
+		}
 		messages, finalized, finalResponse = l.runtime.processDirectResponse(resp, messages, loopState)
 		if !finalized {
 			continue
@@ -849,6 +867,7 @@ loopRuntimeState 收纳 RunLoopWithSession 在单次执行过程中的临时状�
 把它们集中到一个结构体里，能让主循环更容易阅读和后续拆分。
 */
 type loopRuntimeState struct {
+	progress   evidenceWindow
 	sessionErr error
 	// provider is captured once when the turn starts and must not be replaced
 	// while iterations or tool-recovery paths are running.
@@ -1052,42 +1071,16 @@ func (a *Agent) processToolCallBatch(
 	} else {
 		loopState.consecutiveToolOnlyIters = 0
 	}
-	if loopState.trackComputerObservationLoop(resp.ToolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
+	effective := *resp
+	effective.ToolCalls = loopCfg.capabilities.effectiveCalls(resp.ToolCalls)
+	if loopState.trackComputerObservationLoop(effective.ToolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
 		return messages, true, computerObservationLoopMessage
 	}
 
-	repeatedSigs := make([]string, 0, len(resp.ToolCalls))
-	allRepeated := true
-	failureStopped := false
-	for _, tc := range resp.ToolCalls {
-		sig := toolCallSignature(tc.Name, tc.Arguments)
-		repeatedSigs = append(repeatedSigs, sig)
-		if loopState.failureRepeated(tc.Name, tc.Arguments) {
-			failureStopped = true
-			continue
-		}
-		loopState.toolCallRepeatCount[sig]++
-		if key := normalizedToolTarget(tc.Name, tc.Arguments); key != "" {
-			loopState.toolURLRepeatCount[key]++
-		}
-		if loopState.toolCallRepeatCount[sig] >= loopCfg.RepeatToolCallLimit {
-			continue
-		}
-		allRepeated = false
-	}
-	if failureStopped && (strings.TrimSpace(resp.Content) == "" || loopState.consecutiveToolOnlyIters >= loopCfg.ToolOnlyIterationLimit) {
-		return messages, true, formatRepeatedToolStop(repeatedSigs, loopState.toolCallLastResult)
-	}
-	if allRepeated && (strings.TrimSpace(resp.Content) == "" || loopState.consecutiveToolOnlyIters >= loopCfg.ToolOnlyIterationLimit) {
-		if !loopState.forceSearchSynthesis && loopState.successfulSearchEvidence > 0 {
-			loopState.forceSearchSynthesis = true
-			messages = append(messages, provider.Message{
-				Role:    "user",
-				Content: searchSynthesisPrompt,
-			})
-			return messages, false, ""
-		}
-		return messages, true, formatRepeatedToolStop(repeatedSigs, loopState.toolCallLastResult)
+	if synthesize, reason := loopState.checkRepeatedBatch(&effective, loopCfg); synthesize {
+		return append(messages, provider.Message{Role: "user", Content: searchSynthesisPrompt}), false, ""
+	} else if reason != "" {
+		return messages, true, reason
 	}
 
 	roundMS := result.LastRound
@@ -1105,6 +1098,7 @@ func (a *Agent) processToolCallBatch(
 			ReasoningContent: resp.ReasoningContent,
 			ToolCalls:        resp.ToolCalls,
 			DurationMS:       roundMS,
+			RunID:            loopCfg.RunID,
 			Usage:            assistantUsage(result.RoundUsage),
 		}); err != nil {
 			loopState.sessionErr = err
@@ -1130,7 +1124,7 @@ func (a *Agent) processToolCallBatch(
 		if memoryGate != nil {
 			memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 		}
-		if delta, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); delta != nil {
+		if delta, note := takeOrBuildOpenUIDelta(execResult.ToolCall.Name, execResult.Result, loopCfg.Source); delta != nil {
 			if loopCfg.emit != nil {
 				loopCfg.emit(loopCfg.eventContext, ChatEvent{Type: ChatEventUIDelta, UI: delta})
 			}
@@ -1148,15 +1142,7 @@ func (a *Agent) processToolCallBatch(
 		}
 
 		contextToolMsg := liveToolPromptMessage(loopCfg.RunID, execResult, sess != nil, &loopState.successfulSearchEvidence, &loopState.detailedSearchEvidence)
-		sig := toolCallSignature(tcLog.Name, tcLog.Arguments)
-		if previous, seen := loopState.toolCallLastResult[sig]; !seen || previous != tcLog.Result {
-			loopState.toolCallRepeatCount[sig] = 0
-		}
-		loopState.toolCallLastResult[sig] = tcLog.Result
-		if key := normalizedToolTarget(tcLog.Name, tcLog.Arguments); key != "" {
-			loopState.toolURLLastResult[key] = tcLog.Result
-		}
-		loopState.noteFailureRepeat(tcLog.Name, tcLog.Result)
+		loopState.rememberBatchResult(tcLog)
 		messages = append(messages, contextToolMsg)
 		loopState.noteExplorationResult(execResult.ToolCall, len(execResult.Result))
 		if sess != nil {
@@ -1180,7 +1166,7 @@ func (a *Agent) processToolCallBatch(
 	}
 
 	messages = appendLatestComputerObservation(messages, executed)
-	messages = appendComputerActDirective(messages, resp.ToolCalls)
+	messages = appendComputerActDirective(messages, effective.ToolCalls)
 	messages = a.drainParentMessagesAfterToolRound(messages, sess, loopCfg.delegateTaskID)
 	messages = a.fitContextWindow(messages)
 	if sess == nil {
@@ -1190,6 +1176,13 @@ func (a *Agent) processToolCallBatch(
 
 	messages = maybeAppendSearchSynthesisMessage(messages, &loopState.forceSearchSynthesis, loopState.successfulSearchEvidence, loopState.consecutiveToolOnlyIters)
 	messages = a.maybeHandOffExploration(messages, executed, loopCfg, loopState, sess, userRequest)
+	if memoryGate == nil || !memoryGate.shouldBlockFinal() {
+		remaining := loopCfg.MaxIterations - result.Iterations
+		if loopState.progress.batch(a, executed, loopCfg.evidenceLimit()) || loopState.progress.Review && remaining == 0 {
+			return messages, true, progressGap
+		}
+		messages = loopState.progress.prompt(messages, remaining)
+	}
 
 	return messages, false, ""
 }
@@ -1436,7 +1429,10 @@ func compactToolResultForContextKey(toolName, result, assignmentKey string, tool
 	if out == "" {
 		return result
 	}
-
+	// A replayed result is evidence of a previous load, never a grant for a new turn.
+	if toolName == "tool_load" && isAppendResult(out) {
+		return appendOmitted
+	}
 	summary := summarizeToolResult(toolName, out)
 	if summary != "" && toolName != "file_list" {
 		out = fmt.Sprintf("[Tool Summary]\n- tool: %s\n- finding: %s\n\n%s", toolName, summary, out)
@@ -1479,7 +1475,16 @@ func (a *Agent) extractRequiredToolNames(input string) []string {
 	}
 
 	var hits []hit
-	for _, t := range a.tools.ListEnabled() {
+	for _, t := range a.tools.ListModelVisible() {
+		if !modelToolVisible(a.tools, t.Name) {
+			continue
+		}
+		if t.Name == "subagent" {
+			if d := parseDelegationIntent(input); d.requested {
+				hits = append(hits, hit{name: t.Name, pos: d.position})
+			}
+			continue
+		}
 		searchFrom := 0
 		for {
 			idx := strings.Index(input[searchFrom:], t.Name)
@@ -1574,7 +1579,7 @@ func toolMentionNegated(input string, pos int) bool {
 		return false
 	}
 	negatives := []string{
-		"不要调用", "不要用", "别调用", "别用", "禁止调用", "禁止用",
+		"不要使用", "禁止使用", "别使用", "不要调用", "不要用", "别调用", "别用", "禁止调用", "禁止用",
 		"不能调用", "不能用", "不可调用", "不可用", "不用调用",
 		"do not call", "do not use", "don't call", "don't use", "never call", "never use",
 	}
@@ -2164,4 +2169,20 @@ func (a *Agent) ParallelSummarize(messages []provider.Message) ([]provider.Messa
 	newMessages = append(newMessages, conversationMsgs[startIdx:]...)
 
 	return newMessages, nil
+}
+
+func (result *LoopResult) observeRoundUsage(resp *provider.Response) {
+	result.TokensUsed += resp.TokensUsed
+	var roundUsage *provider.TokenUsage
+	if resp.Usage != nil || resp.TokensUsed > 0 {
+		if result.Usage == nil {
+			result.Usage = &provider.TokenUsage{}
+		}
+		result.Usage.AddResponse(resp)
+		roundUsage = &provider.TokenUsage{}
+		roundUsage.AddResponse(resp)
+	}
+	result.RoundUsage = roundUsage
+	result.UsageIncomplete = result.UsageIncomplete || roundUsage == nil
+
 }

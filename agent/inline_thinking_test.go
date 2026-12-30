@@ -206,6 +206,42 @@ func TestSplitInlineThinkingSkipsCode(t *testing.T) {
 		reasoning string
 	}{
 		{
+			name:      "mid-line ticks do not open a fence",
+			content:   "Use a ``` fence to open code\n<thinking>plan</thinking>\nDone",
+			body:      "Use a ``` fence to open code\n\nDone",
+			reasoning: "plan",
+		},
+		{
+			name:      "mid-line triple ticks still delimit an inline span",
+			content:   "See ```<thinking>x</thinking>``` then <thinking>y</thinking>ok",
+			body:      "See ```<thinking>x</thinking>``` then ok",
+			reasoning: "y",
+		},
+		{
+			name:      "four spaces do not start a fence",
+			content:   "    ```\n<thinking>x</thinking>ok",
+			body:      "    ```\nok",
+			reasoning: "x",
+		},
+		{
+			name:      "mid-line ticks and trailing text do not close an indented fence",
+			content:   "   ```txt\r\nuse ```\r\n``` more\r\n<thinking>x</thinking>\r\n  ```` \t\r\n<thinking>y</thinking>",
+			body:      "   ```txt\r\nuse ```\r\n``` more\r\n<thinking>x</thinking>\r\n  ```` \t\r\n",
+			reasoning: "y",
+		},
+		{
+			name:      "line-start inline code does not open a fence",
+			content:   "```<thinking>x</thinking>```\n<thinking>y</thinking>done",
+			body:      "```<thinking>x</thinking>```\ndone",
+			reasoning: "y",
+		},
+		{
+			name:      "mid-line ticks do not close a fence",
+			content:   "```txt\nuse ```\n<thinking>x</thinking>\n```\n<thinking>y</thinking>",
+			body:      "```txt\nuse ```\n<thinking>x</thinking>\n```\n",
+			reasoning: "y",
+		},
+		{
 			name:    "fenced block keeps tags",
 			content: "Use:\n```xml\n<thinking>x</thinking>\n```\ndone",
 			body:    "Use:\n```xml\n<thinking>x</thinking>\n```\ndone",
@@ -287,6 +323,9 @@ func TestInlineThinkingScannerChunkingInvariant(t *testing.T) {
 		"x < y <th <thinking not a tag <thinking>t</thinking>",
 		"Use `<thinking>x</thinking>` and ``<thinking>y</thinking>`` then <thinking>z</thinking>.",
 		"```go\n<thinking>x</thinking>\n```\n<thinking>y</thinking>tail",
+		"Use a ``` fence\n<thinking>x</thinking>done",
+		"```<thinking>x</thinking>```\n<thinking>y</thinking>done",
+		"   ```txt\r\nuse ```\r\n``` more\r\n<thinking>x</thinking>\r\n  ```` \t\r\n<thinking>y</thinking>",
 		"```\n<thinking>never closed fence</thinking>",
 		"it`s <thinking>a</thinking> one-liner with a stray tick",
 		"`open span\n<thinking>a</thinking>",
@@ -503,6 +542,7 @@ func TestNativeStreamFiltersInlineThinkingAcrossChunks(t *testing.T) {
 		{"text before and after", []string{"Hi <", "thinking>a</thinking> th", "ere <thinking>b</think", "ing>!"}, "Hi  there !", "a\nb"},
 		{"unclosed tag stays visible at stream end", []string{"ans <think", "ing>still going"}, "ans <thinking>still going", ""},
 		{"partial tag at stream end stays visible", []string{"x <thin"}, "x <thin", ""},
+		{"stray mid-line ticks", []string{"Use a `", "`` fence\n<think", "ing>x</thi", "nking>ok"}, "Use a ``` fence\nok", "x"},
 		{"fenced code is not thinking", []string{"```\n<think", "ing>x</thinking>\n``", "`\nok"}, "```\n<thinking>x</thinking>\n```\nok", ""},
 		{"composes with text-call holding", []string{"<think", "ing>p</thinking>", "<b", "ar>"}, "<bar>", "p"},
 	}

@@ -44,6 +44,13 @@ func (a *Agent) providerSnapshotForClassifier(snapshot providerSnapshot) provide
 	return a.providerSnapshotWithEffort(snapshot, classifierEffort)
 }
 
+// Cache hits and effort rebuilds must agree on whether this snapshot
+// belongs to the configured provider or to an embedding caller.
+func (snapshot providerSnapshot) matchesConfiguredProvider(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == "" || strings.EqualFold(strings.TrimSpace(snapshot.name()), name)
+}
+
 // providerSnapshotWithEffort rebuilds the primary provider with a different
 // reasoning effort. It is the only place that changes effort, so the profile
 // and classifier paths cannot drift apart. The rebuild targets the snapshot's
@@ -57,8 +64,7 @@ func (a *Agent) providerSnapshotWithEffort(snapshot providerSnapshot, effort str
 	// silently replace a caller-provided provider (and can turn a local test
 	// double into a real network call). Production providers are rebuilt only
 	// when the snapshot matches the configured provider kind.
-	configuredName := strings.TrimSpace(current.LlmProvider.Name)
-	if configuredName != "" && !strings.EqualFold(strings.TrimSpace(snapshot.provider.Name()), configuredName) {
+	if !snapshot.matchesConfiguredProvider(current.LlmProvider.Name) {
 		return snapshot
 	}
 	tuned := config.Clone(current)

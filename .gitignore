@@ -43,6 +43,15 @@ skill/
 
 # Databases
 *.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
 windowpet/
 GRAPH_RAG_STARTUP_GUIDE.md
 HOOKS_INIT_INTEGRATION.md
@@ -54,3 +63,6 @@ pocketbase.pid
 go.local.work
 go.local.work.sum
 go.work.sum
+
+# Local test runtime artifacts
+agent/test-agent/

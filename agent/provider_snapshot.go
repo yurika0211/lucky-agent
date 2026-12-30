@@ -2,6 +2,7 @@ package agent
 
 import (
 	"strings"
+	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/config"
 	"github.com/yurika0211/luckyagent-runtime/provider"
@@ -15,12 +16,29 @@ import (
 // depend on scheduling.  A snapshot keeps the provider and the metadata that
 // describes it together for the whole turn.
 type providerSnapshot struct {
-	budget        *modelRequestBudget
-	requiredTools []string
-	primaryVision *bool
-	provider      provider.Provider
-	model         string
-	apiBase       string
+	budget           *modelRequestBudget
+	requiredTools    []string
+	nativeDelegation bool
+	toolSessionID    string
+	capabilities     *capabilityTurn
+	mcp              *mcpRecovery
+	primaryVision    *bool
+	provider         provider.Provider
+	model            string
+	apiBase          string
+	requestTimeout   time.Duration
+}
+
+// The same snapshot feeds synchronous, streaming and durable dispatch.
+func (s *providerSnapshot) bindToolScope(cfg LoopConfig) {
+	s.capabilities = cfg.capabilities
+	if cfg.turn != nil {
+		s.mcp = cfg.turn.Provider.mcp
+	}
+	s.toolSessionID = cfg.SessionID
+	if cfg.turn != nil && cfg.turn.Session != "" {
+		s.toolSessionID = cfg.turn.Session
+	}
 }
 
 func (s providerSnapshot) valid() bool {
@@ -44,6 +62,7 @@ func (a *Agent) providerSnapshotForTurn(userInput string) (snapshot providerSnap
 	defer func() {
 		snapshot.budget = budget
 		snapshot.requiredTools = required
+		snapshot.nativeDelegation = parseDelegationIntent(userInput).requested
 		if a != nil {
 			primary := newContextPlannerWithProvider(a, defaultContextBuildOptions(), snapshot).supportsImageContentParts()
 			snapshot.primaryVision = &primary

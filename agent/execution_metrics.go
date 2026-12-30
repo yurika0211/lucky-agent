@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yurika0211/luckyagent-runtime/logger"
+	"github.com/yurika0211/luckyagent-runtime/metrics"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/telemetry"
@@ -19,11 +21,13 @@ import (
 // executionMetrics holds counts that runtime Metrics has no labels for.
 // Restart clears it. Labels are route, result, and token type only.
 type executionMetrics struct {
+	commits    usageCommits
 	mu         sync.Mutex
 	loopStops  map[string]*atomic.Int64
 	saves      map[string]*atomic.Int64
 	cron       map[string]*atomic.Int64
 	autonomy   map[string]*atomic.Int64
+	total      atomic.Int64
 	prompt     atomic.Int64
 	completion atomic.Int64
 	ttft       *latencyHistogram
@@ -79,6 +83,8 @@ func newExecutionMetrics() *executionMetrics {
 	}
 }
 
+const defaultUsageLedgerMaxBytes int64 = 8 * 1024 * 1024
+
 func (a *Agent) executionMetrics() *executionMetrics {
 	if a == nil {
 		return nil
@@ -90,8 +96,36 @@ func (a *Agent) executionMetrics() *executionMetrics {
 		if a.executionMetricsStore == nil {
 			a.executionMetricsStore = newExecutionMetrics()
 		}
+		if a.usageLedger == nil {
+			a.usageLedger = a.openUsageLedger()
+		}
 	})
 	return a.executionMetricsStore
+}
+
+func (a *Agent) openUsageLedger() *metrics.UsageLedger {
+	if a == nil || a.cfg == nil {
+		return nil
+	}
+	home := strings.TrimSpace(a.cfg.HomeDir())
+	if home == "" {
+		return nil
+	}
+	path := filepath.Join(home, "metrics", "usage.jsonl")
+	ledger, err := metrics.OpenUsageLedger(path, defaultUsageLedgerMaxBytes)
+	if err != nil {
+		logger.Warn("open usage ledger failed", "path", path, "error", err)
+		return nil
+	}
+	return ledger
+}
+
+func (a *Agent) ensureUsageLedger() *metrics.UsageLedger {
+	if a == nil {
+		return nil
+	}
+	a.executionMetrics()
+	return a.usageLedger
 }
 
 func (m *executionMetrics) add(bucket map[string]*atomic.Int64, key string) {
@@ -157,14 +191,14 @@ func recordRuntimeLoopStop(runtime any, reason string) {
 	}
 }
 
-func recordRuntimeUsage(runtime any, sessionID string, usage *provider.TokenUsage, ttftMS int64, completed bool) {
-	if !completed {
+func recordRuntimeUsage(runtime any, sessionID string, result *LoopResult, completed bool) {
+	if !completed || result == nil {
 		return
 	}
 	if owner, ok := runtime.(interface {
-		recordUsageAndTTFT(string, *provider.TokenUsage, int64)
+		recordTurnUsage(string, string, *provider.TokenUsage, int64, bool)
 	}); ok {
-		owner.recordUsageAndTTFT(sessionID, usage, ttftMS)
+		owner.recordTurnUsage(sessionID, result.UsageKey, result.Usage, result.LastTTFT, result.UsageIncomplete)
 	}
 }
 
@@ -218,8 +252,32 @@ func (a *Agent) startProviderSpan(ctx context.Context, name string) (context.Con
 }
 
 func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage, ttftMS int64) {
+	a.recordTurnUsage(sessionID, "", usage, ttftMS, false)
+}
+
+func (a *Agent) recordTurnUsage(sessionID, key string, usage *provider.TokenUsage, ttftMS int64, partial bool) {
 	if a == nil {
 		return
+	}
+	m := a.executionMetrics()
+	id := key
+	if key != "" {
+		c := &m.commits
+		c.Lock()
+		defer c.Unlock()
+		if c.keys == nil {
+			var home string
+			if a.cfg != nil && a.usageLedger != nil {
+				home = a.cfg.HomeDir()
+			}
+			c.load(home)
+		}
+		if _, ok := c.keys[key]; ok {
+			return
+		}
+		if partial || usage == nil {
+			id += "-partial"
+		}
 	}
 	// A finished provider round is a measurement even when the provider reports
 	// no token counts. Cache warmth depends on when the last response completed,
@@ -227,8 +285,14 @@ func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage,
 	// The session id is passed in rather than read from a shared field, so two
 	// sessions cannot overwrite each other's measurement.
 	a.recordMeasuredPromptUsage(sessionID, usage)
-	m := a.executionMetrics()
 	if usage != nil {
+		total := usage.TotalTokens
+		if total == 0 {
+			total = usage.InputTokens + usage.OutputTokens
+		}
+		if total > 0 {
+			m.total.Add(int64(total))
+		}
 		if usage.InputTokens > 0 {
 			m.prompt.Add(int64(usage.InputTokens))
 		}
@@ -238,6 +302,119 @@ func (a *Agent) recordUsageAndTTFT(sessionID string, usage *provider.TokenUsage,
 	}
 	if ttftMS > 0 {
 		m.ttft.observe(time.Duration(ttftMS) * time.Millisecond)
+	}
+	if a.recordUsageLedger(sessionID, id, usage, ttftMS) {
+		m.commits.remember(key)
+	}
+}
+
+func (a *Agent) recordUsageLedger(sessionID, id string, usage *provider.TokenUsage, ttftMS int64) bool {
+	ledger := a.ensureUsageLedger()
+	if ledger == nil {
+		return true
+	}
+	rec := metrics.UsageRecord{
+		ID:        id,
+		Timestamp: time.Now().UTC(),
+		SessionID: strings.TrimSpace(sessionID),
+		Provider:  a.usageProviderName(),
+		Model:     a.usageModelName(usage),
+	}
+	if ttftMS > 0 {
+		rec.TTFTMS = ttftMS
+	}
+	if usage != nil {
+		if usage.InputTokens > 0 {
+			rec.PromptTokens = int64(usage.InputTokens)
+		}
+		if usage.OutputTokens > 0 {
+			rec.CompletionTokens = int64(usage.OutputTokens)
+		}
+		if usage.CachedInputTokens > 0 {
+			rec.CachedTokens = int64(usage.CachedInputTokens)
+		}
+		if usage.TotalTokens > 0 {
+			rec.TotalTokens = int64(usage.TotalTokens)
+		}
+	}
+	if err := ledger.Append(rec); err != nil {
+		logger.Debug("append usage ledger failed", "error", err)
+		return false
+	}
+	return true
+}
+
+func (a *Agent) usageProviderName() string {
+	if a == nil {
+		return ""
+	}
+	a.providerMu.RLock()
+	p := a.provider
+	a.providerMu.RUnlock()
+	if p != nil {
+		if name := strings.TrimSpace(p.Name()); name != "" {
+			return name
+		}
+	}
+	if a.cfg != nil {
+		return strings.TrimSpace(a.cfg.Get().Provider)
+	}
+	return ""
+}
+
+func (a *Agent) usageModelName(usage *provider.TokenUsage) string {
+	if usage != nil {
+		if model := strings.TrimSpace(usage.Model); model != "" {
+			return model
+		}
+	}
+	if a == nil {
+		return ""
+	}
+	a.providerMu.RLock()
+	model := strings.TrimSpace(a.activeModel)
+	a.providerMu.RUnlock()
+	if model != "" {
+		return model
+	}
+	if a.cfg != nil {
+		return strings.TrimSpace(a.cfg.Get().Model)
+	}
+	return ""
+}
+
+// UsageInsights aggregates recorded usage telemetry across the requested window.
+// When no durable ledger is configured, it falls back to an empty or in-memory summary.
+func (a *Agent) UsageInsights(q metrics.UsageInsightsQuery) metrics.UsageInsightsReport {
+	if ledger := a.ensureUsageLedger(); ledger != nil {
+		return ledger.QueryInsights(q)
+	}
+	windowLabel := strings.ToLower(strings.TrimSpace(q.Window))
+	if err := metrics.ValidateUsageWindow(windowLabel); err != nil || windowLabel == "" {
+		if q.Since != nil {
+			windowLabel = "custom"
+		} else {
+			windowLabel = "all"
+		}
+	} else if windowLabel == "quarter" {
+		windowLabel = "qtr"
+	}
+	totals := metrics.UsageBucket{Key: "total"}
+	if a != nil && strings.TrimSpace(q.SessionID) == "" {
+		if m := a.executionMetrics(); m != nil {
+			totals.PromptTokens = m.prompt.Load()
+			totals.CompletionTokens = m.completion.Load()
+			totals.TotalTokens = m.total.Load()
+		}
+	}
+	return metrics.UsageInsightsReport{
+		Window:      windowLabel,
+		GeneratedAt: time.Now().UTC(),
+		Totals:      totals,
+		ByModel:     []metrics.UsageBucket{},
+		ByProvider:  []metrics.UsageBucket{},
+		Timeline:    []metrics.UsageBucket{},
+		BySession:   []metrics.UsageBucket{},
 	}
 }
 

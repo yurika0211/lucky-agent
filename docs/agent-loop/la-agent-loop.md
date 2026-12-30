@@ -191,6 +191,10 @@ ToolChoice = "none"
 
 当 loop 进入强制搜索综合阶段时，`prepareLoopCallOptions` 会清空工具并把 `ToolChoice` 设为 `none`，要求模型基于已有证据产出最终回答。
 
+## 按需加载
+
+可通过 `LH_CAPABILITY_ROUTING=true` 启用[统一能力发现和分类加载](../capability-routing.md)。启用时仅将意图用作相关性信号，允许任务执行中补搜。下节说明旧模式。
+
 ## 意图级工具 Gating
 
 意图级工具 gating 在 `agent/tool_intent_gating.go`。

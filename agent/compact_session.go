@@ -126,17 +126,8 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	if est == nil {
 		est = contextx.NewTokenEstimator(4096)
 	}
-	keepTokens := a.compactSettings().KeepTokens
-	if opts.TargetTailTokens > 0 && opts.TargetTailTokens < keepTokens {
-		keepTokens = opts.TargetTailTokens
-	}
 	historyTokens := estimateProviderMessages(est, raw)
-	if keepTokens >= historyTokens && historyTokens > 1 {
-		keepTokens = historyTokens / 2
-		if keepTokens < 1 {
-			keepTokens = 1
-		}
-	}
+	keepTokens := compactTailBudget(a.compactSettings().KeepTokens, opts.TargetTailTokens, historyTokens)
 	compactInput, retained := selectCompactSegmentInput(raw, est, opts.RetainRecentTurns, keepTokens)
 	if !compactCutIsExchange(retained) {
 		return nil, fmt.Errorf("compact session: cut landed on a tool result")
@@ -162,9 +153,11 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	var evidence string
 	var observed *compactSummaryObservation
 	anchor := compactAnchor(compactInput)
-	model := compactModelName(a.resolveCompactProvider(turnProvider))
-	tailTokens := estimateProviderMessages(est, retained)
 	manual := strings.Contains(trigger, "manual")
+	var compactProvider providerSnapshot
+	if !opts.ForceLocal {
+		compactProvider = a.resolveCompactProvider(turnProvider)
+	}
 	if opts.ForceLocal {
 		summarySource = "local"
 		summary = generateLocalCompactSummary(compactInput, est)
@@ -180,14 +173,21 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 		}
 		evidence = compactEvidenceBlock(compactInput)
 	} else if !manual {
-		if swapped, swappedEvidence, swappedSource, ok := a.takePrecomputedCompact(sess.ID, anchor, model, tailTokens, keepTokens); ok {
+		tailTokens := estimateProviderMessages(est, retained)
+		if swapped, swappedEvidence, swappedSource, ok := a.takePrecomputedCompact(sess.ID, anchor, compactModelName(compactProvider), tailTokens, keepTokens); ok {
 			summary, evidence, summarySource = swapped, swappedEvidence, "precomputed:"+swappedSource
 			logger.Info("compact path", "session_id", sess.ID, "mode", "precomputed")
 		}
 	}
 	if summary == "" && !opts.ForceLocal {
 		var err error
-		summary, evidence, summarySource, observed, err = a.generateCompactSummaryObserved(ctx, compactInput, turnProvider, opts)
+		summary, evidence, summarySource, observed, err = a.generateCompactSummaryObserved(ctx, compactInput, compactProvider, opts)
+		if err == nil && !opts.DryRun && (ctx == nil || ctx.Err() == nil) {
+			local := isLocalCompactSource(summarySource)
+			if !local || trigger == "auto" {
+				a.noteCompactProviderOutcome(sess.ID, local)
+			}
+		}
 		if evidence == "" {
 			evidence = compactEvidenceBlock(compactInput)
 		}
@@ -257,7 +257,7 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	if errors.Is(benefitErr, ErrCompactNoBenefit) {
 		calls, records, _, _ := observed.snapshot()
 		logCompactNoBenefit(trigger, sess.ID, beforeTokens, afterTokens, opts.DryRun, calls, records)
-		if strings.Contains(trigger, "auto") && !strings.Contains(trigger, "degraded") && !strings.Contains(summarySource, "local") {
+		if strings.Contains(trigger, "auto") && !strings.Contains(trigger, "degraded") && (observed != nil || !isLocalCompactSource(summarySource)) {
 			a.noteCompactNoBenefit(sess.ID, trigger)
 		}
 		emitCompactProgress(opts, CompactProgress{
@@ -339,55 +339,52 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 		SummaryUsage:        meta.SummaryUsage,
 	}
 	phase := "done"
-	if strings.Contains(summarySource, "local") && strings.Contains(trigger, "degraded") {
+	if isLocalCompactSource(summarySource) {
 		phase = "degraded"
 	}
 	emitCompactProgress(opts, compactProgressFromResult(phase, "", result))
 	return result, nil
 }
 
-func selectCompactSegmentInput(raw []provider.Message, est *contextx.TokenEstimator, retainTurns, targetTailTokens int) ([]provider.Message, []provider.Message) {
-	input, tail := compactlib.SelectInput(toCompactMessages(raw), compactEstimator(est), retainTurns, targetTailTokens)
-	if len(raw) == 0 {
-		return nil, nil
+func compactTailBudget(keepTokens, targetTailTokens, historyTokens int) int {
+	if targetTailTokens > 0 && targetTailTokens < keepTokens {
+		keepTokens = targetTailTokens
 	}
-	compacted := append([]provider.Message(nil), raw[:len(input)]...)
-	retained := append([]provider.Message(nil), raw[len(raw)-len(tail):]...)
-	return moveCompactCutToExchange(compacted, retained)
+	if keepTokens >= historyTokens && historyTokens > 1 {
+		return historyTokens / 2
+	}
+	return keepTokens
 }
 
-// moveCompactCutToExchange walks a tool-result cut back onto the user or
-// assistant message that owns it. compact_keep_tokens wins over retain turns
-// because the caller already folded that choice into targetTailTokens.
-func moveCompactCutToExchange(compacted, retained []provider.Message) ([]provider.Message, []provider.Message) {
-	for len(retained) > 0 && !compactCutIsExchange(retained) {
-		last := compacted[len(compacted)-1]
-		compacted = compacted[:len(compacted)-1]
-		retained = append([]provider.Message{last}, retained...)
-		if len(compacted) == 0 {
-			break
-		}
+func selectCompactSegmentInput(raw []provider.Message, est *contextx.TokenEstimator, retainTurns, targetTailTokens int) ([]provider.Message, []provider.Message) {
+	input, _ := compactlib.SelectInput(toCompactMessages(raw), compactEstimator(est), retainTurns, targetTailTokens)
+	// Walk back to the message owning a run of tool results before copying
+	// either slice. An orphaned result has no owner: leave it for the caller's
+	// invalid-exchange check instead of indexing before the first message.
+	cut := len(input)
+	for cut > 0 && !compactCutIsExchange(raw[cut:]) {
+		cut--
 	}
-	return compacted, retained
+	return append([]provider.Message(nil), raw[:cut]...), append([]provider.Message(nil), raw[cut:]...)
 }
 
 func (a *Agent) generateCompactSummary(ctx context.Context, messages []provider.Message) (string, string, error) {
 	return a.generateCompactSummaryWithProvider(ctx, messages, a.providerSnapshotForTurn(""), CompactSessionOptions{})
 }
 
-// generateCompactSummaryWithProvider summarizes compactInput. Long ranges are
-// sliced on user-turn boundaries, summarized concurrently, then merged.
+// generateCompactSummaryWithProvider sends one transcript when it fits and
+// processes oversized transcripts sequentially before merging their summaries.
 // context.compact_model selects the summarizer model when set.
 func (a *Agent) generateCompactSummaryWithProvider(ctx context.Context, messages []provider.Message, turnProvider providerSnapshot, opts CompactSessionOptions) (string, string, error) {
-	summary, _, source, _, err := a.generateCompactSummaryObserved(ctx, messages, turnProvider, opts)
+	summary, _, source, _, err := a.generateCompactSummaryObserved(ctx, messages, a.resolveCompactProvider(turnProvider), opts)
 	return summary, source, err
 }
 
-func (a *Agent) generateCompactSummaryObserved(ctx context.Context, messages []provider.Message, turnProvider providerSnapshot, opts CompactSessionOptions) (string, string, string, *compactSummaryObservation, error) {
+func (a *Agent) generateCompactSummaryObserved(ctx context.Context, messages []provider.Message, snap providerSnapshot, opts CompactSessionOptions) (string, string, string, *compactSummaryObservation, error) {
 	observed := &compactSummaryObservation{}
 	observed.start()
 	opts.observe = observed
-	summary, evidence, source, err := a.summarizeCompactRange(ctx, messages, turnProvider, opts)
+	summary, evidence, source, err := a.summarizeCompactRange(ctx, messages, snap, opts)
 	observed.finish()
 	return summary, evidence, source, observed, err
 }

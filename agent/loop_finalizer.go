@@ -69,6 +69,7 @@ func (f *loopFinalizer) Finalize(response, reasoningContent string) error {
 			CreatedAt:        f.result.CreatedAt,
 			DurationMS:       f.result.LastRound,
 			TTFTMS:           f.result.LastTTFT,
+			RunID:            f.loopCfg.RunID,
 			Usage:            assistantUsage(f.result.Usage),
 		}
 		if err := f.sess.AddProviderMessageWithError(msg); err != nil {

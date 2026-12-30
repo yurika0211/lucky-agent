@@ -14,7 +14,6 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/openui"
 	"github.com/yurika0211/luckyagent-runtime/provider"
-	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/telemetry"
 	"github.com/yurika0211/luckyagent-runtime/turn"
@@ -28,23 +27,27 @@ import (
 ChatEvent 描述面向上层流式 UI 的聊天事件。
 */
 type ChatEvent struct {
-	Type    ChatEventType
-	Content string
-	TaskID  string // durable foreground task identifier, when available
-	Name    string // 工具名（Type=EventToolCall 时）
-	Args    string // 工具参数
-	Result  string // 工具结果
+	ToolCallID string
+	ToolStatus string // Trusted observation for a finished tool step.
+	Type       ChatEventType
+	Content    string
+	TaskID     string // durable foreground task identifier, when available
+	Name       string // 工具名（Type=EventToolCall 时）
+	Args       string // 工具参数
+	Result     string // 工具结果
 	// Duration is the finished tool call's wall clock. It is set only on
 	// ChatEventToolResult. Zero means the call was not measured.
-	Duration    time.Duration
-	Round       int // 所属轮次（Type=ChatEventReasoningContent 时使用）
-	Observation *ObservationEvent
-	Approval    *ApprovalEvent
-	Compact     *CompactProgress     // session compact progress (Type=ChatEventCompact)
-	UI          *openui.Delta        // catalog-validated tree (Type=ChatEventUIDelta)
-	Usage       *provider.TokenUsage // aggregate provider usage for ChatEventDone
-	CreatedAt   *time.Time           // server timestamp of the final assistant message
-	Err         error
+	Duration        time.Duration
+	Round           int // 所属轮次（Type=ChatEventReasoningContent 时使用）
+	Observation     *ObservationEvent
+	Approval        *ApprovalEvent
+	Compact         *CompactProgress     // session compact progress (Type=ChatEventCompact)
+	UI              *openui.Delta        // catalog-validated tree (Type=ChatEventUIDelta)
+	Usage           *provider.TokenUsage // aggregate provider usage for ChatEventDone
+	UsageKey        string               // opaque ID for reconciling this in-process completion
+	UsageIncomplete bool
+	CreatedAt       *time.Time // server timestamp of the final assistant message
+	Err             error
 }
 
 // ObservationEvent is safe-to-serialize metadata for a computer frame. The
@@ -126,7 +129,9 @@ func (a *Agent) getStreamMode() StreamMode {
 streamConvergenceState 保存流式对话在多轮推理中的收敛与去重状态。
 */
 type streamConvergenceState struct {
-	ephemeral bool
+	progress      evidenceWindow
+	progressLimit int
+	ephemeral     bool
 	// provider is captured at stream-turn start and reused by every recursive
 	// iteration. It must remain immutable for the lifetime of the stream.
 	provider                       providerSnapshot
@@ -155,6 +160,7 @@ type streamConvergenceState struct {
 	pendingDelegateTaskIDs         map[string]struct{}
 	backgroundDelegateTaskIDs      map[string]struct{}
 	usage                          *provider.TokenUsage
+	usageIncomplete                bool
 	roundUsage                     *provider.TokenUsage
 	roundStarted                   time.Time
 	firstChunkAt                   time.Time
@@ -624,7 +630,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 	}
 	loopCfg.Sandbox = snapshot
 	loopCfg.SessionID = strings.TrimSpace(sess.ID)
-	ctx = sandbox.WithSnapshot(ctx, snapshot)
+	ctx = withTurnSnapshot(ctx, snapshot)
 
 	events := make(chan ChatEvent, 64)
 
@@ -632,6 +638,8 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 		defer close(events)
 		defer finish()
 		defer snapshot.Close()
+		ctx, finishGrants := beginCredentialRun(ctx)
+		defer finishGrants()
 		ctx, span := telemetry.StartSpan(ctx, "agent.loop",
 			trace.WithAttributes(
 				attribute.String("agent.session_id", sessionID),
@@ -684,7 +692,7 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventError, Err: err})
 			} else {
 				a.finishForegroundMemory(sess, input, result)
-				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventDone, Content: result.Response, Usage: result.Usage, CreatedAt: result.CreatedAt})
+				sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventDone, Content: result.Response, Usage: result.Usage, UsageKey: result.UsageKey, UsageIncomplete: result.UsageIncomplete, CreatedAt: result.CreatedAt})
 			}
 			return
 		}
@@ -719,6 +727,9 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			"disabled_tools", strings.Join(loopCfg.DisabledTools, ","),
 		)
 
+		callOpts := a.buildLoopCallOptions(routingText, loopCfg)
+		// Gating binds the final capability policy after the initial snapshot.
+		turnProvider = loopCfg.turn.Provider
 		buildOpts := contextBuildOptionsForProfileSource(loopCfg.Profile, loopCfg.ProfileSource)
 		buildOpts.DisabledTools = append([]string(nil), loopCfg.DisabledTools...)
 		a.maybeAutoCompactSessionWithProvider(ctx, sess, routingText, loopCfg.Ephemeral, turnProvider, compactProgressEmitter(loopCfg))
@@ -729,9 +740,9 @@ func (a *Agent) ChatWithSessionStreamForSession(ctx context.Context, sess *sessi
 			sendForegroundEvent(ctx, events, ChatEvent{Type: ChatEventError, Err: streamStop})
 			return
 		}
-		callOpts := a.buildLoopCallOptions(routingText, loopCfg)
 
 		state := &streamConvergenceState{
+			progressLimit:          loopCfg.evidenceLimit(),
 			ephemeral:              loopCfg.Ephemeral,
 			provider:               loopCfg.turn.Provider,
 			autoApprove:            loopCfg.AutoApprove,
@@ -869,6 +880,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 	var iterationUsage *provider.UsageDetails
 	recordIterationUsage := func() {
 		if iterationUsage != nil {
+			state.provider.capabilities.recordCacheUsage(iterationUsage)
 			state.addUsage(iterationUsage, state.provider.model)
 			roundUsage := &provider.TokenUsage{}
 			roundUsage.AddDetails(iterationUsage, state.provider.model)
@@ -914,7 +926,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 			if thought := thinking.feed(content.String(), false, reasoning.String()); thought != "" {
 				events <- ChatEvent{Type: ChatEventReasoningContent, Content: thought, Round: round}
 			}
-			if !synthesizeAtLimit && (state.memoryGate == nil || !state.memoryGate.shouldBlockFinal()) && !state.hasPendingDelegateTasks() {
+			if !synthesizeAtLimit && !state.progress.Review && (state.memoryGate == nil || !state.memoryGate.shouldBlockFinal()) && !state.hasPendingDelegateTasks() {
 				if pending := thinking.release(); pending != "" {
 					events <- ChatEvent{Type: ChatEventContent, Content: pending}
 				}
@@ -984,6 +996,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		}
 	}
 	recordIterationUsage()
+	state.usageIncomplete = state.usageIncomplete || state.roundUsage == nil
 
 	response := content.String()
 	// The stream is complete: unclosed tags and held partial tags become visible.
@@ -1033,7 +1046,8 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		toolCalls = append(toolCalls, textToolCalls...)
 
 		if len(toolCalls) > 0 {
-			if state.trackComputerObservationLoop(toolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
+			effective := state.provider.capabilities.effectiveCalls(toolCalls)
+			if state.trackComputerObservationLoop(effective, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
 				a.finalizeStreamWithState(events, sess, turnInput, computerObservationLoopMessage, state)
 				return
 			}
@@ -1045,7 +1059,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 			)
 			// Closed thinking is reasoning, not round content, in history and persistence.
 			roundContent, roundReasoning := detachInlineThinking(assistantContent, reasoning.String())
-			if shouldStop, repeatedSigs := state.trackToolCallPattern(toolCalls, roundContent); shouldStop {
+			if shouldStop, repeatedSigs := state.trackToolCallPattern(effective, roundContent); shouldStop {
 				if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 					return
 				}
@@ -1069,7 +1083,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 				}
 			}
 
-			emitChatToolCallEvents(events, toolCalls)
+			emitChatToolCallEvents(events, effective)
 			executed := a.executeToolCallsOrderedGuardedContext(
 				ctx,
 				toolCalls,
@@ -1088,7 +1102,7 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 				if state.memoryGate != nil {
 					state.memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 				}
-				emitChatToolResultEvent(events, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
+				emitObservedToolResult(events, state.source, execResult)
 				emitChatObservationEvents(events, execResult)
 				if _, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); note != execResult.Result {
 					execResult.Result = note
@@ -1111,13 +1125,16 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 
 			// 裁剪上下文，继续下一轮；保留最新 computer frame transiently。
 			messages = appendLatestComputerObservation(messages, executed)
-			messages = appendComputerActDirective(messages, toolCalls)
+			messages = appendComputerActDirective(messages, effective)
 			messages = a.fitContextWindow(messages)
 			if sess == nil {
 				messages = dropUnreadToolResultRefs(messages)
 			}
 			messages = maybeAppendSearchSynthesisMessage(messages, &state.forceSearchSynthesis, state.successfulSearchEvidence, state.consecutiveToolOnlyIters)
 			if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
+				return
+			}
+			if a.checkStreamProgress(state, events, sess, turnInput, executed, &messages, remaining) {
 				return
 			}
 			if remaining <= 1 {
@@ -1153,6 +1170,10 @@ func (a *Agent) streamNativeAttempt(ctx context.Context, events chan<- ChatEvent
 		return
 	}
 	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, finalReasoning) {
+		return
+	}
+	if state.progress.Review {
+		a.finishProgressGap(events, sess, turnInput, state)
 		return
 	}
 	if tail != "" {
@@ -1270,6 +1291,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		return
 	}
 	state.addResponseUsage(resp)
+	state.usageIncomplete = state.usageIncomplete || resp == nil || resp.Usage == nil && resp.TokensUsed <= 0
 	if resp != nil && (resp.Usage != nil || resp.TokensUsed > 0) {
 		roundUsage := &provider.TokenUsage{}
 		roundUsage.AddResponse(resp)
@@ -1309,11 +1331,12 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 	// 有工具调用 → 展示过程 → 执行 → 继续循环
 	if len(resp.ToolCalls) > 0 {
 		state.emptyResponseRetries = 0
-		if state.trackComputerObservationLoop(resp.ToolCalls, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
+		effective := state.provider.capabilities.effectiveCalls(resp.ToolCalls)
+		if state.trackComputerObservationLoop(effective, a.cfg.Get().Tools.ComputerUse.MaxConsecutiveObserveOnly) {
 			a.finalizeStreamWithState(events, sess, turnInput, computerObservationLoopMessage, state)
 			return
 		}
-		if shouldStop, repeatedSigs := state.trackToolCallPattern(resp.ToolCalls, roundContent); shouldStop {
+		if shouldStop, repeatedSigs := state.trackToolCallPattern(effective, roundContent); shouldStop {
 			if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
 				return
 			}
@@ -1334,7 +1357,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 			}
 		}
 
-		emitChatToolCallEvents(events, resp.ToolCalls)
+		emitChatToolCallEvents(events, effective)
 		executed := a.executeToolCallsOrderedGuardedContext(
 			ctx,
 			resp.ToolCalls,
@@ -1353,7 +1376,7 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 			if state.memoryGate != nil {
 				state.memoryGate.markExecuted(execResult.ToolCall.Name, execResult.Result)
 			}
-			emitChatToolResultEvent(events, execResult.ToolCall.Name, execResult.Result, execResult.Metadata, execResult.Duration)
+			emitObservedToolResult(events, state.source, execResult)
 			emitChatObservationEvents(events, execResult)
 			if _, note := takeOpenUIDelta(execResult.ToolCall.Name, execResult.Result); note != execResult.Result {
 				execResult.Result = note
@@ -1376,13 +1399,16 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 
 		// 裁剪上下文，递归继续；保留最新 computer frame transiently。
 		messages = appendLatestComputerObservation(messages, executed)
-		messages = appendComputerActDirective(messages, resp.ToolCalls)
+		messages = appendComputerActDirective(messages, effective)
 		messages = a.fitContextWindow(messages)
 		if sess == nil {
 			messages = dropUnreadToolResultRefs(messages)
 		}
 		messages = maybeAppendSearchSynthesisMessage(messages, &state.forceSearchSynthesis, state.successfulSearchEvidence, state.consecutiveToolOnlyIters)
 		if a.continueAfterStreamMemoryGate(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state) {
+			return
+		}
+		if a.checkStreamProgress(state, events, sess, turnInput, executed, &messages, remaining) {
 			return
 		}
 		if remaining <= 1 {
@@ -1407,6 +1433,10 @@ func (a *Agent) streamSimulated(ctx context.Context, events chan<- ChatEvent, me
 		return
 	}
 	if a.continueAfterPendingDelegateTasks(ctx, events, messages, callOpts, sess, turnInput, round, remaining, state, response, inlineReasoning) {
+		return
+	}
+	if state.progress.Review {
+		a.finishProgressGap(events, sess, turnInput, state)
 		return
 	}
 
@@ -1486,6 +1516,9 @@ func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *sess
 		msg := provider.Message{Role: "assistant", Content: response, ReasoningContent: reasoningContent}
 		msg.CreatedAt = &createdAt
 		msg.Usage = assistantUsage(usage)
+		if state != nil {
+			msg.RunID = state.runID
+		}
 		msg.DurationMS = durationMS
 		msg.TTFTMS = ttftMS
 		if err := sess.AddProviderMessageWithError(msg); err != nil {
@@ -1520,10 +1553,18 @@ func (a *Agent) finalizeStreamWithRecapState(events chan<- ChatEvent, sess *sess
 	// Cancellation and timeout still persist a partial answer, but they are not
 	// a finished provider round. Refreshing the timestamp here made a cancelled
 	// request look like a warm cache.
-	if state == nil || state.stopErr == nil || *state.stopErr == nil || !isStreamInterruption(*state.stopErr) {
-		a.recordUsageAndTTFT(sessionIDOf(sess), usage, ttftMS)
+	var key string
+	partial := usage == nil
+	if state != nil {
+		key = usageKey(runKeyPrefix, sessionIDOf(sess), state.runID)
+		partial = partial || state.usageIncomplete
 	}
-	events <- ChatEvent{Type: ChatEventDone, Content: response, Usage: assistantUsage(usage), CreatedAt: &createdAt}
+	if state == nil || state.stopErr == nil || *state.stopErr == nil || !isStreamInterruption(*state.stopErr) {
+		a.recordTurnUsage(sessionIDOf(sess), key, usage, ttftMS, partial)
+	} else {
+		partial = true
+	}
+	events <- ChatEvent{Type: ChatEventDone, Content: response, Usage: assistantUsage(usage), UsageKey: key, UsageIncomplete: partial, CreatedAt: &createdAt}
 }
 
 func (a *Agent) finalizeStreamWithState(events chan<- ChatEvent, sess *session.Session, turnInput UserTurnInput, response string, state *streamConvergenceState, reasoning ...string) {
@@ -1599,6 +1640,7 @@ func (a *Agent) finalizeStreamAfterInterruption(
 	resp, synthErr := a.chatLoopIteration(synthesisCtx, synthesisMessages, callOpts, true, state.provider)
 	if synthErr == nil && resp != nil && len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) != "" {
 		state.addResponseUsage(resp)
+		state.usageIncomplete = true // partial provider attempt preceded this recovery
 		if resp.Usage != nil || resp.TokensUsed > 0 {
 			roundUsage := &provider.TokenUsage{}
 			roundUsage.AddResponse(resp)

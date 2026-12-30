@@ -286,11 +286,14 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 	}
 	allowCache := !hasStructuredParts && !p.options.ReadOnly && !p.options.OmitUserMessage
 
+	var initialKey uint64
 	if allowCache {
-		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent != nil && p.agent.ContextCache() != nil {
+		initialKey, allowCache = p.cacheKeyForScope(sess, routingText, input.Scope)
+		if allowCache && p.agent.ContextCache() != nil {
+			key := initialKey
 			if cached, entry, hit := p.agent.ContextCache().Get(key); hit {
 				p.logContextReport("cache_hit", key, entry)
-				return cached
+				return p.withProjectRulesReminder(sess, cached)
 			}
 		}
 	}
@@ -340,7 +343,8 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 
 	report := p.buildContextReport(messages)
 	if allowCache {
-		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent.ContextCache() != nil {
+		// Do not publish evidence under a newer index or session than we read.
+		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && key == initialKey && p.agent.ContextCache() != nil {
 			p.agent.ContextCache().Set(key, contextCacheEntry{
 				messages:     messages,
 				totalTokens:  report.totalTokens,
@@ -353,7 +357,7 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 			})
 		}
 	}
-	return messages
+	return p.withProjectRulesReminder(sess, messages)
 }
 
 // frozenNonHistoryContext builds the system, project, memory, RAG, and skill
@@ -371,7 +375,7 @@ func (p *contextPlanner) frozenNonHistoryContext(ctx context.Context, sess *sess
 	if project := p.fitPinnedProjectPrompt(sess); project.Content != "" {
 		stable = append(stable, project)
 	}
-	evidence = p.buildMemoryMessagesForSession(sess, routingText, scope)
+	evidence = p.buildMemoryMessagesForSession(ctx, sess, routingText, scope)
 	if p.options.IncludeRAG {
 		if ragMsg := p.buildRAGMessage(ctx, sess, routingText); ragMsg.Content != "" {
 			evidence = append(evidence, ragMsg)
@@ -408,6 +412,7 @@ func (p *contextPlanner) fitSystemPrompt(sess *session.Session, platform string)
 		OmitProjectContext: true,
 		Platform:           platform,
 		turnProvider:       p.turnProvider,
+		fitManual:          p.fitSystemManual,
 	})
 	// System stays on its proportional cap, not an elastic one: the system prompt
 	// is Critical priority, so the total-window fit never trims it. An elastic
@@ -427,6 +432,41 @@ func (p *contextPlanner) fitSystemPrompt(sess *session.Session, platform string)
 		return provider.Message{}
 	}
 	return provider.Message{Role: "system", Content: systemContent}
+}
+
+// fitSystemManual clips only the manual body. Estimate the complete rendered
+// prompt, including the omission notice and the policies after the manual.
+// Keeping both ends preserves newly appended rules without displacing the
+// runtime's safety instructions or borrowing from the rest of the request.
+func (p *contextPlanner) fitSystemManual(body string, render func(string) string) string {
+	if full := render(body); p.est.Estimate(full) <= p.budget.System {
+		return full
+	}
+
+	runes := []rune(body)
+	best := ""
+	for lo, hi := 0, len(runes)-1; lo <= hi; {
+		keep := (lo + hi) / 2
+		head, tail := keep/2, keep-keep/2
+		marker := fmt.Sprintf("\n[... %d manual characters omitted ...]\n", len(runes)-keep)
+		candidate := render(string(runes[:head]) + marker + string(runes[len(runes)-tail:]))
+		if p.est.Estimate(candidate) <= p.budget.System {
+			best = candidate
+			lo = keep + 1
+		} else {
+			hi = keep - 1
+		}
+	}
+	if best != "" {
+		return best
+	}
+	// Prioritize the runtime if even the manual wrapper cannot fit.
+	core := render("")
+	notice := fmt.Sprintf("\n\n[LuckyAgent manual omitted: %d characters]", len(runes))
+	if p.est.Estimate(core+notice) <= p.budget.System {
+		return core + notice
+	}
+	return core
 }
 
 func (p *contextPlanner) fitPinnedProjectPrompt(sess *session.Session) provider.Message {
@@ -734,9 +774,16 @@ func (p *contextPlanner) cacheKeyForScope(sess *session.Session, userInput strin
 	if midTerm := p.agent.MidTermStore(); midTerm != nil && strings.TrimSpace(userInput) != "" {
 		payload["midterm"] = midTerm.SearchSummaries(userInput, 2)
 	}
-	if ragManager := p.agent.RAG(); ragManager != nil {
-		stats := ragManager.Stats()
-		payload["rag_doc_count"] = stats.DocumentCount
+	if p.options.IncludeRAG && strings.TrimSpace(userInput) != "" {
+		if m := p.agent.RAG(); m != nil {
+			stamp := ragIndexStamp(m)
+			// Older runtimes have no reliable version for a populated index.
+			// Preserve the fast path for unused, empty indexes only.
+			if stamp.revision == 0 && (stamp.documents != 0 || !stamp.indexedAt.IsZero()) {
+				return 0, false
+			}
+			payload["rag_revision"] = stamp.revision
+		}
 	}
 	if sess != nil {
 		payload["session_id"] = sess.ID
@@ -794,7 +841,7 @@ func (p *contextPlanner) buildToolCatalog(disabled []string) string {
 	var b strings.Builder
 	b.WriteString("[Available Tools]\n")
 	for _, t := range tools {
-		if t == nil || toolNameInSet(disabledSet, t.Name) {
+		if t == nil || !modelToolVisible(p.agent.Tools(), t.Name) || toolNameInSet(disabledSet, t.Name) {
 			continue
 		}
 		permLabel := "🟢"
@@ -810,13 +857,13 @@ func (p *contextPlanner) buildToolCatalog(disabled []string) string {
 	return p.fitTextToBudget(content, utils.MaxInt(96, p.budget.System/4))
 }
 
-func (p *contextPlanner) buildMemoryMessagesForSession(sess *session.Session, query string, scope TurnScope) []provider.Message {
+func (p *contextPlanner) buildMemoryMessagesForSession(ctx context.Context, sess *session.Session, query string, scope TurnScope) []provider.Message {
 	var messages []provider.Message
 
 	if core := p.buildCoreMemoryMessage(query, scope); core.Content != "" {
 		messages = append(messages, core)
 	}
-	if relevant := p.buildRelevantMemoryMessage(query, scope); relevant.Content != "" {
+	if relevant := p.buildRelevantMemoryMessage(ctx, query, scope); relevant.Content != "" {
 		messages = append(messages, relevant)
 	}
 	if midterm := p.buildMidtermSummaryMessage(query); midterm.Content != "" {
@@ -862,7 +909,7 @@ func (p *contextPlanner) buildCoreMemoryMessage(query string, scope TurnScope) p
 /*
 buildRelevantMemoryMessage 构造与当前问题相关的普通记忆消息。
 */
-func (p *contextPlanner) buildRelevantMemoryMessage(query string, scope TurnScope) provider.Message {
+func (p *contextPlanner) buildRelevantMemoryMessage(ctx context.Context, query string, scope TurnScope) provider.Message {
 	if p.agent == nil || p.agent.ContextMemory() == nil {
 		return provider.Message{}
 	}
@@ -871,7 +918,7 @@ func (p *contextPlanner) buildRelevantMemoryMessage(query string, scope TurnScop
 	}
 	route, ok := p.prefetch.takeMemoryRoute(query, scope)
 	if !ok {
-		route = p.lookupMemoryRoute(query, scope)
+		route = p.lookupMemoryRoute(ctx, query, scope)
 	}
 	results := route.Entries
 	if len(results) == 0 {
@@ -1238,7 +1285,7 @@ func (p *contextPlanner) buildRAGMessage(ctx context.Context, sess *session.Sess
 		return provider.Message{}
 	}
 	retrievalQuery := p.rewriteRAGFollowUp(sess, query)
-	results, err, ok := p.prefetch.takeRAG(retrievalQuery)
+	results, err, ok := p.prefetch.takeRAG(retrievalQuery, p.agent.RAG())
 	if !ok {
 		results, err = p.lookupRAG(ctx, retrievalQuery)
 	}
@@ -1508,7 +1555,11 @@ func (p *contextPlanner) projectHistoryMessage(msg provider.Message) provider.Me
 	msg = cloneHistoryMessage(msg)
 	msg.Content = artifact.SanitizeHistory(msg.Content)
 	if msg.Role == "tool" {
-		msg.Content = compactToolResultForContext(msg.Name, msg.Content)
+		if msg.Name == appendExecuteName && msg.Status == ToolStatusSchemaQueued && isAppendResult(msg.Content) {
+			msg.Content = appendOmitted
+		} else {
+			msg.Content = compactToolResultForContext(msg.Name, msg.Content)
+		}
 	}
 	return msg
 }

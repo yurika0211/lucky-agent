@@ -3,6 +3,7 @@ package agent
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sync"
 	"time"
 )
@@ -39,10 +40,10 @@ func newIntentDecisionCache() *intentDecisionCache {
 	return &intentDecisionCache{entries: make(map[string]intentCacheEntry, intentCacheMaxEntries)}
 }
 
-// intentCacheKey digests the model, the effort and the rendered routing
-// context, so a config change or a different conversation cannot collide.
-func intentCacheKey(model, effort, rendered string) string {
-	sum := sha256.Sum256([]byte(model + "\x00" + effort + "\x00" + rendered))
+// Different providers or routed endpoints can serve different classifiers
+// under the same model name. Keep the endpoint and input out of stored keys.
+func intentCacheKey(snapshot providerSnapshot, effort, rendered string) string {
+	sum := sha256.Sum256([]byte(snapshot.name() + "\x00" + snapshot.apiBase + "\x00" + snapshot.model + "\x00" + effort + "\x00" + rendered))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -58,6 +59,10 @@ func (c *intentDecisionCache) get(key string, now time.Time) (intentCacheEntry, 
 	}
 	if now.Sub(entry.stored) > intentCacheTTL {
 		delete(c.entries, key)
+		// Don't let a stale FIFO slot evict a later refresh of the same key.
+		if i := slices.Index(c.order, key); i >= 0 {
+			c.order = slices.Delete(c.order, i, i+1)
+		}
 		return intentCacheEntry{}, false
 	}
 	return entry, true

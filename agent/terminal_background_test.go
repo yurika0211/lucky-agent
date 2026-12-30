@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
+	toolkit "github.com/yurika0211/luckyagent-tools"
 )
 
 func TestBackgroundTerminalStartReturnsTaskIDWithoutKill(t *testing.T) {
@@ -243,4 +246,131 @@ func killBackgroundTask(t *testing.T, a *Agent, sess *session.Session, id string
 		return
 	}
 	_ = runNamedTool(t, a, sess, "terminal_kill", map[string]any{"task_id": id})
+}
+
+func TestBackgroundTerminalSnapshotsDelegatesToShellBackgroundList(t *testing.T) {
+	var nilAgent *Agent
+	if got := nilAgent.BackgroundTerminalSnapshots(); got != nil {
+		t.Fatalf("expected nil from nil Agent, got %#v", got)
+	}
+
+	a := &Agent{}
+	got := a.BackgroundTerminalSnapshots()
+	want := toolkit.ShellBackgroundList()
+	if len(got) != len(want) {
+		t.Fatalf("snapshots len = %d, want %d", len(got), len(want))
+	}
+}
+
+func TestBackgroundTerminalNoticeWithoutReadingLogs(t *testing.T) {
+	a, first := newBackgroundTerminalAgent(t)
+	second := a.sessions.New()
+	messages := make(chan string, 2)
+	a.SetSessionEventSink(func(id, content string) { messages <- id + " " + content })
+	// A completion signal must work even when the model has not loaded
+	// terminal_output. No registry call or session polling is required.
+	outTool, _ := a.tools.Get("terminal_output")
+	old := outTool.ContextDetailedHandler
+	outTool.ContextDetailedHandler = func(exec tool.ExecutionContext, args map[string]any) (tool.ToolCallResult, error) {
+		t.Error("observer called terminal_output")
+		return old(exec, args)
+	}
+	firstStart := runNamedTool(t, a, first, "terminal", map[string]any{"command": "printf private-log; sleep 1; exit 7", "background": true})
+	secondStart := runNamedTool(t, a, second, "terminal", map[string]any{"command": "printf other-log; exit 0", "background": true})
+	firstID, secondID := backgroundTerminalTaskID(firstStart.Result), backgroundTerminalTaskID(secondStart.Result)
+	if firstID == "" || secondID == "" || firstID == secondID {
+		t.Fatal(firstStart.Result, secondStart.Result)
+	}
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case msg := <-messages:
+			if strings.Contains(msg, "-log") || len(msg) > 200 {
+				t.Fatal("raw data in notice", msg)
+			}
+			switch {
+			case strings.HasPrefix(msg, first.ID+" ") && strings.Contains(msg, firstID) && strings.Contains(msg, "failed, exit_code=7"):
+				seen[firstID] = true
+			case strings.HasPrefix(msg, second.ID+" ") && strings.Contains(msg, secondID) && strings.Contains(msg, "exit_code=0"):
+				seen[secondID] = true
+			default:
+				t.Fatal(msg)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no notice")
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatal(seen)
+	}
+}
+
+func TestUnloadedTerminalCannotReportSuccess(t *testing.T) {
+	c := &capabilityTurn{}
+	for _, name := range []string{"terminal", "terminal_output", "mcp_whisper_whisper_transcribe"} {
+		out, blocked := c.checkCall(&Agent{}, name)
+		msg := observedToolMessage("test", executedToolCall{ToolCall: provider.ToolCall{Name: name}, Result: out}, out)
+		if !blocked || msg.Status != "error" || !toolResultFailed(out) || backgroundTerminalTaskID(out) != "" {
+			t.Fatalf("%s: %q %#v", name, out, msg.Status)
+		}
+	}
+	if toolResultFailed("example: Tool not loaded in this request.") {
+		t.Fatal("ordinary text misclassified")
+	}
+}
+
+// A terminal path is not a deliverable. Verify the file after exit, then
+// exercise the real file_send staging and existing OpenUI attachment binding.
+func TestBackgroundTerminalVerifiedDelivery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".luckyagent", "workspace")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a, sess := newBackgroundTerminalAgent(t)
+	res := runNamedTool(t, a, sess, "terminal", map[string]any{
+		"background": true, "workdir": dir,
+		"command": "printf 'verified' > result.txt; printf 'imaginary.txt'",
+	})
+	id := backgroundTerminalTaskID(res.Result)
+	done, summary, err := toolkit.TerminalSession(sess.ID).Watch(id)
+	if err != nil {
+		t.Fatal(res.Result, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("command timeout")
+	}
+	if code := summary().ExitCode; code == nil || *code != 0 {
+		t.Fatal(summary())
+	}
+	src := filepath.Join(dir, "result.txt")
+	content, err := os.ReadFile(src)
+	if err != nil || string(content) != "verified" {
+		t.Fatal(err, string(content))
+	}
+	r := toolkit.NewRegistry()
+	r.Register(toolkit.FileSendTool())
+	if _, err := r.Call("file_send", map[string]any{"path": filepath.Join(dir, "imaginary.txt")}); err == nil {
+		t.Fatal("unverified output accepted")
+	}
+	raw, err := r.Call("file_send", map[string]any{"path": src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, _ := takeOrBuildOpenUIDelta("file_send", raw, "android")
+	if card == nil || !strings.HasPrefix(card.TreeID, "file-send-") {
+		t.Fatal("missing bound attachment")
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "deliverables", "*.txt"))
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	staged, err := os.ReadFile(files[0])
+	if err != nil || string(staged) != "verified" {
+		t.Fatal("unexpected attachment")
+	}
 }

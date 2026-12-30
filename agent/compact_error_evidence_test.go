@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yurika0211/luckyagent-runtime/provider"
@@ -42,4 +44,64 @@ func TestRequiredCompactIdentifiersDistinguishDiagnosticsFromToolData(t *testing
 			t.Errorf("lost path in a source listing: %q", got)
 		}
 	})
+}
+
+func TestCompactEvidencePrioritizesActionableIdentifiers(t *testing.T) {
+	var log strings.Builder
+	for i := 0; i < maxCompactIdentifiers; i++ {
+		fmt.Fprintf(&log, "ERROR {\"index\":%d,\"message\":%q}\n", i, strings.Repeat("detail ", 32))
+	}
+	// The exact same prefix is also a full diagnostic later in the log.
+	full := "fatal: " + strings.Repeat("x", maxCompactErrorHeadRunes-len("fatal: "))
+	fmt.Fprintf(&log, "%s extra details\n%s\n", full, full)
+	log.WriteString("/src/Worker.go\nhttps://example.invalid/check\n$ git diff --stat\nfatal: queue unavailable\n")
+	messages := []provider.Message{{Role: "tool", Name: "terminal", Content: log.String()}}
+	evidence := compactEvidenceBlock(messages)
+	lines := strings.Split(evidence, "\n- ")[1:]
+	if len(lines) > maxCompactIdentifiers {
+		t.Fatalf("evidence exceeded its budget: %d", len(lines))
+	}
+	for _, want := range []string{"/src/Worker.go", "https://example.invalid/check", "git diff --stat", "fatal: queue unavailable", full} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("evidence lost %q behind clipped errors", want)
+		}
+	}
+}
+
+func TestCompactEvidenceDistinguishesStackMarkersFromDiagnostics(t *testing.T) {
+	messages := []provider.Message{{Role: "tool", Name: "terminal", Content: strings.Join([]string{
+		"Traceback (most recent call last):",
+		"panic(err)",
+		"panic: failed to open /src/Worker.go",
+		"exit status 2",
+		"error: " + strings.Repeat("界", maxCompactErrorHeadRunes),
+	}, "\n")}}
+	got := requiredCompactIdentifiers(messages)
+	for _, noise := range []string{"Traceback (most recent call last):", "panic(err"} {
+		if slices.Contains(got, noise) {
+			t.Errorf("stack marker %q was recorded as a diagnostic", noise)
+		}
+	}
+	for _, want := range []string{"panic: failed to open /src/Worker.go", "/src/Worker.go", "exit status 2", "error: " + strings.Repeat("界", maxCompactErrorHeadRunes-7)} {
+		if !slices.Contains(got, want) {
+			t.Errorf("diagnostic %q was lost despite spare capacity", want)
+		}
+	}
+}
+
+func TestCompactEvidenceOverflowRetainsRecentDiagnosticAndReproduction(t *testing.T) {
+	var log strings.Builder
+	for i := 0; i < maxCompactIdentifiers; i++ {
+		fmt.Fprintf(&log, "error: earlier attempt %d\n", i)
+	}
+	log.WriteString("/src/Worker.go\nhttps://example.invalid/check\n$ git diff --stat\nfatal: worker unavailable\n")
+	evidence := compactEvidenceBlock([]provider.Message{{Role: "tool", Name: "terminal", Content: log.String()}})
+	if count := strings.Count(evidence, "\n- "); count != maxCompactIdentifiers {
+		t.Fatalf("expected full evidence budget, got %d", count)
+	}
+	for _, want := range []string{"/src/Worker.go", "https://example.invalid/check", "git diff --stat", "fatal: worker unavailable"} {
+		if !strings.Contains(evidence, want) {
+			t.Errorf("evidence displaced %q", want)
+		}
+	}
 }

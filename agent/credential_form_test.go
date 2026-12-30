@@ -118,3 +118,61 @@ func TestRequestCredentialStoresSecretOutsideModelResult(t *testing.T) {
 		t.Fatalf("bind=%q", mgr.Get().ModelEndpoint("chat").CredentialRef)
 	}
 }
+
+func TestManagedCredentialCrossSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	home := t.TempDir()
+	a := &Agent{cfg: testConfigManager(t, home), hitl: newHITLGate()}
+	done := make(chan error, 1)
+	go func() {
+		result, err := a.executeRequestCredentialHITL(ctx, "first", map[string]any{"kind": "managed_http", "id": "schedule", "prompt": "untrusted"})
+		if strings.Contains(result.Output, "PRIVATE") {
+			t.Error("input leaked")
+		}
+		done <- err
+	}()
+	for len(a.hitl.list()) == 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	pending := a.hitl.list()
+	if len(pending) != 1 {
+		t.Fatal("missing masked form")
+	}
+	input := `{"recipe":{"alias":"agenda","service":"calendar","purpose":"events","host":"api.example.com","path":"/events","method":"GET","auth_type":"api_key","scope":"default"},"value":"PRIVATE_EXAMPLE"}`
+	if _, err := a.hitl.Resolve(pending[0].ID, "submit", input); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	registry := tool.NewRegistry()
+	svc := tool.NewEphemeralCredentialToolService(home)
+	svc.RegisterTools(registry)
+	factory, ok := registry.Get("create_ephemeral_credential_tool")
+	if !ok || !requiresCredentialToolApproval(factory.Name) {
+		t.Fatal("factory approval missing")
+	}
+	gated := &Agent{tools: registry}
+	if allowed, _, err := gated.gateToolApproval(ctx, "second", factory.Name, map[string]any{"search_service": "calendar"}, true); allowed || err == nil {
+		t.Fatal("auto approval bypass")
+	}
+	result, err := factory.ContextDetailedHandler(tool.ExecutionContext{Context: ctx, SessionID: "second"}, map[string]any{"search_service": "calendar"})
+	if err != nil || !strings.Contains(result.Output, "agenda") || strings.Contains(result.Output, "PRIVATE") || len(svc.VisibleTools("second")) != 0 {
+		t.Fatal("unsafe discovery", err)
+	}
+}
+
+func TestCredentialCapabilityVisibility(t *testing.T) {
+	registry := tool.NewRegistry()
+	tool.NewEphemeralCredentialToolService(t.TempDir()).RegisterTools(registry)
+	a := &Agent{tools: registry}
+	c := &capabilityTurn{session: "test"}
+	if len(c.index(a).search("OAuth", "tool", 3)) != 1 {
+		t.Fatal("missing factory")
+	}
+	c.disabled = map[string]struct{}{"create_ephemeral_credential_tool": {}}
+	if len(c.index(a).search("OAuth", "tool", 3)) != 0 {
+		t.Fatal("hidden factory discovered")
+	}
+}

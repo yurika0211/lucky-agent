@@ -59,7 +59,7 @@ agent, err := sdk.New(sdk.Config{
 - **会话回顾**：Agent 在回合完成后异步生成一句同语言回顾，runtime 持久化，Android 和 CLI 复用展示；需要配套 runtime/app 版本。见[生成与展示边界](docs/session-recap.md)。
 - **长期记忆**：用 Obsidian-compatible Markdown vault 保存用户画像、事实、规则、决策和会话轨迹。
 - **RAG 知识库**：索引项目文档、个人笔记和运维资料，并在 Agent 运行时检索。
-- **工具与技能**：支持内置工具、技能加载、技能安装、MCP 和 OpenCLI。
+- **工具与技能**：支持内置工具、技能加载、技能安装、MCP 和 OpenCLI。可选用[按需发现与加载能力](docs/capability-routing.md)减少请求中的工具定义。还可为能力发现和 Aestus 记忆召回启用[本地 Embedding](docs/capability-routing.md#本地-embedding-混合召回)，默认关闭。
 - **独立插件**：安装和管理包含 Skills、命令、Agent 预设、MCP 与工具 Hooks 的插件包，支持显式 marketplace。见[插件接入说明](docs/plugin-module.md)。
 - **多平台入口**：支持 Telegram、QQ Official、NapCat、飞书、微信和 OpenClaw Weixin。
 - **外部客户端**：会话、工具轨迹、Memory Graph、技能、插件管理和网关通过 HTTP API 提供。安卓“资源与连接 → 插件”支持查看、安装、更新、启停及卸载，变更重启服务后生效。手机工作区在独立仓库 `luckyagent-android`。
@@ -95,6 +95,7 @@ go run ./cmd/la config set models.endpoints.chat.credential_ref openai-main
 凭据值通过 TTY 隐藏输入，保存在 `~/.luckyagent/runtime/credentials.db` 中；配置文件只保存引用。`credential list` 只显示凭据元数据，`credential remove <id>` 删除凭据。模型调用 `request_credential` 时，客户端弹出掩码表单，明文不进入模型上下文。
 
 需要调用带凭据的外部 HTTP API 时，可在 `request_credential` 之后调用 `create_ephemeral_credential_tool`。它会创建一个绑定当前会话、带 TTL 的临时工具；工具只持有 `credential_ref`，明文只在请求执行期间注入认证头，不写入会话或后台任务。详见 [`docs/tools/basic/create_ephemeral_credential_tool.md`](docs/tools/basic/create_ephemeral_credential_tool.md)。
+用户可用 `credential login <id>` 发起本机浏览器授权，也可用 `credential add <id> --kind managed_http` 隐藏导入。参见[跨会话模板检索、本机和远端撤销](docs/tools/basic/create_ephemeral_credential_tool.md#本机浏览器授权)。
 
 需要让 CLI 或 shell 命令使用凭据时，可调用 `create_ephemeral_credential_terminal_tool`。它只在一次受控子进程中注入环境变量，secret 不进入命令参数、ShellContext、工具结果或日志，并且创建和执行都需要审批。
 

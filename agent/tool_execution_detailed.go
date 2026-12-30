@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yurika0211/luckyagent-runtime/credentials"
 	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
+	hosttools "github.com/yurika0211/luckyagent-tools"
 	"github.com/yurika0211/luckyagent-tools/hitl"
 )
 
@@ -120,6 +122,9 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	if sess != nil {
 		sessionID = sess.ID
 	}
+	if policy, ok := pluginPolicyFromContext(ctx); ok && policy.Config.capabilities != nil && policy.Config.capabilities.isOperation(name) {
+		return a.runCapability(ctx, policy, name, arguments, autoApprove, sess, source)
+	}
 	if snapshot := sandbox.SnapshotFromContext(ctx); snapshot != nil && snapshot.Restricted() && a.tools != nil {
 		if registered, ok := a.tools.Get(name); ok && (registered.Category == tool.CatMCP || (registered.Category == pluginCategory && registered.Name != "plugin_info" && registered.Name != "plugin_agent")) {
 			return detailedToolExecutionResult{}, fmt.Errorf("tool %s is disabled in restricted sandbox", name)
@@ -133,9 +138,31 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		}
 	}
 
+	var pendingPlugin *pluginApproval
+	if canonical := a.canonicalToolName(name); isBrokeredPluginTool(canonical) {
+		pendingPlugin, err = a.pluginApprovalFor(ctx, sess, source, canonical, args)
+		if err != nil {
+			return detailedToolExecutionResult{}, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, pendingPlugin.expires)
+		defer cancel()
+	}
 	// ask_user always waits for the host even when AutoApprove is on: the
 	// model is explicitly requesting free-form human input.
-	switch a.canonicalToolName(name) {
+	switch canonical := a.canonicalToolName(name); canonical {
+	case "memory", "memory_hygiene", "remember":
+		if err := validateMemoryBatch(canonical, args); err != nil {
+			return detailedToolExecutionResult{}, err
+		}
+	case metadataTool:
+		f, e := parseLookup(args)
+		if e != nil {
+			return detailedToolExecutionResult{}, e
+		}
+		if !a.lookupAllowed(ctx, sess, source, f) {
+			return detailedToolExecutionResult{}, errMetadataDenied
+		}
 	case "ask_user":
 		return a.executeAskUserHITL(ctx, sessionID, args)
 	case "request_credential":
@@ -178,6 +205,25 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		a.rememberSkillMutationApproval(mutationKey)
 		autoApprove = true
 	}
+	attempt, err := a.reserveMCP(ctx, name)
+	if err != nil {
+		return detailedToolExecutionResult{}, err
+	}
+	if attempt != nil {
+		defer attempt.release()
+	}
+	if canonical := a.canonicalToolName(name); requiresCredentialToolApproval(canonical) {
+		for key := range args {
+			if strings.HasPrefix(key, "_") {
+				return detailedToolExecutionResult{}, credentials.ErrRestricted
+			}
+		}
+		ctx = hosttools.PinCredentialArguments(ctx, canonical, args)
+	}
+	ctx, err = a.actionContext(ctx, sess, source, a.canonicalToolName(name), args, pendingPlugin)
+	if err != nil {
+		return detailedToolExecutionResult{}, err
+	}
 	if allowed, meta, gateErr := a.gateToolApproval(ctx, sessionID, name, args, autoApprove); !allowed {
 		if gateErr != nil {
 			return detailedToolExecutionResult{Metadata: meta}, gateErr
@@ -187,6 +233,27 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 			Metadata: meta,
 		}, fmt.Errorf("tool %s denied by user", name)
 	} else if meta != nil {
+		if op, ok := ctx.Value(actionKey{}).(*credentials.Action); ok {
+			saved, _ := meta["saved"].(bool)
+			live := func() bool {
+				current, ok := a.sessions.Get(sessionID)
+				return ok && current == sess && current.CredentialIncarnation() == op.Session && validCredentialPrincipal(ctx)
+			}
+			if !live() {
+				return detailedToolExecutionResult{}, credentials.ErrRestricted
+			}
+			ctx = credentials.WithApprovedAction(ctx, *op, saved, live)
+		}
+		if pendingPlugin != nil {
+			ctx = context.WithValue(ctx, pluginApprovalKey{}, pendingPlugin)
+		}
+		if a.canonicalToolName(name) == metadataTool {
+			f, e := parseLookup(args)
+			if e != nil || !a.lookupAllowed(ctx, sess, source, f) {
+				return detailedToolExecutionResult{}, errMetadataDenied
+			}
+			ctx = context.WithValue(ctx, metadataKey{}, &lookupApproval{owner: a, session: sess, source: source, home: a.cfg.HomeDir(), filter: f})
+		}
 		// Allowed after interactive approval: force AutoApprove so nested
 		// computer_act gates do not re-prompt for the same action.
 		autoApprove = true
@@ -207,16 +274,33 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	if len(sourceOpt) > 1 {
 		userRequest = stringsTrimSpace(sourceOpt[1])
 	}
+	if a.canonicalToolName(name) == "create_ephemeral_credential_tool" && args["search_service"] != nil {
+		ctx = a.credentialRanking(ctx)
+	}
 	exec := tool.ExecutionContext{
 		Context: ctx, SessionID: sessionID,
 		// The CLI/TUI loop is the local trusted entry point. Remote servers
 		// should set an explicit allowed_sources policy before enabling control.
 		Source: source, UserID: "", UserRequest: userRequest, AutoApprove: autoApprove, Sandbox: snapshot,
 	}
+	if err := a.validateAppendExecution(ctx, name, sessionID); err != nil {
+		return detailedToolExecutionResult{}, err
+	}
+	if attempt != nil {
+		if err := attempt.validate(ctx, a); err != nil {
+			return detailedToolExecutionResult{}, err
+		}
+		attempt.dispatched = true
+	}
 	if sc != nil {
 		result, err = a.gateway.ExecuteWithShellExecutionContext(name, args, "", sc, exec)
 	} else {
 		result, err = a.gateway.ExecuteWithContext(name, args, "", exec)
+	}
+	if attempt != nil {
+		if err := attempt.finish(ctx, result, err); err != nil {
+			return detailedToolExecutionResult{}, err
+		}
 	}
 	if err != nil {
 		var approvalErr *tool.ApprovalRequiredError
@@ -227,6 +311,9 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 			}
 			if !allowed {
 				return detailedToolExecutionResult{Output: "Error: tool execution denied by user", Metadata: meta}, fmt.Errorf("tool %s denied by user", name)
+			}
+			if err := a.validateAppendExecution(ctx, name, sessionID); err != nil {
+				return detailedToolExecutionResult{}, err
 			}
 			exec.AutoApprove = true
 			if sc != nil {
@@ -257,6 +344,9 @@ func (a *Agent) gateToolApproval(ctx context.Context, sessionID, name string, ar
 		return true, nil, nil
 	}
 	canonical := a.canonicalToolName(name)
+	if op, ok := ctx.Value(actionKey{}).(*credentials.Action); ok && requiresCredentialToolApproval(canonical) && canonical != metadataTool {
+		return a.approveAction(ctx, sessionID, canonical, args, op)
+	}
 	if autoApprove && !requiresCredentialToolApproval(canonical) {
 		return true, nil, nil
 	}
@@ -300,10 +390,8 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 		default:
 			return true
 		}
-	case "memory_hygiene":
-		action, _ := args["action"].(string)
-		action = strings.ToLower(strings.TrimSpace(action))
-		return action == "quarantine" || action == "delete" || action == "restore"
+	case "memory", "memory_hygiene":
+		return memoryHygieneMutates(name, args)
 	case "opencli":
 		action, _ := args["action"].(string)
 		action = strings.ToLower(strings.TrimSpace(action))
@@ -313,9 +401,16 @@ func requiresInteractiveApproval(name string, args map[string]any) bool {
 	}
 }
 
+func isBrokeredPluginTool(name string) bool {
+	if _, ok := googleManagedTools[name]; ok {
+		return true
+	}
+	return strings.HasPrefix(name, pluginStatusPrefix) || isTencentMapBrokerTool(name) || neteaseMailOperation(name) != ""
+}
+
 func requiresCredentialToolApproval(name string) bool {
 	name = strings.TrimSpace(name)
-	return name == "create_ephemeral_credential_tool" ||
+	return isBrokeredPluginTool(name) || name == metadataTool || name == "create_ephemeral_credential_tool" ||
 		name == "create_ephemeral_credential_terminal_tool" ||
 		strings.HasPrefix(name, "tmp_credential_") ||
 		strings.HasPrefix(name, "tmp_terminal_credential_")
@@ -331,6 +426,7 @@ func (a *Agent) waitHITLApproval(ctx context.Context, sessionID, name string, ar
 		summary = summary + " — " + strings.TrimSpace(reason)
 	}
 	res, err := a.hitl.RequestAndWait(ctx, hitlRequest{
+		Principal: approvalPrincipal(ctx, canonical),
 		Kind:      hitlKindApproval,
 		SessionID: sessionID,
 		Tool:      canonical,
@@ -515,6 +611,10 @@ func askUserNoReply(prompt string, waited time.Duration) detailedToolExecutionRe
 }
 
 func toolApprovalReason(name string, args map[string]any) string {
+
+	if name == metadataTool {
+		return metadataReason(args)
+	}
 	if args == nil {
 		return name
 	}

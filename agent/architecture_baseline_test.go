@@ -529,13 +529,14 @@ func missingFieldNames(want, got []string) string {
 // rises to 106: proactivePauseChecker (#587, the checker is owned by *Agent and
 // released with it), pluginMu (#592, guards the published plugin generation),
 // and skillsCfgDir, soulFile and soulMu (#588, follow a moved skills directory
-// and reload SOUL.md without a restart).
+// and reload SOUL.md without a restart). Next-Gen OpenUI adds usageLedger
+// (persistent JSONL usage insights ledger).
 const (
-	phase1FieldCeiling                    = 106
+	phase1FieldCeiling                    = 107
 	phase1LoopRuntimeMethodCeiling        = 24
 	phase1ForwarderCeiling                = 36
 	phase1ContextFreeExecuteCeiling       = 8
-	phase1BuildInputSelectorCeiling       = 31
+	phase1BuildInputSelectorCeiling       = 32
 	phase1ExecutionServiceSelectorCeiling = 62
 )
 
@@ -621,6 +622,7 @@ var phase1FieldSnapshot = []string{
 	"metrics",
 	"executionMetricsStore",
 	"executionMetricsOnce",
+	"usageLedger",
 	"toolMetrics",
 	"skillUsage",
 	"skillMutationApprovalMu",

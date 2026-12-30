@@ -285,8 +285,14 @@ func projectCompactCandidateHistory(planner *contextPlanner, messages []provider
 		return append([]provider.Message(nil), messages...)
 	}
 	summaries, raw := planner.compactBoundaryContext(messages)
+	if planner.options.HistoryRecent > 0 {
+		raw = limitHistoryTurns(raw, planner.options.HistoryRecent)
+	}
 	summaries = planner.projectCompactSummaries(summaries)
-	rawBudget := planner.budget.History - estimateProviderMessages(planner.est, summaries)
+	// Match buildHistoryMessages: apply the proportional target only to
+	// summary projection. Charge the retained tail against elastic space.
+	budget := planner.budget
+	rawBudget := budget.elasticCap(budget.History, budget.floors.History) - estimateProviderMessages(planner.est, summaries)
 	if rawBudget < 128 {
 		rawBudget = 128
 	}
@@ -375,4 +381,3 @@ func (a *Agent) autoCompactNoBenefitCooling(sessionID string) bool {
 	delete(a.autoCompactNoBenefitUntil, sessionID)
 	return false
 }
-

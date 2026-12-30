@@ -547,21 +547,6 @@ func storyWorkRequest(text string) bool {
 	return false
 }
 
-// explicitMemorySaveRequest is the only story-mode path into durable memory.
-func explicitMemorySaveRequest(text string) bool {
-	lower := strings.ToLower(text)
-	needles := []string{
-		"记到长期记忆", "写入长期记忆", "保存到记忆", "记住这个事实",
-		"save this fact", "save to memory", "remember this fact",
-	}
-	for _, needle := range needles {
-		if strings.Contains(lower, needle) {
-			return true
-		}
-	}
-	return false
-}
-
 // applyStoryModePolicy shapes one turn. Outside story mode it changes nothing.
 // Inside, tools stay hidden unless the user asked for real work, which leaves
 // story mode before the normal agent runs.
@@ -579,9 +564,6 @@ func (a *Agent) applyStoryModePolicy(sess *session.Session, cfg *LoopConfig, rou
 	}
 	cfg.RestrictTools = true
 	cfg.AllowedTools = []string{storyToolName}
-	if explicitMemorySaveRequest(routingText) {
-		cfg.AllowedTools = append(cfg.AllowedTools, "memory", "remember")
-	}
 	_ = state
 }
 

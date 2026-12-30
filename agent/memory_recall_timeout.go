@@ -16,6 +16,10 @@ import (
 // that ran for minutes on an empty result.
 const DefaultMemoryRecallTimeout = 15 * time.Second
 
+// Limit detached calls per store, including Count and Get calls that cannot
+// observe cancellation. Waiting for a slot is part of the same recall budget.
+const maxRecallWorkers = 8
+
 // RecallTimeoutError is a recall that exceeded its own deadline. Partial is
 // set only when a phase finished before the deadline; a hang inside one phase
 // returns this error with Partial nil.
@@ -37,9 +41,10 @@ func (e *RecallTimeoutError) Timeout() bool { return true }
 func (e *RecallTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 
 // recallObservation is one recall's phase timings. Zero durations are phases
-// that did not run. ScanScope is the vault size the scan walked; ReadCount is
+// that did not run. ScanScope is -1 until Count returns; ReadCount is
 // notes opened one by one after the scan.
 type recallObservation struct {
+	CallID       uint64
 	Scan         time.Duration
 	ScanScope    int
 	Graph        time.Duration
@@ -71,6 +76,9 @@ func (logRecallObserver) observeRecall(obs recallObservation) {
 		"partial", obs.Partial,
 		"timed_out", obs.TimedOut,
 	}
+	if obs.CallID != 0 {
+		args = append(args, "call_id", obs.CallID)
+	}
 	if obs.TimeoutPhase != "" {
 		args = append(args, "timeout_phase", obs.TimeoutPhase)
 	}
@@ -85,8 +93,10 @@ func (logRecallObserver) observeRecall(obs recallObservation) {
 // time. Ranking stays on the inner store.
 type recallTimeoutStore struct {
 	memory.RuntimeStore
-	timeout  time.Duration
-	observer recallObserver
+	timeout     time.Duration
+	observer    recallObserver
+	initWorkers sync.Once
+	workers     chan struct{}
 }
 
 func wrapRecallTimeout(store memory.RuntimeStore, timeout time.Duration) memory.RuntimeStore {
@@ -124,63 +134,105 @@ func (s *recallTimeoutStore) Recall(ctx context.Context, request memory.RecallRe
 	recallCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	progress := &recallProgress{}
+	// The worker owns all mutable attribution until it sends done.
+	// On timeout only the immutable identity and returned partials are safe.
+	store := s.RuntimeStore
+	if capped, ok := store.(*cappedMemoryStore); ok {
+		store = capped.RuntimeStore
+	}
+	semantic, _ := store.(*semanticMemory)
+	var engine *localEmbedding
+	if semantic != nil {
+		engine = semantic.engine
+	}
+	o, recallCtx := beginRetrieval(recallCtx, "recall", engine)
+	var initial retrievalObservation
+	if o != nil {
+		initial = *o
+	}
+	progress := &recallProgress{phase: "queue", scanScope: -1}
+	cancelled := func() ([]memory.SearchResult, error) {
+		// Count can be blocked on the same vault lock as the stalled search.
+		// Only read values published by this worker, never the store itself.
+		obs, partial := progress.snapshot()
+		obs.CallID = initial.call
+		obs.TimedOut = errors.Is(recallCtx.Err(), context.DeadlineExceeded)
+		if o != nil {
+			snapshot := initial
+			snapshot.reason = "incomplete"
+			for _, hit := range partial {
+				snapshot.add(hit.Entry.ID, routeSource)
+				snapshot.add(hit.Entry.ID, selectedSource)
+			}
+			snapshot.finish(recallCtx.Err())
+		}
+		s.observe(obs)
+		if err := ctx.Err(); err != nil {
+			return partial, err
+		}
+		return partial, &RecallTimeoutError{Limit: timeout, Phase: obs.TimeoutPhase, Partial: partial}
+	}
+
+	s.initWorkers.Do(func() { s.workers = make(chan struct{}, maxRecallWorkers) })
+	select {
+	case s.workers <- struct{}{}:
+	case <-recallCtx.Done():
+		return cancelled()
+	}
+	if recallCtx.Err() != nil {
+		<-s.workers
+		return cancelled()
+	}
 	progress.setPhase("scan")
-	done := make(chan recallOutcome, 1)
+	done := make(chan recallOutcome)
+	returned := make(chan struct{})
+	defer close(returned)
 	go func() {
+		defer func() { <-s.workers }()
 		outcome := s.runRecall(recallCtx, request, timeout, progress)
+		outcome.obs.CallID = initial.call
 		select {
+		case done <- outcome:
 		case <-recallCtx.Done():
-			// Caller already logged the deadline. Fill phase times the caller
-			// could not see yet, then record the line once.
-			outcome.obs.TimedOut = true
+			// Serialize the late observation after the caller's snapshot.
+			<-returned
+			outcome.obs.TimedOut = errors.Is(recallCtx.Err(), context.DeadlineExceeded)
 			if outcome.obs.TimeoutPhase == "" {
 				outcome.obs.TimeoutPhase = progress.phaseName()
 			}
-			if outcome.obs.Read == 0 {
-				outcome.obs.Read = progress.read()
-			}
-			if outcome.obs.Scan == 0 {
-				outcome.obs.Scan = progress.scan()
-			}
 			s.observe(outcome.obs)
-		default:
 		}
-		done <- outcome
 	}()
 
 	select {
 	case outcome := <-done:
+		if recallCtx.Err() != nil {
+			return cancelled()
+		}
+		if o != nil {
+			for _, hit := range outcome.results {
+				if semantic == nil {
+					o.memoryHit(hit)
+				}
+				o.add(hit.Entry.ID, selectedSource)
+			}
+			o.finish(outcome.err)
+		}
 		s.observe(outcome.obs)
 		return outcome.results, outcome.err
 	case <-recallCtx.Done():
-		// The vault search keeps the lock until it returns and does not look
-		// at ctx. Record the phase the caller is stuck in and return now.
-		phase := progress.phaseName()
-		partial := progress.partial()
-		s.observe(recallObservation{
-			Scan:         progress.scan(),
-			ScanScope:    storeCount(s.RuntimeStore),
-			Graph:        progress.graph(),
-			GraphHits:    progress.graphHits(),
-			Read:         progress.read(),
-			ReadCount:    progress.reads(),
-			Hits:         len(partial),
-			Partial:      len(partial) > 0,
-			TimedOut:     true,
-			TimeoutPhase: phase,
-		})
-		return partial, &RecallTimeoutError{Limit: timeout, Phase: phase, Partial: partial}
+		return cancelled()
 	}
 }
 
 // recallProgress is what the caller can see while runRecall is still inside
 // a phase that does not stop for cancellation.
 type recallProgress struct {
-	mu        sync.Mutex
-	phase     string
-	opened    []memory.SearchResult
+	mu           sync.Mutex
+	phase        string
+	opened       []memory.SearchResult
 	readCount    int
+	scanScope    int
 	scanElapsed  time.Duration
 	graphElapsed time.Duration
 	graphEdges   int
@@ -227,33 +279,6 @@ func (p *recallProgress) setGraph(d time.Duration, hits int) {
 	p.mu.Unlock()
 }
 
-func (p *recallProgress) scan() time.Duration {
-	if p == nil {
-		return 0
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.scanElapsed
-}
-
-func (p *recallProgress) graph() time.Duration {
-	if p == nil {
-		return 0
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.graphElapsed
-}
-
-func (p *recallProgress) graphHits() int {
-	if p == nil {
-		return 0
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.graphEdges
-}
-
 func (p *recallProgress) setRead(d time.Duration) {
 	if p == nil {
 		return
@@ -261,15 +286,6 @@ func (p *recallProgress) setRead(d time.Duration) {
 	p.mu.Lock()
 	p.readElapsed = d
 	p.mu.Unlock()
-}
-
-func (p *recallProgress) read() time.Duration {
-	if p == nil {
-		return 0
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.readElapsed
 }
 
 func (p *recallProgress) setReadCount(n int) {
@@ -290,35 +306,30 @@ func (p *recallProgress) add(result memory.SearchResult) {
 	p.mu.Unlock()
 }
 
-func (p *recallProgress) reads() int {
-	if p == nil {
-		return 0
-	}
+func (p *recallProgress) snapshot() (recallObservation, []memory.SearchResult) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.readCount
-}
-
-func (p *recallProgress) partial() []memory.SearchResult {
-	if p == nil {
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if len(p.opened) == 0 {
-		return nil
-	}
-	out := make([]memory.SearchResult, len(p.opened))
-	copy(out, p.opened)
-	return out
+	return recallObservation{
+		TimeoutPhase: p.phase, ScanScope: p.scanScope, Scan: p.scanElapsed,
+		Graph: p.graphElapsed, GraphHits: p.graphEdges,
+		Read: p.readElapsed, ReadCount: p.readCount,
+		Hits: len(p.opened), Partial: len(p.opened) > 0,
+	}, append([]memory.SearchResult(nil), p.opened...)
 }
 
 // runRecall is the phase sequence. It may outlive the caller when the inner
 // search ignores cancellation. It always records what it measured.
 func (s *recallTimeoutStore) runRecall(ctx context.Context, request memory.RecallRequest, timeout time.Duration, progress *recallProgress) recallOutcome {
-	obs := recallObservation{ScanScope: storeCount(s.RuntimeStore)}
-	if progress != nil {
-		progress.setPhase("scan")
+	obs := recallObservation{ScanScope: -1}
+	if err := ctx.Err(); err != nil {
+		return recallOutcome{obs: obs, err: err}
+	}
+	obs.ScanScope = storeCount(s.RuntimeStore)
+	progress.mu.Lock()
+	progress.scanScope = obs.ScanScope
+	progress.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return recallOutcome{obs: obs, err: err}
 	}
 	started := time.Now()
 	// One search. ScanScope is the vault size it walked. When the caller asked
@@ -327,6 +338,14 @@ func (s *recallTimeoutStore) runRecall(ctx context.Context, request memory.Recal
 	graphOn := request.Options.IncludeGraph && request.Options.GraphDepth > 0
 	if graphOn && progress != nil {
 		progress.setPhase("graph")
+	}
+	// The backend may continue walking entries after the caller has left.
+	// Stop invoking the caller's visibility predicate and discard any decision
+	// that arrived too late, before it can contribute a hit or access count.
+	if allowed := request.Options.EntryFilter; allowed != nil {
+		request.Options.EntryFilter = func(e memory.Entry) bool {
+			return ctx.Err() == nil && allowed(e) && ctx.Err() == nil
+		}
 	}
 	results, err := s.RuntimeStore.Recall(ctx, request)
 	elapsed := time.Since(started)
@@ -361,7 +380,7 @@ func (s *recallTimeoutStore) runRecall(ctx context.Context, request memory.Recal
 				obs.TimedOut = true
 				obs.TimeoutPhase = "read"
 				if len(filled) == 0 {
-					return recallOutcome{results: results, err: &RecallTimeoutError{Limit: timeout, Phase: "read"}, obs: obs}
+					return recallOutcome{err: &RecallTimeoutError{Limit: timeout, Phase: "read"}, obs: obs}
 				}
 				return recallOutcome{results: filled, err: &RecallTimeoutError{Limit: timeout, Phase: "read", Partial: filled}, obs: obs}
 			}
@@ -440,30 +459,6 @@ func countUnfilledRecallHits(results []memory.SearchResult) int {
 	return missing
 }
 
-type recallEntryGetter interface {
-	Get(string) (*memory.Entry, error)
-}
-
-// getRecallEntry stops waiting when ctx ends. A note read that ignores
-// cancellation must not keep the recall in the read phase after the deadline.
-func getRecallEntry(ctx context.Context, getter recallEntryGetter, id string) (*memory.Entry, error) {
-	type got struct {
-		entry *memory.Entry
-		err   error
-	}
-	done := make(chan got, 1)
-	go func() {
-		entry, err := getter.Get(id)
-		done <- got{entry: entry, err: err}
-	}()
-	select {
-	case result := <-done:
-		return result.entry, result.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 func fillRecallEntries(ctx context.Context, store memory.RuntimeStore, results []memory.SearchResult, progress *recallProgress) ([]memory.SearchResult, error) {
 	if store == nil {
 		return results, nil
@@ -477,9 +472,6 @@ func fillRecallEntries(ctx context.Context, store memory.RuntimeStore, results [
 	filled := make([]memory.SearchResult, 0, len(results))
 	for _, result := range results {
 		if err := ctx.Err(); err != nil {
-			if len(filled) == 0 {
-				return results, err
-			}
 			return filled, err
 		}
 		if result.Entry.ID == "" || result.Entry.Content != "" || result.Entry.Path != "" {
@@ -487,11 +479,13 @@ func fillRecallEntries(ctx context.Context, store memory.RuntimeStore, results [
 			progress.add(result)
 			continue
 		}
-		entry, err := getRecallEntry(ctx, getter, result.Entry.ID)
+		// The caller already waits on ctx. Keep the worker slot until Get
+		// returns, and never publish a note that arrived after cancellation.
+		entry, err := getter.Get(result.Entry.ID)
+		if ctx.Err() != nil {
+			return filled, ctx.Err()
+		}
 		if err != nil {
-			if ctx.Err() != nil && len(filled) > 0 {
-				return filled, ctx.Err()
-			}
 			return filled, err
 		}
 		if entry != nil {

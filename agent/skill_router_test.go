@@ -394,8 +394,8 @@ func TestBuildFunctionCallOptionsForInput_ExplicitSkillForcesSkillRead(t *testin
 	if len(opts.Tools) < 2 {
 		t.Fatalf("expected prioritized tools, got %#v", opts.Tools)
 	}
-	if functionToolName(opts.Tools[0]) != "skill_read" {
-		t.Fatalf("expected first tool to be skill_read, got %q", functionToolName(opts.Tools[0]))
+	if functionToolNameFromSchema(opts.Tools[0]) != "skill_read" {
+		t.Fatalf("expected first tool to be skill_read, got %q", functionToolNameFromSchema(opts.Tools[0]))
 	}
 }
 
@@ -438,7 +438,7 @@ func TestConstrainForcedToolChoiceLimitsToolsBeforeSkillRead(t *testing.T) {
 	}
 
 	got := constrainForcedToolChoice(nil, opts)
-	if len(got.Tools) != 1 || functionToolName(got.Tools[0]) != "skill_read" {
+	if len(got.Tools) != 1 || functionToolNameFromSchema(got.Tools[0]) != "skill_read" {
 		t.Fatalf("expected only skill_read before forced call, got %#v", got.Tools)
 	}
 	if forcedToolChoiceName(got.ToolChoice) != "skill_read" {
@@ -478,5 +478,27 @@ func TestConstrainForcedToolChoiceReleasesAfterSkillRead(t *testing.T) {
 	}
 	if len(got.Tools) != 2 {
 		t.Fatalf("expected full tool list after skill_read, got %#v", got.Tools)
+	}
+}
+
+func TestPrioritizeFunctionToolsUsesTrimmedSchemaName(t *testing.T) {
+	schemas := []map[string]any{
+		nil,
+		{"function": "wrong type"},
+		{"function": map[string]any{"name": 42}},
+		{"function": map[string]any{"name": "other"}},
+		{"function": map[string]any{"name": "  skill_read "}},
+	}
+	got := prioritizeFunctionTools(schemas, []string{"skill_read"})
+	if len(got) != len(schemas) {
+		t.Fatalf("lost schemas: %#v", got)
+	}
+	for i, want := range []string{"skill_read", "", "", "", "other"} {
+		if name := functionToolNameFromSchema(got[i]); name != want {
+			t.Errorf("schema %d name = %q, want %q", i, name, want)
+		}
+	}
+	if got[1] != nil || got[2]["function"] != "wrong type" || got[3]["function"].(map[string]any)["name"] != 42 {
+		t.Fatal("unmatched schemas changed order")
 	}
 }

@@ -25,6 +25,7 @@ ParallelSafe: false
 
 | 参数 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
+| `mode` | 否 | `append` | 可选 `append`、`upsert_state`（需要 `state_key`）和 `supersede`（需要 `supersedes` 数组）。[批量替代与错误处理](memory_hygiene.md#同一事实的多个版本)。 |
 | `content` | 是 | 无 | 要保存的稳定事实或可复用笔记。 |
 | `category` | 否 | 自动推断 | 分类，例如 `identity`、`preference`、`project`、`health`、`rule`。 |
 | `tier` | 否 | `medium` | 记忆层级：`short`、`medium`、`long`。提供后覆盖 `long_term` 推导。 |

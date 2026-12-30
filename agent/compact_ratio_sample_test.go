@@ -52,6 +52,16 @@ func representativeLongSession(sess *session.Session) {
 func TestCompactRatioSampleMeasuresRetainedTail(t *testing.T) {
 	a, sess := contextTestAgent(t)
 	representativeLongSession(sess)
+	// End the tool exchange before the latest request. Include the findings
+	// in the visible history even when repeated tool output is projected away.
+	sess.AddMessage("user", "List the findings from the planner checks.")
+	var findings strings.Builder
+	for i := 1; i <= 80; i++ {
+		fmt.Fprintf(&findings, "Check %d confirmed that the planner preserved the active request.\n", i)
+	}
+	sess.AddMessage("assistant", findings.String())
+	const followup = "Review the remaining compact ratio work."
+	sess.AddMessage("user", followup)
 	beforeMessages := sess.GetMessages()
 	before := estimateProviderMessages(a.contextEst, beforeMessages)
 	cfg := a.autoCompactConfig()
@@ -67,6 +77,10 @@ func TestCompactRatioSampleMeasuresRetainedTail(t *testing.T) {
 	}
 	afterAll := estimateProviderMessages(a.contextEst, sess.GetMessages())
 	_, raw, _ := session.CompactSegments(sess.GetMessages())
+	if len(raw) != 1 || raw[0].Content != followup || result.RetainedMessages != 1 ||
+		result.DroppedMessages != len(beforeMessages)-1 || result.PostTokenEstimate >= result.PreTokenEstimate {
+		t.Fatalf("unexpected compact range or request estimates: %+v", result)
+	}
 	tail := estimateProviderMessages(a.contextEst, raw)
 	projected := a.BuildContextPackerSnapshot(context.Background(), sess, TextUserTurnInput("continue the compact ratio fix"))
 	t.Logf("SAMPLE before=%d full_request_pre=%d full_request_post=%d summary_tokens=%d stored_after=%d raw_tail=%d retained_messages=%d dropped=%d projected=%d ratio_vs_before=%.4f tail_ratio=%.4f summary=%q",

@@ -99,8 +99,8 @@ func TestStoryFactsStayOutOfLongTermMemory(t *testing.T) {
 
 	cfg := DefaultLoopConfig()
 	a.applyStoryModePolicy(sess, &cfg, "请把这个事实记到长期记忆：用户喜欢夜航")
-	if !cfg.RestrictTools || !storyNamesContain(cfg.AllowedTools, "remember") {
-		t.Fatalf("explicit save did not open the memory tool: %+v", cfg.AllowedTools)
+	if !cfg.RestrictTools || storyNamesContain(cfg.AllowedTools, "remember") {
+		t.Fatalf("story mode must not open the memory tool: %+v", cfg.AllowedTools)
 	}
 	raw, err := os.ReadFile(filepath.Join(a.sessions.Dir(), sess.ID, storySessionFile))
 	if err != nil {
