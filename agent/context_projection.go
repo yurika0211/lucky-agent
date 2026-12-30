@@ -188,7 +188,7 @@ func (a *Agent) projectToolEvidence(messages []provider.Message) []provider.Mess
 		}
 		// A bounded schema batch is atomic. The total request budget can
 		// still drop the entire call and result; dispatch then revokes it.
-		if msg.Name == "tool_load" && isAppendResult(msg.Content) {
+		if appendReceiptMessage(msg) && isAppendResult(msg.Content) {
 			continue
 		}
 		ref := "\n[Full result: context_history_read action=result tool_call_id=" + msg.ToolCallID + "]"

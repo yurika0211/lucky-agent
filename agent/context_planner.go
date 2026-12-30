@@ -1555,7 +1555,11 @@ func (p *contextPlanner) projectHistoryMessage(msg provider.Message) provider.Me
 	msg = cloneHistoryMessage(msg)
 	msg.Content = artifact.SanitizeHistory(msg.Content)
 	if msg.Role == "tool" {
-		msg.Content = compactToolResultForContext(msg.Name, msg.Content)
+		if msg.Name == appendExecuteName && msg.Status == ToolStatusSchemaQueued && isAppendResult(msg.Content) {
+			msg.Content = appendOmitted
+		} else {
+			msg.Content = compactToolResultForContext(msg.Name, msg.Content)
+		}
 	}
 	return msg
 }

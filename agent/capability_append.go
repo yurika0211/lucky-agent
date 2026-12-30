@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
@@ -42,9 +43,6 @@ func appendExecuteSchema() map[string]any {
 // plugins or generations are currently loaded. Exhaustion and visibility are
 // still checked server-side, and per-turn policy can suppress interfaces.
 func (c *capabilityTurn) appendRoute(a *Agent, base provider.CallOptions) provider.CallOptions {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.offered = map[string]capabilityVersion{}
 	schemas := make([]map[string]any, 0, len(capabilityOperations)+1)
 	for _, name := range append(append([]string{}, capabilityOperations...), appendExecuteName) {
 		if !c.allows(name) {
@@ -157,7 +155,7 @@ func (c *capabilityTurn) appendTarget(a *Agent, id, sessionID string) (capabilit
 // parallel classification, image handling and metrics as a native call. The
 // original provider call ID remains unchanged and its name is restored in the
 // provider-facing result only.
-func (a *Agent) prepareAppendOrNativeCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session) (provider.ToolCall, *toolBlock) {
+func (a *Agent) prepareAppendOrNativeCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session, singleCall bool) (provider.ToolCall, *toolBlock) {
 	if call.Name != appendExecuteName || guard == nil || guard.capabilities == nil || !guard.capabilities.appended {
 		return a.prepareModelToolCall(guard, call, source, sess)
 	}
@@ -174,8 +172,23 @@ func (a *Agent) prepareAppendOrNativeCall(guard *toolExecutionGuard, call provid
 	if sess != nil {
 		sessionID = sess.ID
 	}
+	c.mu.Lock()
+	previous, repeated := c.appendReceipts[call.ID]
+	c.mu.Unlock()
+	if repeated && previous.name == appendExecuteName {
+		return fail("schema preparation already recorded; submit a fresh tool call")
+	}
 	target, ok := c.appendTarget(a, args.ID, sessionID)
 	if !ok {
+		stage := c.appendMissStage(args.ID, sessionID, singleCall)
+		var receipt *toolBlock
+		if singleCall && sessionID == c.session && call.ID != "" {
+			receipt = a.prepareMissingAppendSchema(guard, call.ID, args.ID, source, sess)
+		}
+		logger.Info("append capability not ready", "stage", stage, "schema_prepared", receipt != nil && receipt.schemaQueued)
+		if receipt != nil {
+			return call, receipt
+		}
 		return fail("capability unavailable or changed; load its schema again")
 	}
 	translated := provider.ToolCall{ID: call.ID, Name: target.registered.Name, Arguments: string(args.Arguments)}
@@ -213,6 +226,7 @@ func appendLoadID(ctx context.Context) string {
 // Trust only receipts made in this turn. ID alone is not proof: projection,
 // request fitting or replay can replace a result while retaining its call ID.
 type appendReceipt struct {
+	name     string
 	body     [sha256.Size]byte
 	versions map[string]capabilityVersion
 }
@@ -221,19 +235,24 @@ const maxAppendBatchBytes = 32 << 10
 
 // Called under c.mu. Publish the batch atomically, after checking the byte
 // budget. A repeated load while the schema is in context costs only a status.
-func (c *capabilityTurn) appendBatch(idx capabilityIndex, ids []string, callID string) ([]any, error) {
+func (c *capabilityTurn) appendBatch(idx capabilityIndex, ids []string, callID, name string) ([]any, error) {
 	if callID == "" {
 		return nil, fmt.Errorf("tool_load requires a call ID")
 	}
 	results := make([]any, 0, len(ids))
-	receipt := appendReceipt{versions: make(map[string]capabilityVersion)}
+	receipt := appendReceipt{name: name, versions: make(map[string]capabilityVersion)}
 	for _, id := range ids {
 		entry := idx[id]
 		if old, seen := c.loaded[id]; seen && old == entry.capabilityVersion {
 			results = append(results, map[string]string{"id": id, "status": "already loaded"})
 			continue
 		}
-		results = append(results, appendSchemaResult(entry))
+		item := appendSchemaResult(entry)
+		if name == appendExecuteName {
+			item["executed"] = false
+			item["next"] = "Submit a fresh capability_execute call using this schema."
+		}
+		results = append(results, item)
 		receipt.versions[id] = entry.capabilityVersion
 	}
 	if len(receipt.versions) == 0 {
@@ -263,11 +282,11 @@ func (c *capabilityTurn) publishAppendReady(messages []provider.Message) {
 	c.appendReady = make(map[string]capabilityVersion)
 	if _, sent := c.sent[appendExecuteName]; sent {
 		for _, msg := range messages {
-			if msg.Role != "tool" || msg.Name != "tool_load" {
+			if !appendReceiptMessage(msg) {
 				continue
 			}
 			r, ok := c.appendReceipts[msg.ToolCallID]
-			if !ok || sha256.Sum256([]byte(msg.Content)) != r.body {
+			if !ok || r.name != msg.Name || sha256.Sum256([]byte(msg.Content)) != r.body {
 				continue
 			}
 			for id, v := range r.versions {
@@ -353,7 +372,7 @@ func (c *capabilityTurn) filterAppendHistory(a *Agent, messages []provider.Messa
 	var idx capabilityIndex
 	var out []provider.Message
 	for i, msg := range messages {
-		if msg.Role != "tool" || msg.Name != "tool_load" {
+		if !appendReceiptMessage(msg) {
 			continue
 		}
 		c.mu.Lock()
@@ -362,7 +381,7 @@ func (c *capabilityTurn) filterAppendHistory(a *Agent, messages []provider.Messa
 		if !found && !isAppendResult(msg.Content) {
 			continue
 		}
-		valid := found && sha256.Sum256([]byte(msg.Content)) == r.body
+		valid := found && r.name == msg.Name && sha256.Sum256([]byte(msg.Content)) == r.body
 		if valid {
 			if idx == nil {
 				idx = c.index(a)
@@ -385,4 +404,88 @@ func (c *capabilityTurn) filterAppendHistory(a *Agent, messages []provider.Messa
 		return out
 	}
 	return messages
+}
+
+func appendReceiptMessage(msg provider.Message) bool {
+	return msg.Role == "tool" && (msg.Name == "tool_load" || msg.Name == appendExecuteName && msg.Status == ToolStatusSchemaQueued)
+}
+
+// Called only for a missing typed ID in a single-call response. Never pass the
+// original arguments to a hook or handler, and never promote readiness here.
+func (a *Agent) prepareMissingAppendSchema(guard *toolExecutionGuard, callID, id, source string, sess *session.Session) *toolBlock {
+	c := guard.capabilities
+	name := strings.TrimPrefix(id, "tool:")
+	c.mu.Lock()
+	version, offered := c.recoverySent[name]
+	c.mu.Unlock()
+	if !offered {
+		return nil
+	}
+	for _, op := range []string{"capability_find", "tool_load"} {
+		if !c.allows(op) {
+			return nil
+		}
+		// Honor the same model guards and pre-hooks as an explicit lookup/load.
+		fields := map[string]any{"ids": []string{id}}
+		if op == "capability_find" {
+			fields = map[string]any{"type": "tool", "query": name}
+		}
+		raw, _ := json.Marshal(fields)
+		call := provider.ToolCall{ID: callID, Name: op, Arguments: string(raw)}
+		prepared, denial := a.prepareModelToolCall(guard, call, source, sess)
+		if denial != nil || prepared.Arguments != call.Arguments {
+			return nil
+		}
+	}
+	idx := c.index(a)
+	e, ok := idx[id]
+	if !ok || e.capabilityVersion != version || e.registered == nil || e.registered.HiddenFromModel || e.ephemeral != nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, old := c.appendReceipts[callID]; old {
+		return nil
+	}
+	if old, seen := c.seen[id]; seen && old != version {
+		return nil
+	}
+	if _, loaded := c.loaded[id]; loaded {
+		return nil
+	}
+	if _, tried := c.recovered[name]; tried || len(c.recovered) >= maxAutomaticToolRecoveries || c.loadsUsed >= maxLoadCalls || c.searchesUsed >= maxFindCalls || c.mcp.inFlight(name) || c.mcp.unresolved(name) {
+		return nil
+	}
+	if c.recovered == nil {
+		c.recovered = map[string]struct{}{}
+	}
+	c.recovered[name] = struct{}{}
+	c.loadsUsed++
+	items, err := c.appendBatch(idx, []string{id}, callID, appendExecuteName)
+	if err != nil {
+		return blockTool("Error: " + err.Error())
+	}
+	body, _ := json.Marshal(items) // appendBatch has already validated and hashed this exact result.
+	return &toolBlock{reason: string(body), schemaQueued: true}
+}
+
+// Only report facts from this turn. A missing ID may be hidden or unknown.
+func (c *capabilityTurn) appendMissStage(id, sessionID string, single bool) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sessionID != c.session {
+		return "session_mismatch"
+	}
+	if _, ok := c.appendReady[id]; ok {
+		return "ready_generation_unavailable"
+	}
+	if !single {
+		return "unready_in_batch"
+	}
+	for _, r := range c.appendReceipts {
+		if _, ok := r.versions[id]; ok {
+			return "receipt_not_in_request"
+		}
+	}
+	return "no_current_receipt"
 }

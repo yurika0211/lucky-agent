@@ -27,13 +27,19 @@ func TestCapabilityAppendResponsesWire(t *testing.T) {
 	for _, appendMode := range []bool{false, true} {
 		for _, chat := range []bool{false, true} {
 			t.Run(fmt.Sprintf("append=%v/chat=%v", appendMode, chat), func(t *testing.T) {
-				runCapabilityResponsesWire(t, appendMode, chat)
+				runCapabilityResponsesWire(t, appendMode, chat, "discover")
 			})
 		}
 	}
 }
 
-func runCapabilityResponsesWire(t *testing.T, appendMode, chat bool) {
+func TestAppendExactWire(t *testing.T) {
+	for _, path := range []string{"exact_load", "cold_execute"} {
+		t.Run(path, func(t *testing.T) { runCapabilityResponsesWire(t, true, false, path) })
+	}
+}
+
+func runCapabilityResponsesWire(t *testing.T, appendMode, chat bool, path string) {
 	t.Helper()
 	t.Setenv(capabilityRoutingEnv, "true")
 	t.Setenv(appendModeEnv, fmt.Sprint(appendMode))
@@ -76,6 +82,15 @@ func runCapabilityResponsesWire(t *testing.T, appendMode, chat bool) {
 		{ID: "load", Name: "tool_load", Arguments: `{"ids":["tool:wire_mail_read"]}`},
 		action,
 	}
+	switch path {
+	case "exact_load":
+		steps = steps[1:]
+	case "cold_execute":
+		probe := action
+		probe.ID = "prepare"
+		probe.Arguments = `{"id":"tool:wire_mail_read","arguments":{"folder":"must-never-execute"}}`
+		steps = append([]provider.ToolCall{probe}, steps...)
+	}
 	prompt, profile, wantExecuted := "请查询这份记录。", "tool_task", 1
 	if chat {
 		prompt, profile, wantExecuted = "你好", "chat", 0
@@ -109,6 +124,11 @@ func runCapabilityResponsesWire(t *testing.T, appendMode, chat bool) {
 		}
 		req.body = body
 		turn := len(requests)
+		// A scripted client learns from the actual receipt. On the old
+		// implementation it must discover and load before submitting a fresh call.
+		if path == "cold_execute" && turn == 1 && bytes.Contains(req.Input, []byte("ready on next model request")) {
+			steps = []provider.ToolCall{steps[0], action}
+		}
 		requests = append(requests, req)
 		if turn >= len(steps) {
 			io.WriteString(w, `{"status":"completed","output_text":"done"}`)
@@ -191,7 +211,7 @@ func runCapabilityResponsesWire(t *testing.T, appendMode, chat bool) {
 			if call.Type != "function_call" || call.Name != prior.Name || call.CallID != prior.ID || output.Type != "function_call_output" || output.CallID != prior.ID {
 				t.Fatalf("request %d lost call/result identity for %s", i, prior.Name)
 			}
-			if prior.Name == "tool_load" && appendMode {
+			if (prior.Name == "tool_load" || prior.ID == "prepare" && len(steps) == 2) && appendMode {
 				var loaded []struct {
 					ID, Dispatch string
 					Schema       json.RawMessage
@@ -212,4 +232,8 @@ func runCapabilityResponsesWire(t *testing.T, appendMode, chat bool) {
 		t.Logf("request=%d input_at=%d tools_at=%d tools=%v tools_sha256=%x tools_bytes=%d body_bytes=%d common_body_prefix_bytes=%d estimated_body_tokens=%d", i, bytes.Index(req.body, req.Input), bytes.Index(req.body, req.Tools), names, sha256.Sum256(req.Tools), len(req.Tools), len(req.body), prefix, tokens)
 	}
 	t.Logf("history_bytes=%d total_body_bytes=%d total_estimated_body_tokens=%d stable_tool_transitions=%d/%d extra_classifier_calls=%d extra_classifier_bytes=%d", len(history), totalBytes, totalTokens, stableTransitions, len(requests)-1, classifierCalls, classifierBytes)
+	if path == "cold_execute" && len(requests) != 3 {
+		t.Fatalf("cold execute took %d requests, want 3", len(requests))
+	}
+
 }

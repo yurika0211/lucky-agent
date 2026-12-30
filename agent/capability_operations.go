@@ -186,7 +186,7 @@ func (c *capabilityTurn) load(idx capabilityIndex, kind string, args capabilityA
 	}
 	if c.appended && kind == "tool" {
 		defer c.mu.Unlock()
-		return c.appendBatch(idx, batch, args.callID)
+		return c.appendBatch(idx, batch, args.callID, "tool_load")
 	}
 	c.mu.Unlock()
 	results := []any{}
