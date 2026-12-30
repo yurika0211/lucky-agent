@@ -126,17 +126,8 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	if est == nil {
 		est = contextx.NewTokenEstimator(4096)
 	}
-	keepTokens := a.compactSettings().KeepTokens
-	if opts.TargetTailTokens > 0 && opts.TargetTailTokens < keepTokens {
-		keepTokens = opts.TargetTailTokens
-	}
 	historyTokens := estimateProviderMessages(est, raw)
-	if keepTokens >= historyTokens && historyTokens > 1 {
-		keepTokens = historyTokens / 2
-		if keepTokens < 1 {
-			keepTokens = 1
-		}
-	}
+	keepTokens := compactTailBudget(a.compactSettings().KeepTokens, opts.TargetTailTokens, historyTokens)
 	compactInput, retained := selectCompactSegmentInput(raw, est, opts.RetainRecentTurns, keepTokens)
 	if !compactCutIsExchange(retained) {
 		return nil, fmt.Errorf("compact session: cut landed on a tool result")
@@ -355,29 +346,26 @@ func (a *Agent) compactSessionWithProvider(ctx context.Context, sess *session.Se
 	return result, nil
 }
 
-func selectCompactSegmentInput(raw []provider.Message, est *contextx.TokenEstimator, retainTurns, targetTailTokens int) ([]provider.Message, []provider.Message) {
-	input, tail := compactlib.SelectInput(toCompactMessages(raw), compactEstimator(est), retainTurns, targetTailTokens)
-	if len(raw) == 0 {
-		return nil, nil
+func compactTailBudget(keepTokens, targetTailTokens, historyTokens int) int {
+	if targetTailTokens > 0 && targetTailTokens < keepTokens {
+		keepTokens = targetTailTokens
 	}
-	compacted := append([]provider.Message(nil), raw[:len(input)]...)
-	retained := append([]provider.Message(nil), raw[len(raw)-len(tail):]...)
-	return moveCompactCutToExchange(compacted, retained)
+	if keepTokens >= historyTokens && historyTokens > 1 {
+		return historyTokens / 2
+	}
+	return keepTokens
 }
 
-// moveCompactCutToExchange walks a tool-result cut back onto the user or
-// assistant message that owns it. compact_keep_tokens wins over retain turns
-// because the caller already folded that choice into targetTailTokens.
-func moveCompactCutToExchange(compacted, retained []provider.Message) ([]provider.Message, []provider.Message) {
-	for len(retained) > 0 && !compactCutIsExchange(retained) {
-		last := compacted[len(compacted)-1]
-		compacted = compacted[:len(compacted)-1]
-		retained = append([]provider.Message{last}, retained...)
-		if len(compacted) == 0 {
-			break
-		}
+func selectCompactSegmentInput(raw []provider.Message, est *contextx.TokenEstimator, retainTurns, targetTailTokens int) ([]provider.Message, []provider.Message) {
+	input, _ := compactlib.SelectInput(toCompactMessages(raw), compactEstimator(est), retainTurns, targetTailTokens)
+	// Walk back to the message owning a run of tool results before copying
+	// either slice. An orphaned result has no owner: leave it for the caller's
+	// invalid-exchange check instead of indexing before the first message.
+	cut := len(input)
+	for cut > 0 && !compactCutIsExchange(raw[cut:]) {
+		cut--
 	}
-	return compacted, retained
+	return append([]provider.Message(nil), raw[:cut]...), append([]provider.Message(nil), raw[cut:]...)
 }
 
 func (a *Agent) generateCompactSummary(ctx context.Context, messages []provider.Message) (string, string, error) {

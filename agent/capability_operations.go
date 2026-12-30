@@ -42,11 +42,12 @@ func capabilitySchema(name string) map[string]any {
 }
 
 type capabilityArgs struct {
-	Query string   `json:"query"`
-	Kind  string   `json:"type"`
-	Limit *int     `json:"limit"`
-	IDs   []string `json:"ids"`
-	Scope string   `json:"capability_scope"`
+	callID string   // from ordered dispatch only, never populated by model JSON
+	Query  string   `json:"query"`
+	Kind   string   `json:"type"`
+	Limit  *int     `json:"limit"`
+	IDs    []string `json:"ids"`
+	Scope  string   `json:"capability_scope"`
 }
 
 func (c *capabilityTurn) find(ctx context.Context, a *Agent, idx capabilityIndex, args capabilityArgs) (any, error) {
@@ -101,7 +102,11 @@ func (c *capabilityTurn) find(ctx context.Context, a *Agent, idx capabilityIndex
 		c.seen[entry.ID] = entry.capabilityVersion
 		version, loaded := c.loaded[entry.ID]
 		if entry.Kind == "tool" {
-			version, loaded = c.sent[entry.name]
+			if c.appended {
+				version, loaded = c.appendReady[entry.ID]
+			} else {
+				version, loaded = c.sent[entry.name]
+			}
 		}
 		entry.Loaded = loaded && version == entry.capabilityVersion
 		results = append(results, entry.capabilityDescriptor)
@@ -179,6 +184,10 @@ func (c *capabilityTurn) load(idx capabilityIndex, kind string, args capabilityA
 			batch = append(batch, id)
 		}
 	}
+	if c.appended && kind == "tool" {
+		defer c.mu.Unlock()
+		return c.appendBatch(idx, batch, args.callID)
+	}
 	c.mu.Unlock()
 	results := []any{}
 	for _, id := range batch {
@@ -230,16 +239,20 @@ func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name
 	if sess != nil {
 		sessionID = sess.ID
 	}
-	if c == nil || !c.allows(name) || sessionID != c.session || !isCapabilityOperation(name) {
+	if c == nil || !c.allows(name) || sessionID != c.session || !c.isOperation(name) {
 		return out, fmt.Errorf("capability unavailable in this turn")
 	}
 	if msg, blocked := c.checkCall(a, name); blocked {
 		return out, fmt.Errorf("%s", msg)
 	}
+	if name == appendExecuteName {
+		return out, fmt.Errorf("capability_execute must pass the guarded model execution boundary")
+	}
 	var args capabilityArgs
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
 		return out, fmt.Errorf("invalid capability arguments")
 	}
+	args.callID = appendLoadID(ctx)
 	idx := c.index(a)
 	var value any
 	if name == "capability_find" {
@@ -253,9 +266,9 @@ func (a *Agent) runCapability(ctx context.Context, policy pluginCallPolicy, name
 			guard := configuredTurnToolGuard(policy.UserRequest, cfg)
 			raw, _ := json.Marshal(map[string]any{"action": "read", "name": skill, "detail": "full", "format": "text", "include_tools": false, "include_commands": false})
 			call := provider.ToolCall{Name: "skill_read", Arguments: string(raw)}
-			prepared, msg, blocked := a.prepareModelToolCall(guard, call, source, sess)
-			if blocked {
-				return "", fmt.Errorf("skill_read denied: %s", msg)
+			prepared, denial := a.prepareModelToolCall(guard, call, source, sess)
+			if denial != nil {
+				return "", fmt.Errorf("skill_read denied: %s", denial.reason)
 			}
 			if prepared.Arguments != call.Arguments {
 				return "", fmt.Errorf("skill_read arguments changed; request a direct read")

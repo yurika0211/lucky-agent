@@ -72,46 +72,68 @@ func (a *Agent) filterRegisteredSchemas(opts provider.CallOptions, sessionID str
 	return opts
 }
 
+type toolBlock struct {
+	reason       string
+	schemaQueued bool
+}
+
+func blockTool(reason string) *toolBlock { return &toolBlock{reason: reason} }
+
+func (b *toolBlock) message() (string, bool) {
+	if b == nil {
+		return "", false
+	}
+	return b.reason, true
+}
+
 // Both paths resolve model aliases to the policy name and recheck rewritten
 // arguments. Preserve the original name for provider tool-result pairing.
-func (a *Agent) prepareModelToolCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session) (provider.ToolCall, string, bool) {
+func (a *Agent) prepareModelToolCall(guard *toolExecutionGuard, call provider.ToolCall, source string, sess *session.Session) (provider.ToolCall, *toolBlock) {
 	sessionID := ""
 	if sess != nil {
 		sessionID = sess.ID
 	}
 	canonical := call
 	canonical.Name = a.canonicalToolName(call.Name)
-	msg, blocked := a.modelCallBlocked(guard, canonical, sessionID)
-	if blocked || !a.hooks.Enabled() {
-		return call, msg, blocked
+	denial := a.modelCallBlock(guard, canonical, sessionID, call.Name)
+	if denial != nil || !a.hooks.Enabled() {
+		return call, denial
 	}
 	args, blocked, msg := a.hooks.RunPre(canonical.Name, call.Arguments, source, sessionID)
 	if blocked {
-		return call, msg, true
+		return call, blockTool(msg)
 	}
 	call.Arguments, canonical.Arguments = args, args
-	msg, blocked = a.modelCallBlocked(guard, canonical, sessionID)
-	return call, msg, blocked
+	return call, a.modelCallBlock(guard, canonical, sessionID)
 }
 
 // Apply visibility only at the model boundary. Aggregate tools can still call
 // their internal implementations through the registry.
-func (a *Agent) modelCallBlocked(guard *toolExecutionGuard, call provider.ToolCall, sessionID string) (string, bool) {
+func (a *Agent) modelCallBlocked(guard *toolExecutionGuard, call provider.ToolCall, sessionID string, rawModelName ...string) (string, bool) {
+	return a.modelCallBlock(guard, call, sessionID, rawModelName...).message()
+}
+
+func (a *Agent) modelCallBlock(guard *toolExecutionGuard, call provider.ToolCall, sessionID string, rawModelName ...string) *toolBlock {
 	if guard != nil && guard.capabilities != nil {
-		if msg, blocked := guard.capabilities.checkCall(a, call.Name); blocked {
-			return msg, true
+		// Only the currently owning session can request a schema repair.
+		// Revalidating after hooks or approval must never queue a new load.
+		if guard.capabilities.session != sessionID {
+			rawModelName = nil
+		}
+		if denial := guard.capabilities.checkModelCall(a, call.Name, rawModelName...); denial != nil {
+			return denial
 		}
 	}
 	if msg, blocked := guard.blockMessage(call); blocked {
-		return msg, true
+		return blockTool(msg)
 	}
 	if a != nil && a.tools != nil {
 		if _, ok := a.tools.Get(call.Name); (ok && !modelToolVisible(a.tools, call.Name)) || (!ok && isTemporaryToolName(call.Name)) {
 			if _, local := a.scopedSchemas(sessionID)[call.Name]; local {
-				return "", false
+				return nil
 			}
-			return "Error: tool denied by model visibility policy", true
+			return blockTool("Error: tool denied by model visibility policy")
 		}
 	}
-	return "", false
+	return nil
 }

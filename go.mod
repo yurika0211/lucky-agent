@@ -3,8 +3,10 @@ module github.com/yurika0211/lucky-agent
 go 1.25.0
 
 require (
-	github.com/yurika0211/luckyagent-app v0.4.25-0.20261227165409-dd2a27c86e8d
-	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261227164109-1b8f7ad157e1
+	github.com/yurika0211/luckyagent-app v0.4.25-0.20261229151717-9d0701068258
+	github.com/yurika0211/luckyagent-plugins v0.1.1-0.20261229124203-d54fc65cb151
+	github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261229124246-e31522512370
+	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229154407-e44a0d1a37c9
 )
 
 require (
@@ -53,13 +55,11 @@ require (
 	github.com/ugorji/go/codec v1.3.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.3.5 // indirect
-	github.com/yurika0211/aestus v0.1.2-0.20261227152906-e397dd54cf06 // indirect
-	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261227165516-f3c7ea95a627 // indirect
-	github.com/yurika0211/luckyagent-api v0.2.9-0.20261227152858-5404c84a148a // indirect
+	github.com/yurika0211/aestus v0.1.2-0.20261227180535-bbeaeca15867 // indirect
+	github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261229151057-5885ffbe2e7b // indirect
+	github.com/yurika0211/luckyagent-api v0.2.9-0.20261229104158-ab4449e9039d // indirect
 	github.com/yurika0211/luckyagent-gateway v0.2.5-0.20261227164113-0cf4b3a0820d // indirect
-	github.com/yurika0211/luckyagent-orchestrator v0.1.5-0.20261227152715-2db236aa2343 // indirect
-	github.com/yurika0211/luckyagent-plugins v0.1.1-0.20261227152742-9560c903dee7 // indirect
-	github.com/yurika0211/luckyagent-tools v0.2.14-0.20261227164618-32d62d54b9f1 // indirect
+	github.com/yurika0211/luckyagent-orchestrator v0.1.5-0.20261229113918-188e627d960b // indirect
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel v1.43.0 // indirect

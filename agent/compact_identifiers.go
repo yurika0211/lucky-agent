@@ -169,6 +169,9 @@ func preferCompactIdentifiers(identifiers []string, clipped map[string]bool) []s
 			return 5
 		}
 	}
+	if len(identifiers) > maxCompactIdentifiers {
+		identifiers = balanceCompactEvidence(identifiers, rank)
+	}
 	sort.SliceStable(identifiers, func(i, j int) bool {
 		left, right := rank(identifiers[i]), rank(identifiers[j])
 		if left != right {
@@ -180,6 +183,38 @@ func preferCompactIdentifiers(identifiers []string, clipped map[string]bool) []s
 		identifiers = identifiers[:maxCompactIdentifiers]
 	}
 	return identifiers
+}
+
+// balanceCompactEvidence prevents a burst of complete errors from excluding
+// every location and command. Share slots among the four complete ranks,
+// starting with the newest distinct entries. The caller sorts for display.
+func balanceCompactEvidence(ids []string, rank func(string) int) []string {
+	var groups [4][]string
+	for i := len(ids) - 1; i >= 0; i-- {
+		r := rank(ids[i])
+		if r < len(groups) && len(groups[r]) < maxCompactIdentifiers {
+			groups[r] = append(groups[r], ids[i])
+		}
+	}
+	selected := make([]string, 0, maxCompactIdentifiers)
+	for offset := 0; offset < maxCompactIdentifiers; offset++ {
+		before := len(selected)
+		for _, group := range groups {
+			if offset >= len(group) {
+				continue
+			}
+			selected = append(selected, group[offset])
+			if len(selected) == maxCompactIdentifiers {
+				return selected
+			}
+		}
+		if len(selected) == before {
+			break
+		}
+	}
+	// All complete evidence fits. Use the original priority rules
+	// to fill spare slots with clipped diagnostics and measurements.
+	return ids
 }
 
 // Identifiers are exact evidence: changing path or command-flag case can name

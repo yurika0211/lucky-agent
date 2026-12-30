@@ -74,15 +74,7 @@ func (a *Agent) maybeAutoCompactSessionWithProvider(ctx context.Context, sess *s
 	}
 	cfg := a.autoCompactConfig()
 	maxTokens := a.contextInputLimit()
-	targetRatio := cfg.AutoCompactTargetRatio
-	if targetRatio <= 0 || targetRatio >= cfg.AutoCompactThreshold {
-		targetRatio = 0.50
-	}
-	targetTailTokens := int(float64(maxTokens) * targetRatio)
-	targetTailTokens -= cfg.AutoCompactReservedSummaryTokens
-	if targetTailTokens <= 0 {
-		targetTailTokens = 1
-	}
+	targetTailTokens := autoCompactTargetTailTokens(cfg, maxTokens)
 	// Prefer a full summarizer budget over a nearly-expired turn deadline.
 	// Explicit cancel still fails fast inside the compaction engine.
 	compactCtx := ctx
@@ -234,6 +226,19 @@ func (a *Agent) shouldAutoCompactSession(sess *session.Session, routingText stri
 	return float64(estimated)/float64(maxTokens) >= threshold
 }
 
+func autoCompactTargetTailTokens(cfg config.ContextConfig, maxTokens int) int {
+	targetRatio := cfg.AutoCompactTargetRatio
+	if targetRatio <= 0 || targetRatio >= cfg.AutoCompactThreshold {
+		targetRatio = 0.50
+	}
+	targetTailTokens := int(float64(maxTokens) * targetRatio)
+	targetTailTokens -= cfg.AutoCompactReservedSummaryTokens
+	if targetTailTokens <= 0 {
+		targetTailTokens = 1
+	}
+	return targetTailTokens
+}
+
 func (a *Agent) maybeOfferCompactPrecompute(ctx context.Context, sess *session.Session, routingText string, ephemeral bool, turnProvider providerSnapshot) {
 	if a == nil || sess == nil || ephemeral || !turnProvider.valid() ||
 		a.autoCompactBlocked(sess.ID) || a.autoCompactNoBenefitCooling(sess.ID) {
@@ -243,11 +248,28 @@ func (a *Agent) maybeOfferCompactPrecompute(ctx context.Context, sess *session.S
 	if len(raw) == 0 {
 		return
 	}
-	est := a.contextEst
-	estimated := estimateProviderMessages(est, append(append([]provider.Message{}, raw...), provider.Message{Role: "user", Content: routingText}))
+	settings := a.compactSettings()
+	if !settings.Background || a.contextEst == nil {
+		return
+	}
+	// The caller has not persisted the incoming user message yet. Account for
+	// that turn when projecting the next cut, but never summarize the new text.
+	projected := append(append([]provider.Message{}, raw...), provider.Message{Role: "user", Content: routingText})
+	estimated := estimateProviderMessages(a.contextEst, projected)
 	ceiling := a.contextInputLimit()
-	anchor := compactAnchor(raw)
-	a.maybeStartCompactPrecompute(ctx, sess.ID, anchor, estimated, ceiling, raw, turnProvider)
+	if !settings.inPrecomputeWindow(estimated, ceiling) {
+		return
+	}
+	cfg := a.autoCompactConfig()
+	keep := compactTailBudget(settings.KeepTokens, autoCompactTargetTailTokens(cfg, ceiling), estimated)
+	prefix, tail := selectCompactSegmentInput(projected, a.contextEst, cfg.AutoCompactRetainTurns, keep)
+	if len(prefix) == 0 || len(prefix) > len(raw) || !compactCutIsExchange(tail) {
+		return
+	}
+	// A changed cut after a large response or more tool calls will still
+	// fail the normal exact fingerprint check at consumption time.
+	messages := raw[:len(prefix)]
+	a.maybeStartCompactPrecompute(ctx, sess.ID, compactAnchor(messages), estimated, ceiling, messages, turnProvider)
 }
 
 func (a *Agent) autoCompactConfig() config.ContextConfig {

@@ -82,6 +82,9 @@ func pendingToAPI(p hitl.Pending) tool.PendingApproval {
 		{ID: "deny", Label: "拒绝", Kind: "deny"},
 		{ID: "cancel", Label: "取消", Kind: "cancel"},
 	}
+	if p.Kind == hitlKindApproval && p.Action == credentialAction {
+		opts = []tool.ApprovalOption{{ID: "allow", Label: "只允许本次", Kind: "allow_once"}, {ID: "allow_session", Label: "允许当前会话", Kind: "allow_session"}, {ID: "allow_always", Label: "始终允许此类操作", Kind: "allow_always"}, {ID: "deny", Label: "拒绝", Kind: "deny"}}
+	}
 	switch p.Kind {
 	case hitlKindInput:
 		opts = []tool.ApprovalOption{

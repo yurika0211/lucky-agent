@@ -220,6 +220,15 @@ func TestCapabilityPermissionsAndReload(t *testing.T) {
 }
 
 func TestCapabilitySkillAndPlugin(t *testing.T) {
+	for _, mode := range []string{"false", "true"} {
+		t.Run("append="+mode, func(t *testing.T) {
+			t.Setenv(appendModeEnv, mode)
+			testCapabilitySkillAndPlugin(t)
+		})
+	}
+}
+
+func testCapabilitySkillAndPlugin(t *testing.T) {
 	a, p := routingFixture(1)
 	a.gateway = tool.NewGateway(a.tools)
 	var reads int
@@ -279,7 +288,16 @@ func TestCapabilitySkillAndPlugin(t *testing.T) {
 			t.Fatalf("unexpected %s", id)
 		}
 	}
+	firstDigest := appendSchemaDigest(p.opts.Tools)
 	a.plugins = newPluginRuntime()
+	if cfg.capabilities.appended {
+		if _, err := a.chatLoopIteration(context.Background(), nil, opts, false, cfg.turn.Provider); err != nil {
+			t.Fatal(err)
+		}
+		if digest := appendSchemaDigest(p.opts.Tools); digest == "" || digest != firstDigest {
+			t.Fatal("skill/plugin churn changed provider schemas")
+		}
+	}
 	if _, err := a.runCapability(context.Background(), policy, "plugin_load", `{"ids":["plugin:demo"]}`, true, nil, "cli"); err == nil {
 		t.Fatal("unloaded plugin still visible")
 	}

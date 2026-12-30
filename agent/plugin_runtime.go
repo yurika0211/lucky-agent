@@ -14,6 +14,7 @@ import (
 
 	plugins "github.com/yurika0211/luckyagent-plugins"
 	"github.com/yurika0211/luckyagent-runtime/config"
+	"github.com/yurika0211/luckyagent-runtime/credentials"
 	"github.com/yurika0211/luckyagent-runtime/hook"
 	"github.com/yurika0211/luckyagent-runtime/logger"
 	"github.com/yurika0211/luckyagent-runtime/mcpclient"
@@ -38,6 +39,7 @@ type pluginContextKey struct{}
 // hooks or MCP servers, and entry points other than RunLoopWithSessionInput
 // read the current generation.
 type pluginRuntime struct {
+	grants   map[string]credentials.PluginGrant
 	bundles  []*plugins.Bundle
 	commands map[string]plugins.Prompt
 	agents   map[string]plugins.Prompt
@@ -54,7 +56,7 @@ type pluginRuntime struct {
 }
 
 func newPluginRuntime() *pluginRuntime {
-	return &pluginRuntime{commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}, mcpServers: map[string]mcpclient.ServerConfig{}}
+	return &pluginRuntime{grants: map[string]credentials.PluginGrant{}, commands: map[string]plugins.Prompt{}, agents: map[string]plugins.Prompt{}, trusted: map[string]bool{}, mcpServers: map[string]mcpclient.ServerConfig{}}
 }
 
 func (a *Agent) currentPlugins() *pluginRuntime {
@@ -165,8 +167,8 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 	// The fingerprint is taken before reading so a change that lands while
 	// loading is still seen as newer than this generation by the watcher.
 	runtime := newPluginRuntime()
-	runtime.digest = pluginIndexFingerprint(root)
-	mgr, err := plugins.NewManager(root)
+	runtime.digest = hostPluginFingerprint(a.cfg.HomeDir())
+	mgr, err := plugins.OpenHostManager(a.cfg.HomeDir())
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +212,32 @@ func (a *Agent) loadPluginGeneration() (*pluginRuntime, error) {
 			skills = append(skills, info)
 		}
 		if item.Entry.Trusted {
+			if bundle.Manifest.Credential != nil {
+				grant := installedGrant(item)
+				if grant.IsGoogleOAuth() {
+					for name, spec := range googleManagedTools {
+						if spec.plugin == grant.Name {
+							runtime.grants[name] = grant
+						}
+					}
+				} else if grant.IsTencentMap() {
+					for name := range tencentMapSpecs {
+						runtime.grants[name] = grant
+					}
+				} else if grant.IsNetEaseMail() {
+					for name := range neteaseMailSpecs {
+						runtime.grants[name] = grant
+					}
+				} else {
+					runtime.grants[pluginStatusName(item.Entry.Name)] = grant
+				}
+			}
 			for name, server := range bundle.MCPServers {
+				// A bundle is not an authority to select an arbitrary host secret.
+				// Host-configured HTTP MCP remains separate from plugin contributions.
+				if server.CredentialRef != "" {
+					continue
+				}
 				runtime.mcpServers[pluginResourceName(bundle.Manifest.Name+"."+name)] = mcpclient.ServerConfig{Transport: server.Transport, URL: server.URL, Command: server.Command, Args: server.Args, Env: server.Env, CWD: server.CWD, CredentialRef: server.CredentialRef, TimeoutSeconds: server.TimeoutSeconds, Disabled: server.Disabled}
 			}
 		}
@@ -383,6 +410,23 @@ func (a *Agent) registerPluginTools() error {
 		return nil
 	}
 	var tools []*tool.Tool
+	var operations []string
+	for name := range generation.grants {
+		operations = append(operations, name)
+	}
+	sort.Strings(operations)
+	for _, name := range operations {
+		grant := generation.grants[name]
+		if grant.IsGoogleOAuth() {
+			tools = append(tools, a.googleManagedTool(name, grant))
+		} else if grant.IsTencentMap() {
+			tools = append(tools, a.tencentMapTool(name, grant))
+		} else if grant.IsNetEaseMail() {
+			tools = append(tools, a.neteaseMailTool(name, grant))
+		} else {
+			tools = append(tools, a.pluginStatus(grant))
+		}
+	}
 	for _, skill := range generation.skills {
 		for _, definition := range skill.Tools {
 			handler, err := a.pluginSkillHandler(skill, definition)

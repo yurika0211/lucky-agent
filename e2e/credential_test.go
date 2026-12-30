@@ -79,6 +79,32 @@ def submit(profile, *args):
         os.close(slave)
 
 submit(sample, "add", "agenda", "--kind", "managed_http", "--scope", "work")
+requirement = dict(kind="managed_http", service="calendar", purpose="events",
+                   permission="http.read_status", field="access_token", scope="work")
+for name in ("demo", "second"):
+    plugin = pathlib.Path(name + "-plugin")
+    plugin.mkdir()
+    (plugin / "plugin.json").write_text(json.dumps(dict(
+        name=name, version="1.0.0", credential_requirement=requirement)))
+    subprocess.check_output([binary, "plugin", "install", str(plugin.resolve()), "--trust"],
+                            stderr=subprocess.STDOUT, timeout=15)
+
+def inspect(name="demo"):
+    data = run("binding", name)
+    assert b"PRIVATE" not in data
+    return next(json.loads(line) for line in data.decode().splitlines() if line.startswith('{') and 'requirement' in line)
+info = inspect()
+assert not info["bound"] and info["state"] == "unbound"
+args = ["bind", "demo", "agenda", "--scope", "work", "--digest", info["requirement"]["digest"]]
+assert subprocess.run([binary, "credential", *args], capture_output=True, timeout=10).returncode != 0
+run(*args, "--confirm")
+run("bind", "second", "agenda", "--scope", "work", "--digest",
+    inspect("second")["requirement"]["digest"], "--confirm")
+assert inspect()["bound"] and inspect()["state"] == "active"
+run("unbind", "demo")
+assert inspect("second")["bound"]
+assert not inspect()["bound"] and inspect()["state"] == "revoked" and b"agenda" in run("list")
+assert b"PRIVATE" not in run("rules")
 profile = dict(recipe=sample["recipe"], authorization_endpoint="https://auth.example.com/authorize",
                oauth={key: sample["oauth"][key] for key in ("provider","issuer","client_id","scope","token_endpoint")})
 submit(profile, "login", "agenda")
@@ -88,6 +114,9 @@ remote = subprocess.run([binary, "credential", "revoke", "agenda", "--remote"], 
 assert remote.returncode != 0 and b"local access revoked" in remote.stdout + remote.stderr
 run("revoke", "agenda")
 assert b"revoked" in run("list")
+second = inspect("second")
+assert second["state"] == "active" and not second["bound"]
+assert inspect()["state"] == "revoked"
 assert all(b"PRIVATE_" not in f.read_bytes() for f in pathlib.Path(".").rglob("*") if f.is_file())
 run("remove", "agenda")
 assert b"agenda" not in run("list")

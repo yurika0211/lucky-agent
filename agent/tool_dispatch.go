@@ -12,6 +12,9 @@ import (
 // Read-only compaction estimates must not consume pending loads or emit sends.
 func (a *Agent) prepareDispatch(messages []provider.Message, opts provider.CallOptions, s providerSnapshot) ([]provider.Message, provider.CallOptions, error) {
 	candidates := len(opts.Tools)
+	if c := s.capabilities; c != nil && c.appended {
+		messages = c.filterAppendHistory(a, messages)
+	}
 	messages, opts, err := a.prepareModelRequest(messages, opts, s)
 	if err != nil {
 		return nil, opts, err
@@ -19,7 +22,7 @@ func (a *Agent) prepareDispatch(messages []provider.Message, opts provider.CallO
 	pins := s.requiredTools
 	if c := s.capabilities; c != nil {
 		pins = c.pins()
-		c.recordSent(opts)
+		c.recordSent(opts, messages...)
 	} else if _, ok := s.provider.(provider.FunctionCallingProvider); ok {
 		s.mcp.recordLegacy(opts)
 	}
@@ -36,7 +39,7 @@ func (a *Agent) prepareDispatch(messages []provider.Message, opts provider.CallO
 			switch {
 			case name == forcedToolChoiceName(opts.ToolChoice):
 				reason = "forced"
-			case isCapabilityOperation(name) && s.capabilities != nil:
+			case s.capabilities != nil && s.capabilities.isOperation(name):
 				reason = "discovery"
 			case toolNameInSet(required, name):
 				reason = "pinned"
@@ -51,6 +54,9 @@ func (a *Agent) prepareDispatch(messages []provider.Message, opts provider.CallO
 		}
 		if est == nil {
 			est = contextx.NewTokenEstimator(128000)
+		}
+		if c := s.capabilities; c != nil && c.cacheProbe != nil {
+			c.cacheProbe.request(c.appended, opts.Tools, messages)
 		}
 		logger.Info("provider request tool selection", "registered", registered, "candidates", candidates, "sent", len(labels), "trimmed", candidates-len(labels), "schema_tokens", estimateToolSchemas(est, opts.Tools), "request_tokens", estimateProviderRequest(est, messages, opts.Tools), "tool_choices", strings.Join(labels, ","))
 	}

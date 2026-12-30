@@ -247,6 +247,9 @@ func (a *Agent) chatLoopIteration(ctx context.Context, messages []provider.Messa
 		resp, err = turnProvider.provider.Chat(ctx, messages)
 	}
 	a.recordProviderChat(ctx, turnProvider.name(), started, err)
+	if resp != nil {
+		turnProvider.capabilities.recordCacheUsage(resp.Usage)
+	}
 	return resp, err
 }
 
@@ -369,8 +372,11 @@ func filterFunctionToolsByName(tools []map[string]any, name string) []map[string
 }
 
 type executedToolCall struct {
+	schemaQueued bool
+	guardDenied  bool
 	Index        int
 	ToolCall     provider.ToolCall
+	wireToolName string // preserve provider function-result name for translated dispatch
 	Result       string
 	Duration     time.Duration
 	Metadata     map[string]any
@@ -405,6 +411,9 @@ func (a *Agent) executeToolCallsOrderedContext(
 	if len(sourceOpt) > 0 && strings.TrimSpace(sourceOpt[0]) != "" {
 		source = strings.TrimSpace(sourceOpt[0])
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	resultCh := make(chan executedToolCall, len(toolCalls))
 	executionOpts := []string{source}
 	if len(sourceOpt) > 1 {
@@ -413,7 +422,15 @@ func (a *Agent) executeToolCallsOrderedContext(
 
 	runOne := func(idx int, tc provider.ToolCall) {
 		start := time.Now()
-		toolResult, err := a.executeToolMaybeDedupDetailedContext(ctx, tc.Name, tc.Arguments, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, executionOpts...)
+		callCtx := ctx
+		if c, _ := callCtx.Value(appendGuardKey{}).(*capabilityTurn); c != nil && c.isOperation(tc.Name) {
+			// Internal operations such as skill_load -> skill_read have their own guard.
+			callCtx = context.WithValue(ctx, appendGuardKey{}, (*capabilityTurn)(nil))
+			if tc.Name == "tool_load" {
+				callCtx = context.WithValue(callCtx, appendLoadKey{}, tc.ID)
+			}
+		}
+		toolResult, err := a.executeToolMaybeDedupDetailedContext(callCtx, tc.Name, tc.Arguments, autoApprove, sess, toolURLRepeatCount, toolURLLastResult, duplicateFetchLimit, executionOpts...)
 		resultText := toolResult.Output
 		if err != nil {
 			resultText = fmt.Sprintf("Error: %v", err)
@@ -711,9 +728,9 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	blockedResults := make(map[int]executedToolCall, len(toolCalls))
 	allowed := make([]provider.ToolCall, 0, len(toolCalls))
 	for idx, tc := range toolCalls {
-		prepared, msg, blocked := a.prepareModelToolCall(guard, tc, source, sess)
-		if blocked {
-			result := executedToolCall{Index: idx, ToolCall: prepared, Result: msg}
+		prepared, denial := a.prepareAppendOrNativeCall(guard, tc, source, sess)
+		if denial != nil {
+			result := executedToolCall{Index: idx, ToolCall: prepared, Result: denial.reason, guardDenied: true, schemaQueued: denial.schemaQueued}
 			blockedResults[idx] = result
 			a.recordProactiveToolEvent(sess, result, true)
 			continue
@@ -725,11 +742,19 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	// guard/hook and therefore is absent from allowed. The original batch still
 	// contained a desktop operation, so any surviving calls must not race it (or
 	// a hook that may inspect/alter desktop state).
-	if containsComputerUseToolCall(toolCalls) {
+	computerBatch := containsComputerUseToolCall(toolCalls)
+	if guard != nil && guard.capabilities != nil && guard.capabilities.appended {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx = context.WithValue(ctx, appendGuardKey{}, guard.capabilities)
+		computerBatch = computerBatch || containsComputerUseToolCall(guard.capabilities.effectiveCalls(toolCalls))
+	}
+	if computerBatch {
 		allowMixedParallel = false
 	}
 	var executed []executedToolCall
-	if containsComputerUseToolCall(toolCalls) && !containsComputerUseToolCall(allowed) {
+	if computerBatch && !containsComputerUseToolCall(allowed) {
 		// A computer call may have been blocked by the guard or a hook. Keep the
 		// remaining calls serial nevertheless: the original model batch still
 		// represented one desktop-dependent plan, and running its survivors in
@@ -753,6 +778,9 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 		}
 		execResult := executed[next]
 		execResult.Index = idx
+		if toolCalls[idx].Name == appendExecuteName {
+			execResult.wireToolName = appendExecuteName
+		}
 		results = append(results, execResult)
 		next++
 	}
@@ -794,6 +822,9 @@ func projectToolResultForPrompt(toolName, rawResult string, canReadBack bool, su
 // on the current session. Otherwise the prompt keeps that original text and
 // does not invent a context_history_read pointer.
 func liveToolPromptMessage(runID string, exec executedToolCall, canReadBack bool, successfulSearchEvidence, detailedSearchEvidence *int) provider.Message {
+	if exec.ToolCall.Name == "tool_load" && isAppendResult(exec.Result) {
+		return observedToolMessage(runID, exec, exec.Result)
+	}
 	body := projectToolResultForPrompt(exec.ToolCall.Name, exec.Result, canReadBack, successfulSearchEvidence, detailedSearchEvidence)
 	msg := observedToolMessage(runID, exec, body)
 	if !canReadBack {
@@ -859,10 +890,11 @@ func maybeAppendSearchSynthesisMessage(messages []provider.Message, forceSearchS
 func emitChatToolCallEvents(events chan<- ChatEvent, toolCalls []provider.ToolCall) {
 	for _, tc := range toolCalls {
 		events <- ChatEvent{
-			Type:    ChatEventToolCall,
-			Name:    tc.Name,
-			Args:    tc.Arguments,
-			Content: fmt.Sprintf("🔧 %s", tc.Name),
+			Type:       ChatEventToolCall,
+			ToolCallID: tc.ID,
+			Name:       tc.Name,
+			Args:       tc.Arguments,
+			Content:    fmt.Sprintf("🔧 %s", tc.Name),
 		}
 	}
 }
@@ -872,16 +904,26 @@ func emitChatToolResultEvent(events chan<- ChatEvent, toolName, result string, m
 }
 
 func emitChatToolResultEventForSource(events chan<- ChatEvent, source, toolName, result string, metadata map[string]any, duration time.Duration) {
+	emitObservedToolResult(events, source, executedToolCall{
+		ToolCall: provider.ToolCall{Name: toolName}, Result: result, Metadata: metadata, Duration: duration,
+	})
+}
+
+func emitObservedToolResult(events chan<- ChatEvent, source string, exec executedToolCall) {
+	toolName, result, metadata, duration := exec.ToolCall.Name, exec.Result, exec.Metadata, exec.Duration
+	_, _, status := toolObservation(exec)
 	if delta, note := takeOrBuildOpenUIDelta(toolName, result, source); delta != nil {
 		events <- ChatEvent{Type: ChatEventUIDelta, UI: delta}
 		result = note
 	}
 	events <- ChatEvent{
-		Type:     ChatEventToolResult,
-		Name:     toolName,
-		Result:   result,
-		Duration: duration,
-		Content:  fmt.Sprintf("📋 %s → %s", toolName, result),
+		Type:       ChatEventToolResult,
+		ToolCallID: exec.ToolCall.ID,
+		ToolStatus: status,
+		Name:       toolName,
+		Result:     result,
+		Duration:   duration,
+		Content:    fmt.Sprintf("📋 %s → %s", toolName, result),
 	}
 	if memoryTracePayload, ok := marshalMemoryTracePayload(metadata); ok {
 		events <- ChatEvent{
