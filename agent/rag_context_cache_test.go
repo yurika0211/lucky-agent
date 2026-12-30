@@ -51,7 +51,8 @@ func TestContextCacheSameDocumentReplacement(t *testing.T) {
 		t.Fatal("first document not retrieved")
 	}
 	stamp := ragIndexStamp(a.ragManager)
-	if stamp.revision != 0 && (!strings.Contains(build(), "OLD_675") || vec.calls != 1) {
+	before := a.contextCache.Stats()
+	if stamp.revision == 0 || !strings.Contains(build(), "OLD_675") || vec.calls != 1 || a.contextCache.Stats().Hits != before.Hits+1 {
 		t.Fatalf("stable cache miss: calls=%d", vec.calls)
 	}
 	prefetch := &contextPrefetch{usable: true, ragOK: true, ragQuery: "find marker", ragStamp: stamp}
@@ -63,6 +64,20 @@ func TestContextCacheSameDocumentReplacement(t *testing.T) {
 	}
 	if got := build(); strings.Contains(got, "OLD_675") || !strings.Contains(got, "NEW_675") {
 		t.Fatalf("stale document on same-ID replacement, query calls=%d", vec.calls)
+	}
+	snapshot := rag.NewPersistence(t.TempDir())
+	if err := snapshot.Save(a.ragManager); err != nil {
+		t.Fatal(err)
+	}
+	idx("marker TRANSIENT_675")
+	if !strings.Contains(build(), "TRANSIENT_675") {
+		t.Fatal("updated context missing")
+	}
+	if _, err := snapshot.Load(a.ragManager); err != nil {
+		t.Fatal(err)
+	}
+	if got := build(); !strings.Contains(got, "NEW_675") || strings.Contains(got, "TRANSIENT_675") {
+		t.Fatal("restored index reused previous context")
 	}
 	if !a.ragManager.RemoveDocument(id) {
 		t.Fatal("remove failed")
@@ -121,5 +136,9 @@ func TestContextCacheRAGChangeDuringBuild(t *testing.T) {
 	}
 	if got := build(); !strings.Contains(got, "AFTER_675") || strings.Contains(got, "BEFORE_675") {
 		t.Fatal("read stale evidence")
+	}
+	before := cache.Stats()
+	if !strings.Contains(build(), "AFTER_675") || cache.Stats().Hits != before.Hits+1 {
+		t.Fatal("completed replacement did not populate a reusable context")
 	}
 }
