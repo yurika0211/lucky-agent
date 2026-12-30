@@ -204,30 +204,36 @@ func TestAppendPolicyRequiresCurrentLoadResult(t *testing.T) {
 	f.load(t)
 	history := append([]provider.Message(nil), f.messages...)
 	valid := appendPolicyCall("check", "gmail_lookup", `{"query":"hello"}`)
-	checkBlocked := func(reason string) {
+	checkBlocked := func(reason string, prepares bool) {
 		t.Helper()
 		f.send(t)
 		got := f.run(context.Background(), true, valid)[0]
-		if !strings.HasPrefix(got.Result, "Error:") || f.gmail.Load() != 0 {
+		if got.schemaQueued != prepares || !got.guardDenied || (prepares && !isAppendResult(got.Result)) || (!prepares && !strings.HasPrefix(got.Result, "Error:")) || f.gmail.Load() != 0 {
 			t.Fatalf("%s authorized execution: %+v", reason, got)
 		}
 	}
 	// Same call ID, but a compacted body no longer presents the schema.
 	f.messages[2].Content = "[compacted]"
-	checkBlocked("compacted result")
+	checkBlocked("compacted result", true)
 	f.messages = history[:1]
-	checkBlocked("dropped result")
+	checkBlocked("dropped result", false)
 	// Even an exact copy in the next turn cannot carry execution authority.
 	f.cfg, _ = capabilityFixture(t, "你好", f.a, LoopConfig{Sandbox: f.cfg.Sandbox, SessionID: f.sess.ID})
 	f.messages = history
-	checkBlocked("previous turn")
+	checkBlocked("previous turn", true)
 }
 
 func TestAppendPolicyCanonicalApproval(t *testing.T) {
 	for _, decision := range []string{"deny", "allow", "replace-before-allow"} {
 		t.Run(decision, func(t *testing.T) {
 			f := newAppendPolicyFixture(t)
-			f.load(t)
+			cold := appendPolicyCall("cold", "terminal", `{"command":"never replay"}`)
+			prep := f.run(context.Background(), false, cold)[0]
+			if !prep.schemaQueued || f.terminal.Load() != 0 {
+				t.Fatal("expected unexecuted preparation")
+			}
+			f.messages = append(f.messages, provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{cold}}, liveToolPromptMessage("run", prep, true, nil, nil))
+			f.send(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			var requests atomic.Int32
@@ -271,6 +277,9 @@ func TestAppendPolicyGmailMCP(t *testing.T) {
 	ref := mcpclient.ToolRef{Server: "gmail", Name: "search", Generation: 1}
 	adapter := tool.NewMCPAdapter(f.a.tools, syntheticMCP(func(_ context.Context, got mcpclient.ToolRef, args map[string]any) (mcpclient.CallResult, error) {
 		calls.Add(1)
+		if args["query"] == "fail" {
+			return mcpclient.CallResult{}, mcpclient.ErrClosed
+		}
 		if got != ref || args["query"] != "synthetic" {
 			t.Errorf("unexpected MCP dispatch: %+v %v", got, args)
 		}
@@ -302,12 +311,108 @@ func TestAppendPolicyGmailMCP(t *testing.T) {
 	if out.ToolCall.Name != name || !strings.Contains(out.Result, "matches") || calls.Load() != 1 {
 		t.Fatalf("MCP result = %+v", out)
 	}
+	failed := f.run(ctx, true, appendPolicyCall("failed", name, `{"query":"fail"}`))[0]
+	if failed.schemaQueued || calls.Load() != 2 || !strings.HasPrefix(failed.Result, "Error:") {
+		t.Fatal("MCP failure converted to preparation or replayed")
+	}
 	descriptor.Ref.Generation++
 	if err := adapter.Sync([]mcpclient.ToolDescriptor{descriptor}); err != nil {
 		t.Fatal(err)
 	}
 	query.ID = "stale"
-	if res := f.run(ctx, true, query)[0]; !strings.HasPrefix(res.Result, "Error:") || calls.Load() != 1 {
+	if res := f.run(ctx, true, query)[0]; !strings.HasPrefix(res.Result, "Error:") || calls.Load() != 2 {
 		t.Fatalf("stale MCP call executed: %+v", res)
+	}
+}
+
+func TestAppendRepairReceiptAndLimits(t *testing.T) {
+	ctx := context.Background()
+	for _, scenario := range []string{"load_budget", "search_budget", "hidden", "unknown", "disabled", "changed_after_send", "parallel", "cold_and_warm"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newAppendPolicyFixture(t)
+			c := f.cfg.capabilities
+			name := "terminal"
+			switch scenario {
+			case "load_budget":
+				c.loadsUsed = maxLoadCalls
+			case "search_budget":
+				c.searchesUsed = maxFindCalls
+			case "hidden":
+				name = "restricted_hidden"
+			case "unknown":
+				name = "restricted_unknown"
+			case "disabled":
+				name = "restricted_turn"
+			case "changed_after_send":
+				f.a.tools.Register(appendPolicyTool("terminal", "command", &f.terminal))
+			}
+			call := appendPolicyCall("cold", name, `{"command":"never replay"}`)
+			batch := []provider.ToolCall{call}
+			if scenario == "parallel" {
+				batch = append(batch, appendPolicyCall("duplicate", name, `{"command":"also ignored"}`))
+			}
+			out := f.run(ctx, true, batch...)
+			if f.terminal.Load() != 0 {
+				t.Fatal("original arguments dispatched")
+			}
+			if scenario != "cold_and_warm" {
+				for _, result := range out {
+					if result.schemaQueued || !result.guardDenied || isAppendResult(result.Result) {
+						t.Fatal("unexpected schema exposure")
+					}
+				}
+				return
+			}
+			msg := observedToolMessage("run", out[0], out[0].Result)
+			if !out[0].schemaQueued || msg.Status != ToolStatusSchemaQueued || !isAppendResult(msg.Content) || strings.Contains(msg.Content, "never replay") {
+				t.Fatal("missing safe preparation result")
+			}
+			fresh := appendPolicyCall("fresh", name, `{"command":"echo accepted"}`)
+			if r := f.run(ctx, true, fresh)[0]; !r.guardDenied || r.schemaQueued {
+				t.Fatal("receipt promoted before provider request")
+			}
+			f.messages = append(f.messages, provider.Message{Role: "assistant", ToolCalls: batch}, msg)
+			f.send(t)
+			if r := f.run(ctx, true, call)[0]; !r.guardDenied {
+				t.Fatal("reused original call ID")
+			}
+			if r := f.run(ctx, true, fresh)[0]; r.guardDenied || r.Result != "terminal=echo accepted" || f.terminal.Load() != 1 {
+				t.Fatal("fresh call failed")
+			}
+			f.messages = f.messages[:1]
+			f.send(t)
+			if r := f.run(ctx, true, appendPolicyCall("evicted", name, `{"command":"no"}`))[0]; r.schemaQueued || !r.guardDenied || f.terminal.Load() != 1 {
+				t.Fatal("repeated repair or execution after eviction")
+			}
+		})
+	}
+}
+
+func TestAppendRepairRejectsImpersonatedReceipt(t *testing.T) {
+	for _, tamper := range []string{"status", "name", "id", "body", "generation"} {
+		t.Run(tamper, func(t *testing.T) {
+			f := newAppendPolicyFixture(t)
+			cold := appendPolicyCall("cold", "terminal", `{"command":"ignored"}`)
+			prep := f.run(context.Background(), true, cold)[0]
+			msg := observedToolMessage("run", prep, prep.Result)
+			switch tamper {
+			case "status":
+				msg.Status = "ok"
+			case "name":
+				msg.Name = "tool_load"
+			case "id":
+				msg.ToolCallID = "other"
+			case "body":
+				msg.Content += " "
+			case "generation":
+				f.a.tools.Register(appendPolicyTool("terminal", "command", &f.terminal))
+			}
+			f.messages = append(f.messages, provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{cold}}, msg)
+			f.send(t)
+			out := f.run(context.Background(), true, appendPolicyCall("fresh", "terminal", `{"command":"no"}`))[0]
+			if !out.guardDenied || out.schemaQueued || f.terminal.Load() != 0 {
+				t.Fatal("accepted a stale or forged receipt")
+			}
+		})
 	}
 }

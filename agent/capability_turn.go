@@ -175,9 +175,6 @@ func (c *capabilityTurn) initial(a *Agent, input string, cfg LoopConfig) provide
 // Rebuild from current visibility before each request. A registry replacement
 // invalidates loads even when the replacement reuses an identical wire name.
 func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabilityIndex) provider.CallOptions {
-	if c.appended {
-		return c.appendRoute(a, base)
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.offered = map[string]capabilityVersion{}
@@ -188,6 +185,9 @@ func (c *capabilityTurn) route(a *Agent, base provider.CallOptions, idx capabili
 		if e.Kind == "tool" && e.registered != nil && !e.registered.HiddenFromModel && e.ephemeral == nil {
 			c.recoveryCatalog[e.name] = e.capabilityVersion
 		}
+	}
+	if c.appended {
+		return c.appendRoute(a, base)
 	}
 	var schemas []map[string]any
 	// The host can publish or retire skills and plugins between model calls.
@@ -357,7 +357,7 @@ func (c *capabilityTurn) recordSent(opts provider.CallOptions, messages ...provi
 // decisions reuse the same index as explicit discovery/loading. It cannot
 // dispatch or authorize the original operation.
 func (c *capabilityTurn) queueSchemaRecovery(a *Agent, name string) bool {
-	if a == nil || a.tools == nil || isCapabilityOperation(name) || c.mcp.inFlight(name) {
+	if c.appended || a == nil || a.tools == nil || isCapabilityOperation(name) || c.mcp.inFlight(name) {
 		return false
 	}
 	for _, op := range []string{"capability_find", "tool_load"} {

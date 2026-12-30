@@ -22,6 +22,8 @@ Agent 默认沿用现有工具目录。要在支持函数调用的模型上试�
 2. 从下一次模型请求起，模型可以按 `{"id":"tool:example","arguments":{}}` 的格式调用 `capability_execute`。参数必须匹配原始定义。解析到真实工具后继续执行原有钩子、权限、动作限制、审批和网关检查。不会从同批并行的加载调用获得执行资格。
 3. 只有本轮发出的完整结果能使工具就绪。请求预算移除结果、作用域变化、工具撤销或换代后需要重新发现或加载。历史回放仅保留重载提示，原始会话结果按现有规则保存。跨会话和新一轮对话均不复用执行资格。
 
+已知精确 ID 时，可以直接用 `tool_load` 提前准备。若单个 `capability_execute` 首次引用当前请求授权目录中的精确 ID，守卫可在原调用的结果中返回完整定义和 `executed=false`。模型读到完整回执后，须提交新的调用 ID 和参数。每轮每个 ID 最多自动准备一次，总量上限 4 个，并占用原有加载预算。同批并行、临时凭据工具、代际不匹配及 MCP 结果不明时保留显式加载路径。诊断事件 `append capability not ready` 记录缺失阶段及是否成功准备，省略名称和参数。
+
 可单独在两组中开启 `LH_CAPABILITY_CACHE_DIAGNOSTICS=1`。用进程内 `request_seq` 关联 `capability request prefix` 与 `capability request usage`。前者记录 Agent 发出前的有序工具定义 SHA-256、工具数、消息数、实验分组和上一轮是否调用加载器。后者根据供应商返回记录输入 token 以及可确定的缓存与未缓存 token。缺少 usage 时没有对应结果行。当前 Runtime 无法区分零命中与未提供细分，统一标记为 `zero_or_unavailable`。新增诊断不记录输入文本、参数、调用结果或凭据。不要将 Agent 侧摘要等同于供应商内部的序列化或缓存键。
 
 离线复测可在 `agent/` 运行 `GOWORK=off go test -mod=readonly -race -count=1 -v -run 'TestAppend|TestCapabilityAppendResponsesWire|TestCapabilitySkillAndPlugin' .`。测试使用本地 HTTP 服务和合成历史，比较实际 Responses 请求字节、模型轮次与文本 token 估算。缓存收益需要供应商的真实 usage 才能判定。

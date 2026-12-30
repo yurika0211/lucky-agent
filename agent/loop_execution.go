@@ -728,7 +728,7 @@ func (a *Agent) executeToolCallsOrderedGuardedContext(
 	blockedResults := make(map[int]executedToolCall, len(toolCalls))
 	allowed := make([]provider.ToolCall, 0, len(toolCalls))
 	for idx, tc := range toolCalls {
-		prepared, denial := a.prepareAppendOrNativeCall(guard, tc, source, sess)
+		prepared, denial := a.prepareAppendOrNativeCall(guard, tc, source, sess, len(toolCalls) == 1)
 		if denial != nil {
 			result := executedToolCall{Index: idx, ToolCall: prepared, Result: denial.reason, guardDenied: true, schemaQueued: denial.schemaQueued}
 			blockedResults[idx] = result
@@ -822,7 +822,7 @@ func projectToolResultForPrompt(toolName, rawResult string, canReadBack bool, su
 // on the current session. Otherwise the prompt keeps that original text and
 // does not invent a context_history_read pointer.
 func liveToolPromptMessage(runID string, exec executedToolCall, canReadBack bool, successfulSearchEvidence, detailedSearchEvidence *int) provider.Message {
-	if exec.ToolCall.Name == "tool_load" && isAppendResult(exec.Result) {
+	if (exec.ToolCall.Name == "tool_load" || exec.ToolCall.Name == appendExecuteName && exec.schemaQueued) && isAppendResult(exec.Result) {
 		return observedToolMessage(runID, exec, exec.Result)
 	}
 	body := projectToolResultForPrompt(exec.ToolCall.Name, exec.Result, canReadBack, successfulSearchEvidence, detailedSearchEvidence)
