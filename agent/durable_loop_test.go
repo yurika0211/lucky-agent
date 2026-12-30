@@ -48,6 +48,7 @@ func durableHarness(t *testing.T, cp durableCheckpoint) (*Agent, *session.Sessio
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = mgr.Close() })
 	sess := mgr.New()
 	r := tool.NewRegistry()
 	a := &Agent{cfg: cfg, tools: r, gateway: tool.NewGateway(r), sessions: mgr}
