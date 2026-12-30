@@ -47,6 +47,7 @@ type contextPrefetch struct {
 	hygieneDone bool
 	memoryRoute memory.RouteAnalysis
 	memoryOK    bool
+	ragStamp    ragStamp
 	ragQuery    string
 	ragResults  []rag.RetrievalResult
 	ragErr      error
@@ -106,6 +107,7 @@ func (f *contextPrefetch) run(ctx context.Context, planner *contextPlanner, sess
 	}
 	if planner.options.IncludeRAG && planner.ragHasDocuments() {
 		f.ragQuery = planner.rewriteRAGFollowUp(sess, f.query)
+		f.ragStamp = ragIndexStamp(planner.agent.RAG())
 		f.ragResults, f.ragErr = planner.lookupRAG(ctx, f.ragQuery)
 		// A canceled search says nothing about the index; let BuildInput retry.
 		f.ragOK = ctx.Err() == nil
@@ -164,11 +166,34 @@ func (f *contextPrefetch) takeMemoryRoute(query string, scope TurnScope) (memory
 	return route, true
 }
 
+// ragStamp identifies the index a single-turn prefetch read. Legacy stats
+// are only a freshness check for that turn, never a cache version.
+type ragStamp struct {
+	index     *rag.Indexer
+	revision  uint64
+	documents int
+	indexedAt time.Time
+}
+
+func ragIndexStamp(m *rag.RAGManager) ragStamp {
+	if m == nil {
+		return ragStamp{}
+	}
+	s := ragStamp{index: m.Indexer()}
+	if r, ok := any(s.index).(interface{ ContentRevision() uint64 }); ok {
+		s.revision = r.ContentRevision()
+	} else {
+		stats := m.Stats()
+		s.documents, s.indexedAt = stats.DocumentCount, stats.LastIndexed
+	}
+	return s
+}
+
 // takeRAG returns the prefetched search for retrievalQuery once. The query
 // is compared after rewriting because the rewrite reads session history,
 // which auto-compact may have changed since the prefetch.
-func (f *contextPrefetch) takeRAG(retrievalQuery string) ([]rag.RetrievalResult, error, bool) {
-	if f == nil || !f.usable || !f.ragOK || f.ragQuery != retrievalQuery {
+func (f *contextPrefetch) takeRAG(retrievalQuery string, m *rag.RAGManager) ([]rag.RetrievalResult, error, bool) {
+	if f == nil || !f.usable || !f.ragOK || f.ragQuery != retrievalQuery || f.ragStamp != ragIndexStamp(m) {
 		return nil, nil, false
 	}
 	results, err := f.ragResults, f.ragErr

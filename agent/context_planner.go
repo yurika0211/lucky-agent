@@ -286,8 +286,11 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 	}
 	allowCache := !hasStructuredParts && !p.options.ReadOnly && !p.options.OmitUserMessage
 
+	var initialKey uint64
 	if allowCache {
-		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent != nil && p.agent.ContextCache() != nil {
+		initialKey, allowCache = p.cacheKeyForScope(sess, routingText, input.Scope)
+		if allowCache && p.agent.ContextCache() != nil {
+			key := initialKey
 			if cached, entry, hit := p.agent.ContextCache().Get(key); hit {
 				p.logContextReport("cache_hit", key, entry)
 				return p.withProjectRulesReminder(sess, cached)
@@ -340,7 +343,8 @@ func (p *contextPlanner) BuildInput(ctx context.Context, sess *session.Session, 
 
 	report := p.buildContextReport(messages)
 	if allowCache {
-		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && p.agent.ContextCache() != nil {
+		// Do not publish evidence under a newer index or session than we read.
+		if key, ok := p.cacheKeyForScope(sess, routingText, input.Scope); ok && key == initialKey && p.agent.ContextCache() != nil {
 			p.agent.ContextCache().Set(key, contextCacheEntry{
 				messages:     messages,
 				totalTokens:  report.totalTokens,
@@ -770,9 +774,16 @@ func (p *contextPlanner) cacheKeyForScope(sess *session.Session, userInput strin
 	if midTerm := p.agent.MidTermStore(); midTerm != nil && strings.TrimSpace(userInput) != "" {
 		payload["midterm"] = midTerm.SearchSummaries(userInput, 2)
 	}
-	if ragManager := p.agent.RAG(); ragManager != nil {
-		stats := ragManager.Stats()
-		payload["rag_doc_count"] = stats.DocumentCount
+	if p.options.IncludeRAG && strings.TrimSpace(userInput) != "" {
+		if m := p.agent.RAG(); m != nil {
+			stamp := ragIndexStamp(m)
+			// Older runtimes have no reliable version for a populated index.
+			// Preserve the fast path for unused, empty indexes only.
+			if stamp.revision == 0 && (stamp.documents != 0 || !stamp.indexedAt.IsZero()) {
+				return 0, false
+			}
+			payload["rag_revision"] = stamp.revision
+		}
 	}
 	if sess != nil {
 		payload["session_id"] = sess.ID
@@ -1274,7 +1285,7 @@ func (p *contextPlanner) buildRAGMessage(ctx context.Context, sess *session.Sess
 		return provider.Message{}
 	}
 	retrievalQuery := p.rewriteRAGFollowUp(sess, query)
-	results, err, ok := p.prefetch.takeRAG(retrievalQuery)
+	results, err, ok := p.prefetch.takeRAG(retrievalQuery, p.agent.RAG())
 	if !ok {
 		results, err = p.lookupRAG(ctx, retrievalQuery)
 	}

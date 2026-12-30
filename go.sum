@@ -132,6 +132,8 @@ github.com/yurika0211/aestus v0.1.2-0.20261227180535-bbeaeca15867 h1:dKSmzyYUt5c
 github.com/yurika0211/aestus v0.1.2-0.20261227180535-bbeaeca15867/go.mod h1:G5DpcroIU6DDPJl80vmWnvWlq0NiueoF3Bh6vZFnB+g=
 github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261229151057-5885ffbe2e7b h1:6HeF/cGA0RLc8fbkyRcToMqAJXVAayOQ5ziYOJ4Q1/E=
 github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261229151057-5885ffbe2e7b/go.mod h1:Qd2ohQ+DnNf1HH7SiP0w2iLu4Ywsg1kL/HFEsRGQ/x8=
+github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261230042151-3f55c984fb46 h1:k8p38XiiSvcWhLduksnBHePYfiDDVZguQWoD43i4g3Y=
+github.com/yurika0211/lucky-agent/agent v0.3.13-0.20261230042151-3f55c984fb46/go.mod h1:LMxnK8PPeklnSKaXYwDzhTrBoknc7xcx2aRhKIXZ1dc=
 github.com/yurika0211/luckyagent-api v0.2.9-0.20261229104158-ab4449e9039d h1:p21DxTBV0dkmg5/Zhw9mJ1yGoTAFML8rHv2mlDoN74M=
 github.com/yurika0211/luckyagent-api v0.2.9-0.20261229104158-ab4449e9039d/go.mod h1:tSNrrNiD4tIusOMIleY2GcnZTepBnn85S1GdRj1bvZ0=
 github.com/yurika0211/luckyagent-app v0.4.25-0.20261229151717-9d0701068258 h1:t5VSI/q1bNIAlRtxXoD1RHNcyNpaf18/FEjMwLE8P7o=
@@ -144,6 +146,8 @@ github.com/yurika0211/luckyagent-plugins v0.1.1-0.20261229124203-d54fc65cb151 h1
 github.com/yurika0211/luckyagent-plugins v0.1.1-0.20261229124203-d54fc65cb151/go.mod h1:EXtG1c3oNR6yoN1s+cOUY9Zm9ZhuKcm2139iwCEreVY=
 github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261229124246-e31522512370 h1:w/SfTT4YbX9XZhxSwEpO5n80tWEDnK5SY/vDNY4YJ+Q=
 github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261229124246-e31522512370/go.mod h1:pK57ozLp2qZ9noiU92iMOzvyUMgpu1YLUcldknhYCnM=
+github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261230042018-db978a5d26a9 h1:0Lu4p9itH1jqA3xn5Zx9e+zXhaEaOyvwx0rBHs1zFOc=
+github.com/yurika0211/luckyagent-runtime v0.3.17-0.20261230042018-db978a5d26a9/go.mod h1:pK57ozLp2qZ9noiU92iMOzvyUMgpu1YLUcldknhYCnM=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229154407-e44a0d1a37c9 h1:V/H5f5hFy8Wp1KUrmPClyuWuIJdD7hvtHRw1H3sgVpY=
 github.com/yurika0211/luckyagent-tools v0.2.14-0.20261229154407-e44a0d1a37c9/go.mod h1:+He3c812hHjOjQaNXj4Mdje1A6F7kwkNwruYF8ld0sY=
 go.mongodb.org/mongo-driver/v2 v2.5.0 h1:yXUhImUjjAInNcpTcAlPHiT7bIXhshCTL3jVBkF3xaE=
