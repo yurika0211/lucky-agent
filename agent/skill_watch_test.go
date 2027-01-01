@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -408,4 +409,57 @@ func skillWatchConfig(t *testing.T, dir string) *config.Manager {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+func TestSkillWatchReloadsRetargetedReleaseDirectory(t *testing.T) {
+	root := t.TempDir()
+	for _, release := range []string{"alpha", "bravo"} {
+		dir := filepath.Join(root, release)
+		skill := filepath.Join(dir, "demo")
+		// Reproducible releases preserve timestamps and file sizes even
+		// when the new manifest replaces a tool with an equal-length name.
+		touch(t, filepath.Join(skill, "SKILL.md"), "# demo\n\nSample.\n\n## Tools\n\n- `"+release+"`: Sample\n", testWatchEpoch)
+		for _, path := range []string{skill, dir} {
+			if err := os.Chtimes(path, testWatchEpoch, testWatchEpoch); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := filepath.Join(root, "current")
+	if err := os.Symlink(filepath.Join(root, "alpha"), link); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	a := &Agent{tools: tool.NewRegistry(), cfg: skillWatchConfig(t, link)}
+	if _, err := a.LoadSkills(link); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.Tools().Get("skill_demo_alpha"); !ok {
+		t.Fatal("original tool not registered")
+	}
+	stop := a.StartSkillWatch(10 * time.Millisecond)
+	defer stop()
+	for _, change := range []struct{ from, to string }{{"alpha", "bravo"}, {"bravo", "alpha"}} {
+		next := filepath.Join(root, "next")
+		if err := os.Symlink(filepath.Join(root, change.to), next); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, link); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("atomic directory symlink replacement unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			_, oldTool := a.Tools().Get("skill_demo_" + change.from)
+			_, newTool := a.Tools().Get("skill_demo_" + change.to)
+			if newTool && !oldTool {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("switch %s to %s: old tool registered=%t, new tool registered=%t", change.from, change.to, oldTool, newTool)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 }
