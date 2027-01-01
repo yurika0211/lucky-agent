@@ -1,0 +1,79 @@
+name: Validate macOS release packages
+
+on:
+  pull_request:
+    branches: [verify]
+    paths:
+      - '.github/workflows/macos-package-check.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/build-macos-installer.sh'
+      - 'scripts/prepare-release-bundle.sh'
+      - 'packaging/unix/**'
+
+permissions:
+  contents: read
+
+jobs:
+  darwin:
+    name: Validate darwin-${{ matrix.goarch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            goarch: amd64
+            machine: x86_64
+          - runner: macos-15
+            goarch: arm64
+            machine: arm64
+    env:
+      RELEASE_TAG: v0.0.0
+      GOARCH: ${{ matrix.goarch }}
+      MACHINE: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+      - name: Check native host and build the launcher
+        env:
+          GOOS: darwin
+          CGO_ENABLED: '1'
+          CC: clang -arch ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$MACHINE"
+          test "$(go env GOHOSTARCH)" = "$GOARCH"
+          sw_vers
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w -X main.version=$RELEASE_TAG -X main.commit=$GITHUB_SHA -X main.date=$GITHUB_RUN_ID" -o dist/lh ./cmd/la
+          test "$(lipo -archs dist/lh)" = "$MACHINE"
+          xcrun vtool -show-build dist/lh
+          if [[ "$GOARCH" == arm64 ]] || codesign -d dist/lh 2>/dev/null; then
+            codesign --verify --strict --verbose=2 dist/lh
+          fi
+      - name: Package and verify the archive and installer payloads
+        run: |
+          set -euo pipefail
+          stage=dist/release-root
+          mkdir release-assets
+          bash scripts/prepare-release-bundle.sh "$stage" dist/lh
+          test -x "$stage/install.sh"
+          test ! -e "$stage/UI"
+          test ! -e "$stage/runtime"
+          archive="release-assets/lh-darwin-$GOARCH.tar.gz"
+          tar -czf "$archive" -C "$stage" .
+          tar -xzOf "$archive" ./lh | cmp dist/lh -
+          bash scripts/build-macos-installer.sh "$RELEASE_TAG" "$GOARCH" "$stage" release-assets
+          pkg="release-assets/LuckyAgent-0.0.0-macos-$GOARCH.pkg"
+          pkgutil --expand-full "$pkg" dist/expanded
+          cmp dist/lh dist/expanded/Payload/usr/local/lib/luckyagent/lh
+          test -x dist/expanded/Payload/usr/local/bin/lh
+          shasum -a 256 "$archive" "$pkg"
+      - name: Run the release manifest contract
+        run: python3 scripts/test_release_integrity.py ReleaseIntegrityTest.test_tag_push_manifest_has_pinned_assets_hashes_and_date

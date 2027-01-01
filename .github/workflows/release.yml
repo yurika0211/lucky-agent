@@ -54,7 +54,7 @@ jobs:
             artifact_name: lh-windows-amd64
             archive_name: lh-windows-amd64.zip
             binary_name: lh.exe
-          - runner: macos-15
+          - runner: macos-15-intel
             goos: darwin
             goarch: amd64
             cc: clang -arch x86_64
