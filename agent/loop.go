@@ -413,10 +413,11 @@ type LoopResult struct {
 toolCallLog 记录单次工具调用的参数、结果和耗时。
 */
 type toolCallLog struct {
-	Name      string
-	Arguments string
-	Result    string
-	Duration  time.Duration
+	terminalOutputRead bool
+	Name               string
+	Arguments          string
+	Result             string
+	Duration           time.Duration
 }
 
 // RunLoop 执行 Agent Loop
