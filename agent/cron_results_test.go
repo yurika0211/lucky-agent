@@ -21,6 +21,10 @@ func TestCronEventsPersistAccountExecutionAfterResultCommit(t *testing.T) {
 		cronResultExecutions: make(map[string]string),
 		cronResultPayloads:   make(map[string]cronNotificationPayload),
 	}
+	// EventJobStarted is emitted after the engine marks this slot as claimed.
+	if err := engine.RestoreJobState("job-1", cron.RestoredJobState{LastRun: &scheduled}); err != nil {
+		t.Fatal(err)
+	}
 	a.beginCronResultExecution(cron.Event{Type: cron.EventJobStarted, JobID: "job-1", JobName: "Job", Time: scheduled.Add(time.Minute), ScheduledAt: scheduled})
 	a.recordCronDeliveryPayload(cronNotificationPayload{JobID: "job-1", Outcome: "succeeded", RawResult: "answer"})
 	a.finishCronResultExecution(cron.Event{Type: cron.EventJobCompleted, JobID: "job-1", Time: scheduled.Add(2 * time.Minute), ScheduledAt: scheduled}, nil)

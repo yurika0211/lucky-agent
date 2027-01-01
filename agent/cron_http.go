@@ -117,6 +117,13 @@ func (a *Agent) ResumeCronJob(id string) error {
 
 // RemoveCronJob removes a job and persists the change.
 func (a *Agent) RemoveCronJob(id string) error {
+	if a == nil || a.cronEngine == nil {
+		return fmt.Errorf("cron engine is not initialized")
+	}
+	if a.cronResults != nil {
+		a.cronResultMu.Lock()
+		defer a.cronResultMu.Unlock()
+	}
 	if err := a.mutateCronJob(id, a.cronEngine.RemoveJob); err != nil {
 		return err
 	}

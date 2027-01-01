@@ -31,6 +31,7 @@ func (a *Agent) bindOptionalToolServices() {
 	}
 	a.toolServices.Heartbeat = tool.NewHeartbeatToolService(a.handleHeartbeatTrigger, a.handleHeartbeatStatus)
 	a.toolServices.RegisterCoreTools(a.tools)
+	a.installCronResultRemoval()
 	a.installSkillComparisonTool()
 	a.installBackgroundTerminalNotify()
 	// Role validation wraps the published handler first. Isolation wraps that

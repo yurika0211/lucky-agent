@@ -103,11 +103,27 @@ func (a *Agent) beginCronResultExecution(event cron.Event) {
 	if !ok || job == nil {
 		return
 	}
-	if _, err := a.cronResults.EnsureTask(cron.Task{
+	task := cron.Task{
 		ID: event.JobID, Name: job.Name, Description: job.Description,
 		Schedule: cron.DescribeSchedule(job.Schedule), Status: cron.TaskActive,
 		Channels: cronResultChannels(job.Metadata), NextRunAt: job.NextRun,
-	}); err != nil {
+	}
+
+	// Schedule descriptions can call into the schedule implementation. Prepare
+	// the snapshot first, then serialize registration validation and admission
+	// with explicit removal. A reused ID belongs to the new registration.
+	a.cronResultMu.Lock()
+	defer a.cronResultMu.Unlock()
+	current, ok := a.cronEngine.GetJob(event.JobID)
+	if !ok || !current.CreatedAt.Equal(job.CreatedAt) {
+		return
+	}
+	// A delayed start can also arrive after an ID has already been reused.
+	// The scheduler records its claimed slot in LastRun before emitting it.
+	if event.Type == cron.EventJobStarted && !current.LastRun.Equal(event.ScheduledAt) {
+		return
+	}
+	if _, err := a.cronResults.EnsureTask(task); err != nil {
 		fmt.Printf("[cron] result task %s unavailable: %v\n", event.JobID, err)
 		return
 	}
@@ -116,12 +132,10 @@ func (a *Agent) beginCronResultExecution(event cron.Event) {
 		fmt.Printf("[cron] result execution %s unavailable: %v\n", event.JobID, err)
 		return
 	}
-	a.cronResultMu.Lock()
 	if a.cronResultExecutions == nil {
 		a.cronResultExecutions = make(map[string]string)
 	}
 	a.cronResultExecutions[event.JobID] = execution.ID
-	a.cronResultMu.Unlock()
 }
 
 func (a *Agent) finishCronResultExecution(event cron.Event, runErr error) {
@@ -157,11 +171,16 @@ func (a *Agent) recordCronDeliveryPayload(payload cronNotificationPayload) {
 		return
 	}
 	a.cronResultMu.Lock()
+	defer a.cronResultMu.Unlock()
+	// The scheduler may still invoke the old task after its start callback
+	// lost admission. Its output must not become a replacement task's result.
+	if a.cronResults != nil && a.cronResultExecutions[payload.JobID] == "" {
+		return
+	}
 	if a.cronResultPayloads == nil {
 		a.cronResultPayloads = make(map[string]cronNotificationPayload)
 	}
 	a.cronResultPayloads[payload.JobID] = payload
-	a.cronResultMu.Unlock()
 }
 
 func cronResultChannels(metadata map[string]string) []string {
@@ -402,6 +421,32 @@ String 返回 cronTaskMode 的字符串形式。
 */
 func (m cronTaskMode) String() string {
 	return string(m)
+}
+
+// The published cron handler removes the schedule only. Use the same removal
+// path as the HTTP API when this host owns a Task/Execution/Delivery store.
+func (a *Agent) installCronResultRemoval() {
+	if a.cronEngine == nil || a.cronResults == nil || a.tools == nil {
+		return
+	}
+	current, ok := a.tools.Get("cron")
+	if !ok || current.Handler == nil {
+		return
+	}
+	base := current.Handler
+	wrapped := *current
+	wrapped.Handler = func(args map[string]any) (string, error) {
+		if !strings.EqualFold(cronToolString(args, "action"), "remove") {
+			return base(args)
+		}
+		id := cronToolString(args, "id")
+		if err := a.RemoveCronJob(id); err != nil {
+			return "", err
+		}
+		raw, err := json.Marshal(map[string]string{"id": id, "message": "removed"})
+		return string(raw), err
+	}
+	a.tools.Register(&wrapped)
 }
 
 // installCronToolPolicy wraps the published cron tool. The tool package mints
