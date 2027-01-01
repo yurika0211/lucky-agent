@@ -404,6 +404,32 @@ func (m cronTaskMode) String() string {
 	return string(m)
 }
 
+// The published cron handler removes the schedule only. Use the same removal
+// path as the HTTP API when this host owns a Task/Execution/Delivery store.
+func (a *Agent) installCronResultRemoval() {
+	if a.cronEngine == nil || a.cronResults == nil || a.tools == nil {
+		return
+	}
+	current, ok := a.tools.Get("cron")
+	if !ok || current.Handler == nil {
+		return
+	}
+	base := current.Handler
+	wrapped := *current
+	wrapped.Handler = func(args map[string]any) (string, error) {
+		if !strings.EqualFold(cronToolString(args, "action"), "remove") {
+			return base(args)
+		}
+		id := cronToolString(args, "id")
+		if err := a.RemoveCronJob(id); err != nil {
+			return "", err
+		}
+		raw, err := json.Marshal(map[string]string{"id": id, "message": "removed"})
+		return string(raw), err
+	}
+	a.tools.Register(&wrapped)
+}
+
 // installCronToolPolicy wraps the published cron tool. The tool package mints
 // a new id on every add; this layer returns the existing job when the intent
 // key matches, and lists paused one-shot drafts as one group.
