@@ -91,7 +91,7 @@ func (a *Agent) recordExecutedToolMetrics(calls []toolCallLog) {
 			a.metrics.RecordToolCall()
 		}
 		if a.toolMetrics != nil {
-			a.toolMetrics.record(toolMetricsName(call.Name, call.Arguments, call.Result, call.Duration), call.Duration, toolResultFailed(call.Result))
+			a.toolMetrics.record(toolMetricsName(call.Name, call.Arguments, call.Result, call.Duration), call.Duration, !call.terminalOutputRead && toolResultFailed(call.Result))
 		}
 	}
 }

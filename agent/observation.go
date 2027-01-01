@@ -26,12 +26,22 @@ func toolObservation(exec executedToolCall) (started *time.Time, durationMS int6
 			durationMS = 1
 		}
 	}
-	status = toolResultStatus(exec.Result)
+	return started, durationMS, exec.observationStatus()
+}
+
+func (exec executedToolCall) observationStatus() string {
+	if exec.schemaQueued {
+		return ToolStatusSchemaQueued
+	}
+	if exec.terminalOutputRead && !exec.guardDenied {
+		return "ok"
+	}
+	status := toolResultStatus(exec.Result)
 	// A plain-language denial from a hook/guard has no Error: prefix.
 	if exec.guardDenied && status == "ok" {
 		status = "error"
 	}
-	return started, durationMS, status
+	return status
 }
 
 func toolResultFailed(result string) bool {

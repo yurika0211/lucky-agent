@@ -17,10 +17,13 @@ import (
 )
 
 type detailedToolExecutionResult struct {
-	Output       string
-	Metadata     map[string]any
-	Observations []tool.Observation
-	Duration     time.Duration
+	// Set only after the terminal_output gateway returns successfully. A log
+	// page may contain arbitrary diagnostics about the command being observed.
+	TerminalOutputRead bool `json:"terminal_output_read,omitempty"`
+	Output             string
+	Metadata           map[string]any
+	Observations       []tool.Observation
+	Duration           time.Duration
 }
 
 // canonicalToolName converts a model-facing OpenAI-compatible name back to
@@ -105,10 +108,11 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 		// skips return before this function and are not counted. Callers
 		// must not record the same call again.
 		a.recordExecutedToolMetrics([]toolCallLog{{
-			Name:      name,
-			Arguments: arguments,
-			Result:    toolMetricsResult(out, err),
-			Duration:  out.Duration,
+			Name:               name,
+			Arguments:          arguments,
+			Result:             toolMetricsResult(out, err),
+			terminalOutputRead: out.TerminalOutputRead,
+			Duration:           out.Duration,
 		}})
 	}()
 	if ctx == nil {
@@ -334,7 +338,10 @@ func (a *Agent) executeToolWithSessionDetailedContext(ctx context.Context, name,
 	if a.hooks.Enabled() {
 		output = a.hooks.RunPost(a.canonicalToolName(name), arguments, source, sessionID, output, nil)
 	}
-	return detailedToolExecutionResult{Output: output, Metadata: result.Metadata, Observations: result.Observations}, nil
+	return detailedToolExecutionResult{
+		Output: output, Metadata: result.Metadata, Observations: result.Observations,
+		TerminalOutputRead: result.Success && a.canonicalToolName(name) == "terminal_output",
+	}, nil
 }
 
 // gateToolApproval returns allowed=true when the tool may run. When the host

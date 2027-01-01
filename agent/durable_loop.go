@@ -62,6 +62,7 @@ func (e durableToolEvidence) observation(call provider.ToolCall) executedToolCal
 	return executedToolCall{
 		ToolCall: call, Result: e.Result.Output, Duration: e.Result.Duration,
 		schemaQueued: e.SchemaQueued, guardDenied: e.GuardDenied,
+		terminalOutputRead: e.Result.TerminalOutputRead,
 	}
 }
 
@@ -712,7 +713,7 @@ func (a *Agent) executeDurablePending(ctx context.Context, sess *session.Session
 			}
 		}
 		artifacts.RecordToolResult(pending.Call.Name, evidence.Arguments, executed.Output)
-		cp.observeDurableResult(a, cfg, sig, pending.Call, executed.Output, toolErr)
+		cp.observeDurableResult(a, cfg, sig, observed, toolErr)
 		cp.Pending = cp.Pending[1:]
 		if err := save(); err != nil {
 			return err
@@ -1018,8 +1019,8 @@ func (cp *durableCheckpoint) reviewConfig(cfg LoopConfig) LoopConfig {
 	return modelCfg
 }
 
-func (cp *durableCheckpoint) observeDurableResult(a *Agent, cfg LoopConfig, sig string, call provider.ToolCall, output string, toolErr error) {
-	digest := durableResultDigest(output)
+func (cp *durableCheckpoint) observeDurableResult(a *Agent, cfg LoopConfig, sig string, observed executedToolCall, toolErr error) {
+	digest := durableResultDigest(observed.Result)
 	if previous, ok := cp.LastResultDigests[sig]; ok && previous == digest {
 		cp.NoProgress++
 	} else {
@@ -1030,7 +1031,7 @@ func (cp *durableCheckpoint) observeDurableResult(a *Agent, cfg LoopConfig, sig 
 		cp.Progress.Read = true
 	}
 	if toolErr == nil && cfg.evidenceLimit() > 0 {
-		cp.Progress.observe(a, call, output)
+		cp.Progress.observe(a, observed)
 	}
 
 }

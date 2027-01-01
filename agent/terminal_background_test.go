@@ -16,6 +16,7 @@ import (
 	"github.com/yurika0211/luckyagent-runtime/sandbox"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
+	"github.com/yurika0211/luckyagent-runtime/turn"
 	toolkit "github.com/yurika0211/luckyagent-tools"
 )
 
@@ -372,5 +373,67 @@ func TestBackgroundTerminalVerifiedDelivery(t *testing.T) {
 	staged, err := os.ReadFile(files[0])
 	if err != nil || string(staged) != "verified" {
 		t.Fatal("unexpected attachment")
+	}
+}
+
+func TestTerminalOutputReadStatusIgnoresCommandLog(t *testing.T) {
+	a, owner := newBackgroundTerminalAgent(t)
+	started := runNamedTool(t, a, owner, "terminal", map[string]any{
+		"command": "printf 'example: command timed out'; exit 7", "background": true,
+	})
+	id := backgroundTerminalTaskID(started.Result)
+	if id == "" {
+		t.Fatalf("missing task id: %s", started.Result)
+	}
+	args := map[string]any{"task_id": id, "offset": 0, "limit": 128, "timeout": 3}
+	read := runNamedTool(t, a, owner, "terminal_output", args)
+	var page toolkit.ShellBackgroundOutputChunk
+	if err := json.Unmarshal([]byte(read.Result), &page); err != nil || page.TaskID != id || page.Chunk != "example: command timed out" || page.ExitCode == nil || *page.ExitCode != 7 {
+		t.Fatalf("unexpected log page: %s (%v)", read.Result, err)
+	}
+	history := observedToolMessage("test-run", read, read.Result)
+	events := make(chan ChatEvent, 1)
+	emitObservedToolResult(events, "cli", read)
+	live := <-events
+	if history.Status != "ok" || live.ToolStatus != "ok" || history.Content != read.Result || live.Result != read.Result {
+		t.Errorf("successful page read: history=%s live=%s, process exit=%d", history.Status, live.ToolStatus, *page.ExitCode)
+	}
+	foreign := runNamedTool(t, a, a.sessions.New(), "terminal_output", args)
+	if _, _, status := toolObservation(foreign); status == "ok" || strings.Contains(foreign.Result, page.Chunk) {
+		t.Fatalf("foreign read returned status %s: %s", status, foreign.Result)
+	}
+	stat := a.ToolDurationSnapshot()["terminal_output"]
+	if stat.Calls != 1 || stat.Failures != 1 {
+		t.Errorf("read metrics: successes=%d failures=%d", stat.Calls, stat.Failures)
+	}
+
+	var progress evidenceWindow
+	progress.observe(a, read)
+	if !progress.Novel {
+		t.Fatal("successful log page did not count as evidence")
+	}
+
+	// Persist a real read receipt and reconstruct it as durable replay does.
+	snap, err := a.sandboxSnapshot(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	ctx := sandbox.WithSnapshot(context.Background(), snap)
+	result, err := a.executeToolWithSessionDetailedContext(ctx, read.ToolCall.Name, read.ToolCall.Arguments, true, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := (durableToolEvidence{Result: result}).encode(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := restoreDurableEvidence(turn.DurableOperation{Detail: detail}, read.ToolCall.Arguments, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := restored.observation(read.ToolCall)
+	if replayed.observationStatus() != "ok" || replayed.Result != read.Result {
+		t.Fatal("durable replay lost the successful read receipt or log page")
 	}
 }

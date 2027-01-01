@@ -372,15 +372,16 @@ func filterFunctionToolsByName(tools []map[string]any, name string) []map[string
 }
 
 type executedToolCall struct {
-	schemaQueued bool
-	guardDenied  bool
-	Index        int
-	ToolCall     provider.ToolCall
-	wireToolName string // preserve provider function-result name for translated dispatch
-	Result       string
-	Duration     time.Duration
-	Metadata     map[string]any
-	Observations []tool.Observation
+	terminalOutputRead bool
+	schemaQueued       bool
+	guardDenied        bool
+	Index              int
+	ToolCall           provider.ToolCall
+	wireToolName       string // preserve provider function-result name for translated dispatch
+	Result             string
+	Duration           time.Duration
+	Metadata           map[string]any
+	Observations       []tool.Observation
 }
 
 func (a *Agent) executeToolCallsOrdered(
@@ -447,12 +448,13 @@ func (a *Agent) executeToolCallsOrderedContext(
 			}
 		}
 		resultCh <- executedToolCall{
-			Index:        idx,
-			ToolCall:     tc,
-			Result:       resultText,
-			Duration:     time.Since(start),
-			Metadata:     toolResult.Metadata,
-			Observations: toolResult.Observations,
+			Index:              idx,
+			ToolCall:           tc,
+			Result:             resultText,
+			Duration:           time.Since(start),
+			Metadata:           toolResult.Metadata,
+			Observations:       toolResult.Observations,
+			terminalOutputRead: toolResult.TerminalOutputRead,
 		}
 	}
 

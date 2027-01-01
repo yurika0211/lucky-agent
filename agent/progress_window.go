@@ -37,13 +37,14 @@ const progressGap = "重复检查没有取得新证据，剩余验收项和交�
 
 // Only successful observations age the window. Do not infer a stalled job
 // from identical write acknowledgments, approval failures or shell output.
-func (p *evidenceWindow) observe(a *Agent, call provider.ToolCall, output string) {
-	if toolResultStatus(output) != "ok" {
+func (p *evidenceWindow) observe(a *Agent, exec executedToolCall) {
+	if exec.observationStatus() != "ok" {
 		return
 	}
+	call := exec.ToolCall
 	read := call.Name == "skill_read" || isExplorationTool(call) || a.durableRepeatCanConverge(call.Name, nil)
 	p.Read = p.Read || read
-	digest := durableResultDigest(call.Name + "\x00" + strings.TrimSpace(output))
+	digest := durableResultDigest(call.Name + "\x00" + strings.TrimSpace(exec.Result))
 	if slices.Contains(p.Recent, digest) {
 		return
 	}
@@ -80,7 +81,7 @@ func (p *evidenceWindow) batch(a *Agent, executed []executedToolCall, limit int)
 		return false
 	}
 	for _, r := range executed {
-		p.observe(a, r.ToolCall, r.Result)
+		p.observe(a, r)
 	}
 	return p.finishBatch(limit)
 }
