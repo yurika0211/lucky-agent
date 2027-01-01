@@ -56,6 +56,7 @@ func (a *Agent) executeQueuedDelegate(ctx context.Context, description, input st
 			}
 			return current.Result, nil
 		case autonomy.TaskBlocked:
+			a.waitQueuedDelegateExit(queued.ID, ticker)
 			return current.Result, fmt.Errorf("queued delegate blocked: %s", current.BlockReason)
 		}
 		select {
@@ -63,8 +64,28 @@ func (a *Agent) executeQueuedDelegate(ctx context.Context, description, input st
 			if err := a.autonomy.Pool().CancelTask(queued.ID, "delegating task ended: "+ctx.Err().Error()); err != nil {
 				return "", fmt.Errorf("%w; cancel queued task: %v", ctx.Err(), err)
 			}
+			a.waitQueuedDelegateExit(queued.ID, ticker)
 			return "", ctx.Err()
 		case <-ticker.C:
 		}
+	}
+}
+
+// CancelTask invalidates the queue claim before signalling the worker. The
+// delegate manager treats our return as confirmation, so wait for any active
+// executor for this specific task to release its worker first.
+func (a *Agent) waitQueuedDelegateExit(taskID string, ticker *time.Ticker) {
+	for {
+		active := false
+		for _, worker := range a.autonomy.Pool().ListWorkers() {
+			if worker.CurrentTaskID == taskID {
+				active = true
+				break
+			}
+		}
+		if !active {
+			return
+		}
+		<-ticker.C
 	}
 }
