@@ -17,12 +17,15 @@ const defaultSkillWatchDebounce = 2 * time.Second
 // skillSnapshot is the directory fingerprint used to ignore unchanged polls
 // and half-written saves that have not settled.
 type skillSnapshot struct {
+	root   string
 	exists bool
 	digest string
 }
 
 // skillDirSnapshot fingerprints dir by relative path, mtime and size. A
 // symlinked root is resolved first because filepath.Walk does not follow it.
+// Retain the target path so switching between releases with matching file
+// metadata invalidates the previous snapshot.
 func skillDirSnapshot(dir string) skillSnapshot {
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
@@ -44,7 +47,7 @@ func skillDirSnapshot(dir string) skillSnapshot {
 		return nil
 	})
 	sort.Strings(parts)
-	return skillSnapshot{exists: true, digest: strings.Join(parts, "\n")}
+	return skillSnapshot{root: dir, exists: true, digest: strings.Join(parts, "\n")}
 }
 
 func skillAutoEnableKey(a *Agent) string {
