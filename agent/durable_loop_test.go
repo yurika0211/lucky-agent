@@ -567,3 +567,83 @@ func TestDurableInconclusiveReviewYieldsInsteadOfBlocking(t *testing.T) {
 		t.Fatalf("inconclusive review blocked instead of yielding: reviews=%d err=%v", reviews, err)
 	}
 }
+
+func TestInvestigateCandidateWithoutObservation(t *testing.T) {
+	const request = "[MODE: investigate — READ-ONLY] Inspect synthetic.go line 42"
+	const claim = "I verified that synthetic.go line 42 returns an error."
+	for _, tc := range []struct {
+		name string
+		cp   durableCheckpoint
+	}{
+		{name: "last iteration"},
+		{name: "restored candidate", cp: durableCheckpoint{Candidate: claim}},
+		{name: "restored self-verification", cp: durableCheckpoint{Candidate: claim, Verification: &durableVerification{Status: "complete", Reason: "Bounded read-only investigation completed", Evidence: []string{claim}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, sess, _, task, cfg := durableHarness(t, tc.cp)
+			cfg.Execution = &runtimeProactiveExecution{DurableExecution: cfg.Execution, taskID: task.ID, agent: a}
+			cfg.MaxIterations = 1
+			calls := 0
+			a.provider = &durableScriptProvider{chat: func(context.Context, []provider.Message) (*provider.Response, error) {
+				calls++
+				return &provider.Response{Content: claim}, nil
+			}}
+			result, err := a.RunLoopWithSession(t.Context(), sess, request, cfg)
+			if errors.Is(err, autonomy.ErrYield) {
+				result, err = a.RunLoopWithSession(t.Context(), sess, request, cfg)
+			}
+			wantCalls := 0
+			if tc.cp.Candidate == "" {
+				wantCalls = 1
+			}
+			if !errors.Is(err, autonomy.ErrBlocked) || result.Verified || result.Response != "" || calls != wantCalls {
+				t.Fatalf("verified=%t response=%q calls=%d err=%v", result.Verified, result.Response, calls, err)
+			}
+			saved, err := cfg.Execution.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint, err := loadDurableCheckpoint(saved.Checkpoint)
+			if err != nil || checkpoint.Candidate != "" || checkpoint.Verification != nil {
+				t.Fatalf("retry retained unsupported proof: %v", err)
+			}
+		})
+	}
+}
+
+func TestInvestigateReviewsRecordedReadBeforeCompleting(t *testing.T) {
+	const request = "[MODE: investigate — READ-ONLY] Inspect the synthetic file."
+	const content = "line 42: return fixtureError"
+	a, sess, _, task, cfg := durableHarness(t, durableCheckpoint{})
+	cfg.Execution = &runtimeProactiveExecution{DurableExecution: cfg.Execution, taskID: task.ID, agent: a}
+	reads, calls := 0, 0
+	a.tools.Register(&tool.Tool{Name: "file_read", Permission: tool.PermAuto, Handler: func(map[string]any) (string, error) {
+		reads++
+		return content, nil
+	}})
+	a.provider = &durableScriptProvider{chat: func(_ context.Context, messages []provider.Message) (*provider.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			return &provider.Response{ToolCalls: []provider.ToolCall{{ID: "read", Name: "file_read", Arguments: `{"path":"synthetic.go"}`}}}, nil
+		case 2:
+			return &provider.Response{Content: content}, nil
+		case 3:
+			if !strings.HasPrefix(messages[0].Content, "Review whether") || !strings.Contains(messages[1].Content, "directory listing") || !strings.Contains(messages[1].Content, "step-1-1") {
+				t.Fatal("review did not receive investigation criterion and operation")
+			}
+			return &provider.Response{Content: `{"status":"complete","reason":"Read the synthetic file","evidence":["step-1-1"],"criteria":[{"index":1,"satisfied":true,"source":"operation","operation_ids":["step-1-1"],"evidence":"line 42 returns fixtureError"}]}`}, nil
+		default:
+			t.Fatalf("unexpected model call %d", calls)
+			return nil, nil
+		}
+	}}
+	result, err := a.RunLoopWithSession(t.Context(), sess, request, cfg)
+	if err != nil || !result.Verified || result.Response != content || calls != 3 || reads != 1 {
+		t.Fatalf("verified=%v response=%q calls=%d reads=%d err=%v", result.Verified, result.Response, calls, reads, err)
+	}
+	result, err = a.RunLoopWithSession(t.Context(), sess, request, cfg)
+	if err != nil || !result.Verified || calls != 3 || reads != 1 {
+		t.Fatalf("verified replay lost evidence or repeated work: calls=%d reads=%d err=%v", calls, reads, err)
+	}
+}

@@ -41,6 +41,20 @@ type completionReviewInput struct {
 	Goal, Candidate, Summary string
 	Criteria                 []string
 	Operations               []turn.DurableOperation
+	investigate              bool
+}
+
+func durableReviewInput(cfg LoopConfig, goal string, cp *durableCheckpoint, task *turn.DurableTask) completionReviewInput {
+	input := completionReviewInput{Goal: goal, Candidate: cp.Candidate, Summary: cp.Summary, Operations: task.Operations, Criteria: task.AcceptanceCriteria}
+	input.investigate = isProactiveInvestigateMode(cfg, goal, task.Description)
+	if input.investigate {
+		input.Criteria = append(append([]string(nil), input.Criteria...), "Cite the successful read-only operation IDs whose actual results support each finding. A directory listing cannot establish file contents or line numbers.")
+	}
+	return input
+}
+
+func successfulInvestigationRead(op turn.DurableOperation) bool {
+	return op.State == "completed" && !op.Failed && proactiveInvestigateReadOnlyWhitelist[op.Name] && strings.TrimSpace(op.Output) != ""
 }
 
 type completionVerifier struct {
@@ -237,6 +251,16 @@ func validateCompletionProof(input completionReviewInput, failures []completionO
 		item, ok := criteria[i+1]
 		if !ok || !item.Satisfied || strings.TrimSpace(item.Evidence) == "" {
 			return fmt.Sprintf("Acceptance criterion %d has no explicit successful proof", i+1)
+		}
+		if input.investigate && i == len(input.Criteria)-1 {
+			if item.Source != "operation" || len(item.OperationIDs) == 0 {
+				return "Investigation findings must cite recorded read-only observations"
+			}
+			for _, id := range item.OperationIDs {
+				if !successfulInvestigationRead(operations[id]) {
+					return "Investigation evidence must identify a successful read with a result"
+				}
+			}
 		}
 		if (item.Source == "operation" && !validSuccess(item.OperationIDs, -1)) || (item.Source == "candidate" && strings.TrimSpace(input.Candidate) == "") || (item.Source != "operation" && item.Source != "candidate") {
 			return fmt.Sprintf("Acceptance criterion %d cites unsupported proof", i+1)
