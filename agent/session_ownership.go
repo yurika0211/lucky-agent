@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
+	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-runtime/provider"
 	"github.com/yurika0211/luckyagent-runtime/session"
 	"github.com/yurika0211/luckyagent-runtime/tool"
 	"github.com/yurika0211/luckyagent-runtime/turn"
-	orchautonomy "github.com/yurika0211/luckyagent-orchestrator/autonomy"
 	"github.com/yurika0211/luckyagent-tools/autonomy"
 )
 
@@ -501,23 +501,6 @@ func buildDurableTurnMessages(
 	return a.durableContext(history, routingText, currentTask.AcceptanceCriteria)
 }
 
-func finishInvestigateLoop(isInvestigate bool, cp *durableCheckpoint, finish func() (*LoopResult, error), result *LoopResult) (*LoopResult, error) {
-	if isInvestigate {
-		if strings.TrimSpace(cp.Candidate) != "" {
-			if cp.Verification == nil {
-				cp.Verification = &durableVerification{
-					Status:   "complete",
-					Reason:   "Bounded read-only investigation completed",
-					Evidence: []string{cp.Candidate},
-				}
-			}
-			return finish()
-		}
-		return result, fmt.Errorf("%w: investigate exceeded cumulative step limit", autonomy.ErrBlocked)
-	}
-	return result, autonomy.ErrYield
-}
-
 func buildInitialDurableMessages(
 	ctx context.Context,
 	a *Agent,
@@ -581,7 +564,8 @@ func shouldWrapUpInvestigate(a *Agent, cfg LoopConfig, cp *durableCheckpoint, es
 	if cp == nil {
 		return false
 	}
-	if cp.ProactiveToolCalls >= investigateMaxTotalToolCalls || cp.ProactiveModelCalls >= investigateMaxTotalModelCalls-1 {
+	// Leave one call for synthesis and one for evidence review.
+	if cp.ProactiveToolCalls >= investigateMaxTotalToolCalls || cp.ProactiveModelCalls >= investigateMaxTotalModelCalls-2 {
 		return true
 	}
 	if a != nil && a.autonomy != nil && a.autonomy.Queue() != nil && cfg.Execution != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -227,7 +228,7 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			if err != nil {
 				return result, err
 			}
-			proof := completionReviewInput{Candidate: cp.Candidate, Criteria: current.AcceptanceCriteria, Operations: current.Operations}
+			proof := durableReviewInput(cfg, input.RoutingText, &cp, current)
 			if validateCompletionProof(proof, unresolvedCompletionFailures(current.Operations), *cp.Verification) == "" {
 				return finish()
 			}
@@ -278,9 +279,6 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 		messages = cp.Progress.prompt(messages, cfg.MaxIterations-i)
 		callMessages, callOpts, modelReserveTokens, err := prepareProactiveModelStep(ctx, a, cfg, &cp, messages, opts, isInvestigate, save)
 		if err != nil {
-			if isInvestigate && strings.TrimSpace(cp.Candidate) != "" {
-				return finish()
-			}
 			return result, err
 		}
 		callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -379,7 +377,11 @@ func (a *Agent) runDurableLoop(ctx context.Context, sess *session.Session, input
 			return result, fmt.Errorf("%w: no new evidence after repeated attempts", autonomy.ErrBlocked)
 		}
 	}
-	return finishInvestigateLoop(isInvestigate, &cp, finish, result)
+	if isInvestigate && cp.Candidate == "" {
+		return result, fmt.Errorf("%w: investigate exceeded cumulative step limit", autonomy.ErrBlocked)
+	}
+	// A persisted candidate gets its normal completion review on resume.
+	return result, autonomy.ErrYield
 }
 
 // Finish from the operation ledger and full checkpoint usage, including a
@@ -469,15 +471,31 @@ func (cp *durableCheckpoint) restoreMeter(cfg LoopConfig, result *LoopResult, se
 }
 
 func (a *Agent) runDurableVerifyStep(ctx context.Context, input UserTurnInput, cfg LoopConfig, snapshot providerSnapshot, cp *durableCheckpoint, result *LoopResult, save func() error) (bool, error) {
-	if cfg.Foreground && cp.Batch == 0 && !a.needsExecutionReview(input.RoutingText, cp.Candidate) {
-		cp.Verification = &durableVerification{Status: "complete", Reason: "Direct response without tool execution", Evidence: []string{inlineThinkingBody(cp.Candidate)}}
-		return true, save()
-	}
 	current, err := cfg.Execution.Snapshot()
 	if err != nil {
 		return false, err
 	}
-	if !cfg.Foreground && len(current.AcceptanceCriteria) == 0 {
+	proof := durableReviewInput(cfg, input.RoutingText, cp, current)
+	if proof.investigate {
+		if !slices.ContainsFunc(proof.Operations, successfulInvestigationRead) {
+			// An explicit retry must be able to collect evidence instead of
+			// repeatedly reviewing the same unsupported candidate.
+			cp.Candidate, cp.Reasoning, cp.Verification = "", "", nil
+			cp.Messages = append(cp.Messages, provider.Message{Role: "user", Content: "Collect a successful read-only observation before reporting an investigation finding."})
+			if err := save(); err != nil {
+				return false, err
+			}
+			return false, fmt.Errorf("%w: investigation has no recorded read-only observation", autonomy.ErrBlocked)
+		}
+		if cp.ProactiveModelCalls >= investigateMaxTotalModelCalls {
+			return false, fmt.Errorf("%w: investigation model budget exhausted before verification", autonomy.ErrBlocked)
+		}
+	}
+	if !proof.investigate && cfg.Foreground && cp.Batch == 0 && !a.needsExecutionReview(input.RoutingText, cp.Candidate) {
+		cp.Verification = &durableVerification{Status: "complete", Reason: "Direct response without tool execution", Evidence: []string{inlineThinkingBody(cp.Candidate)}}
+		return true, save()
+	}
+	if !cfg.Foreground && len(proof.Criteria) == 0 {
 		if verification, complete := completeFromOperationLedger(cp.Candidate, current.Operations); complete {
 			cp.Verification = verification
 			return true, save()
@@ -488,8 +506,15 @@ func (a *Agent) runDurableVerifyStep(ctx context.Context, input UserTurnInput, c
 	if err := a.admitDurableCall(ctx, cfg, cp, verifyReserveTokens, save); err != nil {
 		return false, err
 	}
+	if proof.investigate {
+		cp.ProactiveModelCalls++
+		if err := save(); err != nil {
+			a.finishProactiveModelCall(cfg, cp, verifyReserveTokens, 0, 0)
+			return false, err
+		}
+	}
 	verifyStarted := time.Now()
-	verification, tokens, err := a.verifyDurableCandidate(ctx, input.RoutingText, current.AcceptanceCriteria, cp, cfg, snapshot)
+	verification, tokens, err := a.verifyDurableCandidate(ctx, proof, cp, cfg, snapshot)
 	a.finishProactiveModelCall(cfg, cp, verifyReserveTokens, tokens, time.Since(verifyStarted))
 	cp.Tokens += tokens
 	result.TokensUsed += tokens
@@ -806,13 +831,9 @@ func (a *Agent) durableRepeatCanConverge(name string, toolErr error) bool {
 	return ok && registered != nil && registered.ParallelSafe && !registered.ShellAware
 }
 
-func (a *Agent) verifyDurableCandidate(ctx context.Context, goal string, criteria []string, cp *durableCheckpoint, cfg LoopConfig, snapshot providerSnapshot) (*durableVerification, int, error) {
-	task, err := cfg.Execution.Snapshot()
-	if err != nil {
-		return nil, 0, err
-	}
+func (a *Agent) verifyDurableCandidate(ctx context.Context, proof completionReviewInput, cp *durableCheckpoint, cfg LoopConfig, snapshot providerSnapshot) (*durableVerification, int, error) {
 	delegates := &streamConvergenceState{}
-	for _, op := range task.Operations {
+	for _, op := range proof.Operations {
 		if op.State != "completed" {
 			return nil, 0, fmt.Errorf("%w: unresolved tool operation %s", autonomy.ErrBlocked, op.ID)
 		}
@@ -832,7 +853,7 @@ func (a *Agent) verifyDurableCandidate(ctx context.Context, goal string, criteri
 		}
 		return resp, err
 	}}
-	return verifier.verify(callCtx, completionReviewInput{Goal: goal, Criteria: criteria, Candidate: cp.Candidate, Summary: cp.Summary, Operations: task.Operations})
+	return verifier.verify(callCtx, proof)
 }
 
 func (a *Agent) durableContextBudget() int {

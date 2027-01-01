@@ -40,7 +40,12 @@ func TestCompletionReviewRetainsEarlyFailureAndRejectsUnsupportedComplete(t *tes
 		}
 		return &provider.Response{Content: verifiedAssessment}, nil
 	}}
-	review, _, err := a.verifyDurableCandidate(context.Background(), "build the project", nil, &durableCheckpoint{Candidate: "done"}, cfg, a.baseProviderSnapshot())
+	taskSnapshot, err := cfg.Execution.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := &durableCheckpoint{Candidate: "done"}
+	review, _, err := a.verifyDurableCandidate(context.Background(), durableReviewInput(cfg, "build the project", cp, taskSnapshot), cp, cfg, a.baseProviderSnapshot())
 	if err != nil || review.Status != "continue" || !strings.Contains(review.Reason, "check-0") {
 		t.Fatalf("unsupported completion accepted: review=%+v err=%v", review, err)
 	}
@@ -101,5 +106,30 @@ func TestCompletionProofValidatesCriteriaAndFailureReferences(t *testing.T) {
 	review.Failures[0].OperationIDs = []string{"fail"}
 	if reason := validateCompletionProof(input, failures, review); reason == "" {
 		t.Fatal("failed operation accepted as resolution proof")
+	}
+}
+
+func TestInvestigateRequiresSuccessfulReadOperationIDs(t *testing.T) {
+	input := completionReviewInput{
+		investigate: true, Candidate: "synthetic.go:42", Criteria: []string{"show evidence"},
+		Operations: []turn.DurableOperation{
+			{ID: "read", Name: "file_read", State: "completed", Output: "42: fixture"},
+			{ID: "failed", Name: "file_read", State: "completed", Failed: true, Output: "access denied"},
+			{ID: "empty", Name: "file_read", State: "completed"},
+			{ID: "other", Name: "unknown", State: "completed", Output: "ok"},
+		},
+	}
+	for _, tc := range []struct {
+		source, id string
+		valid      bool
+	}{
+		{"candidate", "", false}, {"operation", "missing", false}, {"operation", "failed", false},
+		{"operation", "empty", false}, {"operation", "other", false}, {"operation", "read", true},
+	} {
+		assessment := criterionAssessment{Index: 1, Satisfied: true, Source: tc.source, OperationIDs: []string{tc.id}, Evidence: "synthetic observation"}
+		review := durableVerification{Status: "complete", Criteria: []criterionAssessment{assessment}}
+		if reason := validateCompletionProof(input, nil, review); (reason == "") != tc.valid {
+			t.Errorf("source=%s id=%q valid=%t reason=%q", tc.source, tc.id, tc.valid, reason)
+		}
 	}
 }
