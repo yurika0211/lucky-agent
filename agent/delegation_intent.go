@@ -46,13 +46,78 @@ func parseDelegationIntent(input string) delegationIntent {
 	return result
 }
 
+// A literal search term or filename is not a CLI invocation. Recognize only
+// simple read commands and inert arguments. Unknown syntax, shell operators,
+// wrappers and options which can run programs keep the conservative guard.
+// Normal terminal policy, sandbox and approval checks still apply.
+var delegationDataWord = regexp.MustCompile(`^[a-zA-Z0-9_./:=+@-]+$`)
+
+func ordinaryDelegationArgument(command string) bool {
+	if strings.ContainsAny(command, "\n\r") {
+		return false
+	}
+	fields := strings.Fields(command)
+	if len(fields) < 2 {
+		return false
+	}
+	start := 1
+	switch fields[0] {
+	case "git":
+		if fields[1] != "log" {
+			return false
+		}
+		start = 2
+	case "cat", "rg", "grep":
+	default:
+		return false
+	}
+	for _, field := range fields[start:] {
+		// A preceding option can consume -- as a value. Never assume all
+		// following words are harmless filenames.
+		if field == "--" {
+			continue
+		}
+		if strings.HasPrefix(field, "-") {
+			switch fields[0] {
+			case "git":
+				if field == "--oneline" || field == "--grep" {
+					continue
+				}
+				if !strings.HasPrefix(field, "--grep=") {
+					return false
+				}
+				field = strings.TrimPrefix(field, "--grep=")
+			case "rg", "grep":
+				if field == "-n" || field == "-i" || field == "-F" || field == "-e" {
+					continue
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		if len(field) > 1 && (field[0] == '\'' || field[0] == '"') && field[0] == field[len(field)-1] {
+			field = field[1 : len(field)-1]
+			// Shell quoting does not stop a program interpreting options.
+			if strings.HasPrefix(field, "-") {
+				return false
+			}
+		}
+		if !delegationDataWord.MatchString(field) {
+			return false
+		}
+	}
+	return true
+}
+
 func (d delegationIntent) block(call provider.ToolCall) (string, bool) {
 	if !d.requested && !d.inspectOnly {
 		return "", false
 	}
 	switch call.Name {
 	case "terminal":
-		if externalAgentCLI.MatchString(guardStringArg(parseToolCallArgs(call.Arguments), "command")) {
+		command := guardStringArg(parseToolCallArgs(call.Arguments), "command")
+		if externalAgentCLI.MatchString(command) && !ordinaryDelegationArgument(command) {
 			return "Native delegation cannot be replaced by an external agent CLI. Report the native result or the reason it is unavailable.", true
 		}
 	case "subagent", "delegate_task", "delegate_parallel", "delegate_to_skill", "delegate_to_mcp":
